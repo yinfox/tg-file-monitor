@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.13.39",
+    "date": "2026-12-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.39",
+    "changes": [
+      "feat(play_proxy): WebUI 新增「起播预热」与「下一集预热」开关并持久化保存",
+      "perf(play_proxy): 302 起播提速——PlaybackInfo 异步预热、三网盘兄弟缓存预填与连接池复用",
+      "docs: 同步更新模块化架构目录、播放代理三层说明、日志加固特性与 v0.13.38 版本信息"
+    ]
+  },
+  {
     "version": "0.13.38",
     "date": "2026-12-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.38",
