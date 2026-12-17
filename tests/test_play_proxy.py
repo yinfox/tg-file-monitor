@@ -1625,9 +1625,10 @@ class TestPlayProxySpeedOptimizations:
         assert calls == ["0", "c_tv", "c_cn", "c_qyn"]
 
         calls.clear()
-        # 换同库另一部剧：直接从已缓存的「剧集/国产剧」(c_cn) 续查，不再列根目录与剧集目录
+        # 换同库另一部剧：首趟扫描「剧集/国产剧」(c_cn) 已顺带预填兄弟目录「长相思」(c_cxs)，
+        # 直接从 c_cxs 续查 Season 1，连 c_cn 也不必重列
         assert acc.resolve_dir_cid("剧集/国产剧/长相思/Season 1") == "c_cxs_s1"
-        assert calls == ["c_cn", "c_cxs"]
+        assert calls == ["c_cxs"]
 
     def test_second_transfer_preserves_file_meta_cache_and_caches_play_copy(self):
         from app.play_proxy import PlayAccount115

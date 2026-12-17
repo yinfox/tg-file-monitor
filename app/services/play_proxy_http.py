@@ -64,6 +64,22 @@ def _stream_file_result(path: str, range_header: str = "", head_only: bool = Fal
             "path": path, "start": start, "end": end, "head_only": head_only}
 
 
+class _BufferedResponse:
+    """轻量内存响应包装（兼容 requests.Response 的 iter_content / close / content）。"""
+
+    def __init__(self, body: bytes):
+        self.content = body
+
+    def iter_content(self, chunk_size=65536):
+        size = max(1, int(chunk_size or 65536))
+        data = self.content
+        for i in range(0, len(data), size):
+            yield data[i:i + size]
+
+    def close(self):
+        pass
+
+
 def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: str,
                         full_path: str, headers, body=None, head_only: bool = False,
                         public_base: str = "", client_ip: str = ""):
@@ -253,6 +269,60 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
     if head_only:
         resp.close()
         return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": None}
+    # 拦截 /Items/{id}/PlaybackInfo 的轻量 JSON 响应：
+    # 同步预填 _item_path_cache，并在真实点播请求时零阻塞触发后台云盘预热
+    if (
+        not match
+        and server_conf.get("switch", True)
+        and resp.status_code == 200
+        and callable(getattr(manager, "schedule_playback_info_prewarm", None))
+    ):
+        pb_match = _pp()._PLAYBACK_INFO_PATH_RE.match(path)
+        if pb_match:
+            ctype = str(resp.headers.get("Content-Type") or resp.headers.get("content-type") or "").lower()
+            clen_raw = resp.headers.get("Content-Length") or resp.headers.get("content-length") or ""
+            try:
+                clen = int(clen_raw) if clen_raw else 0
+            except (TypeError, ValueError):
+                clen = 0
+            if "json" in ctype and clen <= _pp()._PLAYBACK_INFO_MAX_BYTES:
+                try:
+                    raw_body = resp.content
+                except Exception:
+                    raw_body = None
+                if isinstance(raw_body, (bytes, bytearray)):
+                    raw_bytes = bytes(raw_body)
+                    resp.close()
+                    pb_ms_id = ""
+                    is_playback = True
+                    for k, v in _get_query().items():
+                        kl = k.lower()
+                        if kl == "mediasourceid" and v:
+                            pb_ms_id = v[0]
+                        elif kl == "isplayback" and v:
+                            is_playback = str(v[0]).strip().lower() not in ("false", "0", "no")
+                    try:
+                        manager.schedule_playback_info_prewarm(
+                            server_conf,
+                            pb_match.group("item"),
+                            raw_bytes,
+                            user_agent=_get_ua(),
+                            client_ip=client_ip,
+                            media_source_id=pb_ms_id,
+                            is_playback=is_playback,
+                        )
+                    except Exception as exc:
+                        _pp().logger.debug("[PlayProxy] PlaybackInfo 预热触发异常: %s", exc)
+                    out_headers = [
+                        (k, v) for k, v in out_headers if k.lower() != "content-length"
+                    ]
+                    out_headers.append(("Content-Length", str(len(raw_bytes))))
+                    return {
+                        "type": "proxy",
+                        "status": resp.status_code,
+                        "headers": out_headers,
+                        "response": _BufferedResponse(raw_bytes),
+                    }
     return {"type": "proxy", "status": resp.status_code, "headers": out_headers, "response": resp}
 
 

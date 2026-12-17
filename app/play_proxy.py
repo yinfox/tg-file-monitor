@@ -33,6 +33,7 @@ logger = logging.getLogger("play_proxy")
 # 同时检测 requests.* 是否被单测 patch，确保与既有单测 100% 兼容。
 _ORIG_REQUESTS_GET = requests.get
 _ORIG_REQUESTS_HEAD = requests.head
+_ORIG_REQUESTS_POST = requests.post
 _ORIG_REQUESTS_REQUEST = requests.request
 _HTTP_SESSION_LOCK = threading.Lock()
 _HTTP_SESSION = None
@@ -66,6 +67,13 @@ def _http_head(url: str, **kwargs):
     return _get_http_session().head(url, **kwargs)
 
 
+def _http_post(url: str, **kwargs):
+    kwargs.setdefault("timeout", 30)
+    if requests.post is not _ORIG_REQUESTS_POST:
+        return requests.post(url, **kwargs)
+    return _get_http_session().post(url, **kwargs)
+
+
 def _http_request(method: str, url: str, **kwargs):
     kwargs.setdefault("timeout", 30)
     if requests.request is not _ORIG_REQUESTS_REQUEST:
@@ -73,6 +81,13 @@ def _http_request(method: str, url: str, **kwargs):
     return _get_http_session().request(method, url, **kwargs)
 
 
+# PlaybackInfo 响应拦截异步预热开关（默认开启，可设 PLAY_PROXY_PREWARM_PLAYBACK_INFO=0 关闭）
+_PREWARM_PLAYBACK_INFO_DEFAULT = (
+    os.environ.get("PLAY_PROXY_PREWARM_PLAYBACK_INFO", "1").strip().lower()
+    not in ("0", "false", "no", "off")
+)
+_PLAYBACK_INFO_MAX_BYTES = 2 * 1024 * 1024  # 超过 2MB 的异常响应不做嗅探，直接流式透传
+_PLAYBACK_INFO_PREWARM_DEDUP_SECONDS = 30
 # 播放下一集后台预热开关（默认开启，可设 PLAY_PROXY_PREWARM_NEXT_EPISODE=0 关闭）
 _PREWARM_NEXT_EPISODE_DEFAULT = (
     os.environ.get("PLAY_PROXY_PREWARM_NEXT_EPISODE", "1").strip().lower()
@@ -696,6 +711,11 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
 _PLAY_PATH_RE = re.compile(
     r"^/(?:emby/)?(?:videos|Audio)/(?P<item>[0-9a-fA-F-]+)/(?P<kind>stream|original|universal)(?:\.[^/?]+)?/?$"
 )
+# 拦截预热的 PlaybackInfo 路径：/(emby/)?Items/{id}/PlaybackInfo
+_PLAYBACK_INFO_PATH_RE = re.compile(
+    r"^/(?:emby/)?Items/(?P<item>[0-9a-fA-F-]+)/PlaybackInfo/?$",
+    re.IGNORECASE,
+)
 
 _HOP_BY_HOP_HEADERS = {
     "connection", "keep-alive", "proxy-authenticate", "proxy-authorization",
@@ -1049,6 +1069,9 @@ class PlayProxyManager:
         self._prewarm_cache = _TTLCache()
         self._prewarm_rate_lock = threading.Lock()
         self._prewarm_timestamps = {}  # account_name -> [monotonic_ts...]
+        # PlaybackInfo 拦截预热去重缓存与并发上限护栏（最多 4 个并发后台预热，避免线程膨胀）
+        self._playback_info_prewarm_cache = _TTLCache()
+        self._playback_info_prewarm_sem = threading.BoundedSemaphore(4)
         # 客户端异常高频刷流检测（5 分钟不同影片数告警，仅日志不拦截正常观影）
         self._client_burst_lock = threading.Lock()
         self._client_cold_items = {}   # actor_key -> [(ts, item_id)...]
@@ -1349,7 +1372,7 @@ class PlayProxyManager:
                     meta["remote_blocked"] = True
             return flight.get("url")
 
-        local_meta = {}
+        local_meta = {"_is_prewarm": True} if (meta and meta.get("_is_prewarm")) else {}
         try:
             url = self._resolve_play_url_uncached_flight(
                 server_conf, item_id, user_agent=user_agent, meta=local_meta,
@@ -1359,7 +1382,9 @@ class PlayProxyManager:
             flight["account"] = str(local_meta.get("account") or "")
             flight["remote_blocked"] = bool(local_meta.get("remote_blocked"))
             if meta is not None and local_meta:
-                meta.update(local_meta)
+                for k, v in local_meta.items():
+                    if k != "_is_prewarm":
+                        meta[k] = v
             return url
         finally:
             flight["event"].set()
@@ -1429,6 +1454,110 @@ class PlayProxyManager:
             return None
         logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
         return None
+
+    def prime_item_paths_from_playback_info(self, server_conf: dict, item_id: str,
+                                            payload_bytes: bytes, preferred_ms_id: str = ""):
+        """从 Emby /PlaybackInfo JSON 响应同步预填 _item_path_cache（纯内存 <0.1ms，无网络开销）。
+
+        Returns:
+            (target_ms_id, target_path) 供后续决定是否触发后台云盘直链预热。
+        """
+        host = str((server_conf or {}).get("host") or "").rstrip("/")
+        item_cache = getattr(self, "_item_path_cache", None)
+        if not host or not item_id or not payload_bytes or item_cache is None:
+            return "", ""
+        try:
+            data = json.loads(payload_bytes.decode("utf-8", errors="ignore"))
+        except Exception:
+            return "", ""
+        if not isinstance(data, dict):
+            return "", ""
+        sources = data.get("MediaSources") or []
+        if not isinstance(sources, list):
+            return "", ""
+        pref_l = str(preferred_ms_id or "").strip().lower()
+        default_pair = ("", "")
+        preferred_pair = ("", "")
+        for s in sources:
+            if not isinstance(s, dict):
+                continue
+            ms_path = str(s.get("Path") or "").strip()
+            if not ms_path:
+                continue
+            ms_id = str(s.get("Id") or "").strip()
+            if ms_id:
+                item_cache.set(f"item:{host}:{item_id}:{ms_id}", ms_path, 600)
+            if not default_pair[1]:
+                default_pair = (ms_id, ms_path)
+            if pref_l and ms_id.lower() == pref_l and not preferred_pair[1]:
+                preferred_pair = (ms_id, ms_path)
+        if default_pair[1]:
+            item_cache.set(f"item:{host}:{item_id}:", default_pair[1], 600)
+        return preferred_pair if preferred_pair[1] else default_pair
+
+    def schedule_playback_info_prewarm(self, server_conf: dict, item_id: str, payload_bytes: bytes,
+                                       user_agent: str = "", client_ip: str = "",
+                                       media_source_id: str = "", is_playback: bool = True) -> bool:
+        """拦截 /PlaybackInfo 响应：立即预填 item 路径缓存，并在真实点播意图下异步预热云盘定位与直链。
+
+        - IsPlayback=false（仅浏览详情页拉音轨/字幕列表）只填 _item_path_cache，不触发云盘 API，防止误刷风控；
+        - 真实点播意图下，若命中云盘路径映射，则在受并发护栏保护的后台线程提前跑 resolve_play_url，
+          播放器随后发起 /stream 时直接命中 _url_cache 或合并进同一 Singleflight，显著压低冷启 302 耗时。
+        """
+        target_ms_id, target_path = self.prime_item_paths_from_playback_info(
+            server_conf, item_id, payload_bytes, preferred_ms_id=media_source_id,
+        )
+        if not is_playback or not target_path:
+            return False
+        cfg = getattr(self, "config", None) or {}
+        if not cfg.get("prewarm_playback_info", _PREWARM_PLAYBACK_INFO_DEFAULT):
+            return False
+        norm_path = str(target_path).replace("\\", "/")
+        if norm_path.lower().startswith(("http://", "https://")):
+            return False
+        # 仅当命中云盘账号映射时才值得异步预热（未映射/本地透传/HTTP直跳无需预热）
+        rules = parse_filepath_mapping((server_conf or {}).get("filepath_mapping") or "")
+        matched_cloud = False
+        for prefix, src_names, _play_names, _thresholds, http_base, _relay in rules:
+            if norm_path.startswith(prefix):
+                matched_cloud = bool(src_names and http_base is None)
+                break
+        if not matched_cloud:
+            return False
+
+        host = str((server_conf or {}).get("host") or "").rstrip("/")
+        norm_ip = _normalize_client_ip(client_ip)
+        dedup_cache = getattr(self, "_playback_info_prewarm_cache", None)
+        dedup_key = (host, str(item_id), str(target_ms_id or ""), str(user_agent or ""), norm_ip)
+        if dedup_cache is not None:
+            if dedup_cache.get(dedup_key):
+                return False
+            dedup_cache.set(dedup_key, True, _PLAYBACK_INFO_PREWARM_DEDUP_SECONDS)
+
+        sem = getattr(self, "_playback_info_prewarm_sem", None)
+        if sem is not None and not sem.acquire(blocking=False):
+            return False
+
+        def _worker():
+            try:
+                stop_ev = getattr(self, "_stop_event", None)
+                if stop_ev is not None and stop_ev.is_set():
+                    return
+                self.resolve_play_url(
+                    server_conf, item_id, user_agent=user_agent,
+                    meta={"_is_prewarm": True},
+                    media_source_id=target_ms_id,
+                    client_ip=norm_ip,
+                )
+            except Exception as exc:
+                logger.debug("[PlayProxy] PlaybackInfo 异步预热跳过(item=%s): %s", item_id, exc)
+            finally:
+                if sem is not None:
+                    sem.release()
+
+        t = threading.Thread(target=_worker, name="play-proxy-pb-prewarm", daemon=True)
+        t.start()
+        return True
 
     def resolve_play_local_file(self, server_conf: dict, item_id: str, media_source_id: str = ""):
         """本地回源兜底：映射命中且文件在挂载路径真实存在时返回本地路径（流式播放）。"""
@@ -1670,8 +1799,9 @@ class PlayProxyManager:
             headers["User-Agent"] = user_agent
         try:
             start = time.monotonic()
-            with requests.get(url, headers=headers, stream=True, timeout=timeout,
-                              proxies={"http": None, "https": None}) as resp:
+            connect_timeout = min(5, timeout)
+            with _http_get(url, headers=headers, stream=True, timeout=(connect_timeout, timeout),
+                           proxies={"http": None, "https": None}) as resp:
                 if resp.status_code not in (200, 206):
                     logger.warning("[PlayProxy] 光鸭限速探测 HTTP %s", resp.status_code)
                     return None
@@ -2336,11 +2466,12 @@ class PlayProxyManager:
             logger.debug("[PlayProxy] 直链缓存命中: %s / %s", account_for_url.name, meta["name"])
             if out_meta is not None:
                 out_meta["account"] = account_for_url.name
-                self._schedule_next_episode_prewarm(
-                    src, play_candidates, rel_path, user_agent,
-                    client_ip=norm_ip, allow_src_fallback=allow_src_fallback,
-                    require_play_account=require_play_account,
-                )
+                if not out_meta.get("_is_prewarm"):
+                    self._schedule_next_episode_prewarm(
+                        src, play_candidates, rel_path, user_agent,
+                        client_ip=norm_ip, allow_src_fallback=allow_src_fallback,
+                        require_play_account=require_play_account,
+                    )
             if norm_ip:
                 self._record_ip_sticky(norm_ip, account_for_url.name)
             return url
@@ -2353,8 +2484,8 @@ class PlayProxyManager:
                 out_meta["account"] = account_for_url.name
             if norm_ip:
                 self._record_ip_sticky(norm_ip, account_for_url.name)
-        if url and out_meta is not None:
-            # 仅在真实播放路径（out_meta 非 None）触发下一集后台预热，预热自身传 out_meta=None 防止级联
+        if url and out_meta is not None and not out_meta.get("_is_prewarm"):
+            # 仅在真实播放路径（out_meta 非 None 且非预热任务）触发下一集后台预热，防止级联
             self._schedule_next_episode_prewarm(
                 src, play_candidates, rel_path, user_agent,
                 client_ip=norm_ip, allow_src_fallback=allow_src_fallback,

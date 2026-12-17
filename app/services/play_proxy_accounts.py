@@ -179,6 +179,7 @@ class PlayAccount115:
         self._file_meta_cache = _pp()._TTLCache()   # 文件相对路径 -> meta
         self._dir_videos_cache = _pp()._TTLCache()  # 目录路径 -> [视频文件名...]（下一集预热用）
         self._play_copy_cache = _pp()._TTLCache()   # (play_cid, name_l, size) -> 副本 meta
+        self._play_copy_dir_synced = _pp()._TTLCache()  # play_cid -> True（近期已全量扫描过播放副本目录）
         self._dir_store = dir_store           # _DirCidStore 或 None（测试构造时无持久化）
         # 账号级风控熔断器状态
         self._risk_lock = threading.Lock()
@@ -334,15 +335,21 @@ class PlayAccount115:
         }
 
     # ---------- 目录 / 文件定位 ----------
-    def _find_child(self, parent_cid: str, name: str, want_dir: bool, _state=None):
+    def _find_child(self, parent_cid: str, name: str, want_dir: bool, _state=None,
+                    *, parent_rel=None, cache_ttl: int = 600):
         """在 parent_cid 下找 name（want_dir 区分目录/文件），找不到返回 None。
 
         若传入 _state dict，则仅当 API 调用失败时置 _state["dir_invalid"]=True——
         用于区分「目录有效但文件不存在」（如 .strm 在云端只有同名 .mkv）和「目录
         cid 已失效」（API 报错），避免把前者误判为后者而触发昂贵的逐级重解析。
+
+        当 want_dir=True 且提供 parent_rel（字符串，根目录为 ""）时，顺带把本页
+        所有兄弟子目录的 cid 预填进内存 _dir_cid_cache，同父目录切换剧集免重复列目录。
         """
         offset = 0
         name_l = name.lower()
+        dir_cache = getattr(self, "_dir_cid_cache", None) if (want_dir and parent_rel is not None) else None
+        rel_prefix = str(parent_rel or "").strip("/").lower() if parent_rel is not None else ""
         while True:
             self._pace_api()
             resp = self.client.list_folder_items(parent_cid, offset=offset, limit=200)
@@ -351,9 +358,20 @@ class PlayAccount115:
                     _state["dir_invalid"] = True
                 return None
             items = resp.get("items") or []
+            matched = None
             for item in items:
-                if bool(item.get("is_dir")) == want_dir and str(item.get("name", "")).lower() == name_l:
-                    return item
+                is_dir = bool(item.get("is_dir"))
+                iname = str(item.get("name", ""))
+                iname_l = iname.lower()
+                if dir_cache is not None and is_dir and iname_l:
+                    iid = str(item.get("id") or "")
+                    if iid:
+                        sib_key = f"{rel_prefix}/{iname_l}" if rel_prefix else iname_l
+                        dir_cache.set(sib_key, iid, cache_ttl)
+                if matched is None and is_dir == want_dir and iname_l == name_l:
+                    matched = item
+            if matched is not None:
+                return matched
             if len(items) < 200:
                 return None
             offset += 200
@@ -396,7 +414,8 @@ class PlayAccount115:
 
         for idx in range(start_idx, len(parts)):
             part = parts[idx]
-            item = self._find_child(cid, part, want_dir=True)
+            parent_rel = "/".join(parts[:idx])
+            item = self._find_child(cid, part, want_dir=True, parent_rel=parent_rel, cache_ttl=ttl)
             if not item:
                 # 若从已缓存的中间前缀续查失败（中间目录可能被删/重建），回退从根目录重查一次
                 if start_idx > 0 and idx == start_idx:
@@ -679,15 +698,20 @@ class PlayAccount115:
         # ensure_folder_path 失败时兜底再查一次（可能并发已建）
         return self.resolve_dir_cid(self.play_copy_dir)
 
-    def find_play_copy(self, play_cid: str, name: str, size: int):
+    def find_play_copy(self, play_cid: str, name: str, size: int, *, force_refresh: bool = False):
         name_l = name.lower()
         size_i = int(size or 0)
         copy_cache = getattr(self, "_play_copy_cache", None)
+        synced_cache = getattr(self, "_play_copy_dir_synced", None)
         cache_key = (str(play_cid), name_l, size_i)
-        if copy_cache is not None:
+        if copy_cache is not None and not force_refresh:
             hit = copy_cache.get(cache_key)
             if hit is not None:
                 return hit
+            # 120s 内已全量扫描过该播放目录，且本进程新秒传的副本都会同步写进 _play_copy_cache，
+            # 冷集未命中时直接返回 None，免每次翻页扫描整个 RediaPlay 目录
+            if synced_cache is not None and synced_cache.get(str(play_cid)):
+                return None
         offset = 0
         matched = None
         while True:
@@ -709,7 +733,11 @@ class PlayAccount115:
                     if size_i and isize != size_i:
                         continue
                     matched = item
-            if matched is not None or len(raw_items) < 200:
+            if len(raw_items) < 200:
+                if synced_cache is not None:
+                    synced_cache.set(str(play_cid), True, 120)
+                return matched
+            if matched is not None:
                 return matched
             offset += 200
 
@@ -789,7 +817,7 @@ class PlayAccount115:
         raw_fid = check.get("file_id") or ""
         file_id = str(raw_fid) if raw_fid and str(raw_fid) != "0" else ""
         if not pickcode:
-            copied = self.find_play_copy(play_cid, meta["name"], meta["size"])
+            copied = self.find_play_copy(play_cid, meta["name"], meta["size"], force_refresh=True)
             if copied:
                 pickcode = str(copied.get("pickcode") or "")
                 file_id = file_id or str(copied.get("id") or "")
@@ -800,8 +828,11 @@ class PlayAccount115:
         # 仅写入播放副本缓存，不再全局清空 _file_meta_cache（避免误伤其他剧的元数据缓存）
         copy_cache = getattr(self, "_play_copy_cache", None)
         if copy_cache is not None:
-            copy_item = {"pickcode": pickcode, "id": file_id, "name": meta["name"], "size": int(meta.get("size") or 0)}
-            copy_cache.set((str(play_cid), meta["name"].lower(), int(meta.get("size") or 0)), copy_item, 600)
+            size_i = int(meta.get("size") or 0)
+            copy_item = {"pickcode": pickcode, "id": file_id, "name": meta["name"], "size": size_i}
+            copy_cache.set((str(play_cid), meta["name"].lower(), size_i), copy_item, 600)
+            if size_i:
+                copy_cache.set((str(play_cid), meta["name"].lower(), 0), copy_item, 600)
         return {"pickcode": pickcode, "file_id": file_id, "name": meta["name"], "reused": False}
 
 
@@ -831,6 +862,7 @@ class PlayAccount123:
         safe_id = re.sub(r"[^A-Za-z0-9_-]", "_", self.username or self.client_id)
         self._token_file = os.path.join(self._token_dir, f"{safe_id}.json") if safe_id else ""
         self._file_id_cache = _pp()._TTLCache()   # 目录路径 -> fileId
+        self._file_path_cache = _pp()._TTLCache() # "file:{parent_id}:{名称小写}" -> meta / False
         self._meta_cache = _pp()._TTLCache(max_items=2048)  # fileId -> 定位时缓存的文件元数据（web download_info 需要 Size/S3KeyFlag/Etag）
         self._load_cached_token()
 
@@ -887,7 +919,7 @@ class PlayAccount123:
 
     def _login_web(self) -> bool:
         try:
-            resp = _pp().requests.post(
+            resp = _pp()._http_post(
                 self.WEB_LOGIN_URL,
                 json={"passport": self.username, "password": self.password, "remember": True},
                 headers={"Content-Type": "application/json", "platform": "web", "User-Agent": _pp()._DEFAULT_UA},
@@ -913,7 +945,7 @@ class PlayAccount123:
 
     def _login_open(self) -> bool:
         try:
-            resp = _pp().requests.post(
+            resp = _pp()._http_post(
                 f"{self.OPEN_API}/api/v1/access_token",
                 json={"clientID": self.client_id, "clientSecret": self.client_secret},
                 headers={"Content-Type": "application/json", "Platform": "open_platform"},
@@ -954,7 +986,7 @@ class PlayAccount123:
         if not self._ensure_token():
             return None
         try:
-            resp = _pp().requests.get(
+            resp = _pp()._http_get(
                 f"{self.OPEN_API}{path}",
                 params=params,
                 headers={"Authorization": f"Bearer {self._token}", "Platform": "open_platform"},
@@ -980,7 +1012,7 @@ class PlayAccount123:
         if not self._ensure_token():
             return None
         try:
-            resp = _pp().requests.get(
+            resp = _pp()._http_get(
                 f"{self.WEB_API}{path}",
                 params=params,
                 headers={"Authorization": f"Bearer {self._token}", "platform": "web", "User-Agent": _pp()._DEFAULT_UA},
@@ -1005,7 +1037,7 @@ class PlayAccount123:
         if not self._ensure_token():
             return None
         try:
-            resp = _pp().requests.post(
+            resp = _pp()._http_post(
                 f"{self.WEB_API}{path}",
                 json=body,
                 headers={"Authorization": f"Bearer {self._token}", "platform": "web", "User-Agent": _pp()._DEFAULT_UA},
@@ -1026,9 +1058,9 @@ class PlayAccount123:
         return None
 
     # ---------- 目录 / 文件定位 ----------
-    def _list_children(self, parent_id: str):
+    def _iter_children_pages(self, parent_id: str):
+        """按页迭代 123 目录子项，命中目标后可提前终止，避免拉完后续无关页。"""
         if self._mode == "web":
-            items = []
             next_id = 0
             seen = set()
             while True:
@@ -1038,38 +1070,99 @@ class PlayAccount123:
                     "indirectspace": "false", "event": "homeListFile", "trashed": "false",
                 })
                 if data is None:
-                    return items
+                    return
                 batch = data.get("InfoList") or []
-                items.extend(batch)
+                if batch:
+                    yield batch
                 try:
                     nxt = int(data.get("Next") or -1)
                 except (TypeError, ValueError):
                     nxt = -1
                 if not batch or nxt < 0 or nxt in seen:
-                    return items
+                    return
                 seen.add(nxt)
                 next_id = nxt
+        else:
+            last_id = 0
+            while True:
+                data = self._api_get("/api/v2/file/list", {
+                    "parentFileId": parent_id, "limit": 100, "lastFileId": last_id,
+                })
+                if not data:
+                    return
+                batch = data.get("fileList") or []
+                if batch:
+                    yield batch
+                last_id = int(data.get("lastFileId") or -1)
+                if last_id < 0:
+                    return
+
+    def _list_children(self, parent_id: str):
         items = []
-        last_id = 0
-        while True:
-            data = self._api_get("/api/v2/file/list", {
-                "parentFileId": parent_id, "limit": 100, "lastFileId": last_id,
-            })
-            if not data:
-                return items
-            items.extend(data.get("fileList") or [])
-            last_id = int(data.get("lastFileId") or -1)
-            if last_id < 0:
-                return items
+        for batch in self._iter_children_pages(parent_id):
+            items.extend(batch)
+        return items
+
+    @staticmethod
+    def _item_to_meta(item: dict) -> dict:
+        return {
+            "file_id": str(item.get("FileId") or item.get("fileId") or ""),
+            "name": str(item.get("FileName") or item.get("filename") or ""),
+            "size": int(item.get("Size") or item.get("size") or 0),
+            "s3_key_flag": str(item.get("S3KeyFlag") or ""),
+            "etag": str(item.get("Etag") or ""),
+        }
+
+    def _scan_children_and_cache(self, parent_id: str, name: str, want_dir: bool, allow_strm: bool = False):
+        """单趟分页扫描并预填本页所有兄弟目录/文件缓存（含 .strm 同名映射），命中即早停。"""
+        name_l = name.lower()
+        target_stem = name_l[:-5] if (allow_strm and name_l.endswith(".strm")) else ""
+        dir_cache = getattr(self, "_file_id_cache", None)
+        file_cache = getattr(self, "_file_path_cache", None)
+        meta_cache = getattr(self, "_meta_cache", None)
+        video_exts = _pp()._VIDEO_EXTS
+
+        exact_match = None
+        strm_match = None
+        for batch in self._iter_children_pages(parent_id):
+            for item in batch:
+                is_dir = bool(int(item.get("Type") or item.get("type") or 0) == 1)
+                fname = str(item.get("FileName") or item.get("filename") or "")
+                fname_l = fname.lower()
+                fid = str(item.get("FileId") or item.get("fileId") or "")
+                if is_dir:
+                    if dir_cache is not None and fname_l and fid:
+                        dir_cache.set(f"dir:{parent_id}:{fname_l}", fid, 3600)
+                    if want_dir and exact_match is None and fname_l == name_l:
+                        exact_match = item
+                else:
+                    if fname_l and fid:
+                        meta = self._item_to_meta(item)
+                        if meta_cache is not None:
+                            meta_cache.set(fid, meta, 3600)
+                        if file_cache is not None:
+                            file_cache.set(f"file:{parent_id}:{fname_l}", meta, 300)
+                            cstem, cext = os.path.splitext(fname)
+                            if cext.lower() in video_exts:
+                                file_cache.set(f"file:{parent_id}:{cstem.lower()}.strm", meta, 300)
+                    if not want_dir:
+                        if exact_match is None and fname_l == name_l:
+                            exact_match = item
+                        elif target_stem and strm_match is None:
+                            cstem, cext = os.path.splitext(fname)
+                            if cstem.lower() == target_stem and cext.lower() in video_exts:
+                                strm_match = item
+            # 预填完整页兄弟缓存后再早停，既减少翻页又免下一集再列目录
+            if exact_match is not None:
+                return exact_match
+        if not want_dir and strm_match is not None:
+            _pp().logger.info("[PlayProxy] strm 命中 123 云端文件: %s -> %s",
+                              name, strm_match.get("FileName") or strm_match.get("filename"))
+            return strm_match
+        return None
 
     def _find_child_id(self, parent_id: str, name: str, want_dir: bool):
-        name_l = name.lower()
-        for item in self._list_children(parent_id):
-            is_dir = bool(int(item.get("Type") or item.get("type") or 0) == 1)
-            fname = str(item.get("FileName") or item.get("filename") or "")
-            if is_dir == want_dir and fname.lower() == name_l:
-                return item
-        return None
+        return self._scan_children_and_cache(parent_id, name, want_dir=want_dir, allow_strm=False)
 
     def locate_file(self, rel_path: str):
         parts = [p for p in str(rel_path).split("/") if p]
@@ -1080,7 +1173,7 @@ class PlayAccount123:
             cache_key = f"dir:{parent_id}:{part.lower()}"
             dir_id = self._file_id_cache.get(cache_key)
             if dir_id is None:
-                item = self._find_child_id(parent_id, part, want_dir=True)
+                item = self._scan_children_and_cache(parent_id, part, want_dir=True)
                 dir_id = str(item.get("FileId") or item.get("fileId")) if item else ""
                 if dir_id:
                     self._file_id_cache.set(cache_key, dir_id, 3600)
@@ -1088,18 +1181,28 @@ class PlayAccount123:
                 _pp().logger.warning("[PlayProxy] %s 中未找到目录: %s（%s）", self.name, part, rel_path)
                 return None
             parent_id = dir_id
-        item = self._find_child_id(parent_id, parts[-1], want_dir=False)
+
+        file_cache = getattr(self, "_file_path_cache", None)
+        file_key = f"file:{parent_id}:{parts[-1].lower()}"
+        if file_cache is not None:
+            cached = file_cache.get(file_key)
+            if cached is not None:
+                return cached or None
+
+        item = self._scan_children_and_cache(
+            parent_id, parts[-1], want_dir=False, allow_strm=parts[-1].lower().endswith(".strm"),
+        )
         if not item:
             _pp().logger.warning("[PlayProxy] %s 中未找到文件: %s", self.name, rel_path)
+            if file_cache is not None:
+                file_cache.set(file_key, False, 60)
             return None
-        meta = {
-            "file_id": str(item.get("FileId") or item.get("fileId")),
-            "name": str(item.get("FileName") or item.get("filename")),
-            "size": int(item.get("Size") or item.get("size") or 0),
-            "s3_key_flag": str(item.get("S3KeyFlag") or ""),
-            "etag": str(item.get("Etag") or ""),
-        }
+        meta = self._item_to_meta(item)
+        if not meta["file_id"]:
+            return None
         self._meta_cache.set(meta["file_id"], meta, 3600)
+        if file_cache is not None:
+            file_cache.set(file_key, meta, 300)
         return meta
 
     def get_download_url(self, file_id: str, user_agent: str = ""):
@@ -1145,7 +1248,7 @@ class PlayAccount123:
             p = unquote(p)
             p += "=" * (-len(p) % 4)
             real = base64.urlsafe_b64decode(p).decode()
-            resp = _pp().requests.get(
+            resp = _pp()._http_get(
                 real,
                 headers={"User-Agent": _pp()._DEFAULT_UA, "Referer": f"{self.WEB_API}/"},
                 timeout=20,
@@ -1215,12 +1318,65 @@ class PlayAccountGuangya:
                 return items
             page += 1
 
-    def _find_child(self, parent_id: str, name: str, want_dir: bool):
+    def _scan_children_and_cache(self, parent_id: str, name: str, want_dir: bool, allow_strm: bool = False):
+        """单趟分页扫描并预填整页兄弟目录/文件缓存（含 .strm 同名视频），消除 .strm 二次全目录扫描。"""
         name_l = name.lower()
-        for item in self._list_children(parent_id):
-            if bool(item.get("is_dir")) == want_dir and str(item.get("name", "")).lower() == name_l:
-                return item
+        target_stem = name_l[:-5] if (allow_strm and name_l.endswith(".strm")) else ""
+        dir_cache = getattr(self, "_dir_id_cache", None)
+        file_cache = getattr(self, "_file_meta_cache", None)
+        video_exts = _pp()._VIDEO_EXTS
+
+        exact_match = None
+        strm_match = None
+        page = 0
+        while True:
+            data = self.client.fs_files(parent_id=parent_id, page=page, page_size=100)
+            if not _pp().ClientGuangya._ok(data):
+                _pp().logger.warning("[PlayProxy] %s 光鸭列目录失败: %s", self.name,
+                               _pp().ClientGuangya._message(data, "未知错误"))
+                break
+            batch = [_pp().ClientGuangya._normalize_item(raw) for raw in _pp().ClientGuangya._extract_items(data)]
+            for item in batch:
+                is_dir = bool(item.get("is_dir"))
+                iname = str(item.get("name") or "")
+                iname_l = iname.lower()
+                iid = str(item.get("id") or "")
+                if is_dir:
+                    if dir_cache is not None and iname_l and iid:
+                        dir_cache.set(f"dir:{parent_id}:{iname_l}", iid, 3600)
+                    if want_dir and exact_match is None and iname_l == name_l:
+                        exact_match = item
+                else:
+                    if file_cache is not None and iname_l and iid:
+                        try:
+                            isize = int(item.get("size") or 0)
+                        except (TypeError, ValueError):
+                            isize = 0
+                        meta = {"file_id": iid, "name": iname, "size": isize}
+                        file_cache.set(f"file:{parent_id}:{iname_l}", meta, 300)
+                        cstem, cext = os.path.splitext(iname)
+                        if cext.lower() in video_exts:
+                            file_cache.set(f"file:{parent_id}:{cstem.lower()}.strm", meta, 300)
+                    if not want_dir:
+                        if exact_match is None and iname_l == name_l:
+                            exact_match = item
+                        elif target_stem and strm_match is None:
+                            cstem, cext = os.path.splitext(iname)
+                            if cstem.lower() == target_stem and cext.lower() in video_exts:
+                                strm_match = item
+            # 预填完整页兄弟缓存后命中即早停
+            if exact_match is not None:
+                return exact_match
+            if len(batch) < 100:
+                break
+            page += 1
+        if not want_dir and strm_match is not None:
+            _pp().logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", name, strm_match.get("name"))
+            return strm_match
         return None
+
+    def _find_child(self, parent_id: str, name: str, want_dir: bool):
+        return self._scan_children_and_cache(parent_id, name, want_dir=want_dir, allow_strm=False)
 
     def locate_file(self, rel_path: str):
         """按网盘相对路径定位文件，返回 {file_id,name,size} 或 None（.strm 自动回退同名视频文件）。"""
@@ -1233,7 +1389,7 @@ class PlayAccountGuangya:
                 cache_key = f"dir:{parent_id}:{part.lower()}"
                 dir_id = self._dir_id_cache.get(cache_key)
                 if dir_id is None:
-                    item = self._find_child(parent_id, part, want_dir=True)
+                    item = self._scan_children_and_cache(parent_id, part, want_dir=True)
                     dir_id = str(item.get("id") or "") if item else ""
                     if dir_id:
                         self._dir_id_cache.set(cache_key, dir_id, 3600)
@@ -1247,18 +1403,9 @@ class PlayAccountGuangya:
             if cached is not None:
                 return cached or None
 
-            item = self._find_child(parent_id, parts[-1], want_dir=False)
-            if not item and parts[-1].lower().endswith(".strm"):
-                # Emby 的 .strm 在云端对应同名真实视频文件
-                stem = parts[-1][:-5].lower()
-                for cand in self._list_children(parent_id):
-                    if cand.get("is_dir"):
-                        continue
-                    cstem, cext = os.path.splitext(str(cand.get("name") or ""))
-                    if cstem.lower() == stem and cext.lower() in _pp()._VIDEO_EXTS:
-                        _pp().logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", parts[-1], cand.get("name"))
-                        item = cand
-                        break
+            item = self._scan_children_and_cache(
+                parent_id, parts[-1], want_dir=False, allow_strm=parts[-1].lower().endswith(".strm"),
+            )
             if not item:
                 _pp().logger.warning("[PlayProxy] %s 中未找到文件: %s", self.name, rel_path)
                 self._file_meta_cache.set(file_key, False, 60)

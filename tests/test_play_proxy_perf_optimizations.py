@@ -95,3 +95,265 @@ def test_client_burst_evicts_stale_actors_above_threshold():
     assert "9.9.9.9" in mgr._client_cold_items
     assert len(mgr._client_cold_items) == 1
     assert len(mgr._client_burst_warned) == 0
+
+
+def test_playback_info_intercept_primes_item_path_and_triggers_async_prewarm():
+    import json
+
+    mgr = pp.PlayProxyManager.__new__(pp.PlayProxyManager)
+    mgr._item_path_cache = pp._TTLCache()
+    mgr._playback_info_prewarm_cache = pp._TTLCache()
+    mgr._playback_info_prewarm_sem = threading.BoundedSemaphore(4)
+    mgr._stop_event = threading.Event()
+    mgr.config = {"prewarm_playback_info": True}
+
+    called = threading.Event()
+    recorded = []
+
+    def fake_resolve(server_conf, item_id, user_agent="", meta=None, media_source_id="", client_ip=""):
+        recorded.append((item_id, user_agent, dict(meta or {}), media_source_id, client_ip))
+        called.set()
+        return "https://cdn.example/video.mkv"
+
+    mgr.resolve_play_url = fake_resolve
+
+    payload = json.dumps({
+        "MediaSources": [
+            {"Id": "ms-115", "Path": "/CloudNAS/115open/剧集/S01E01.mkv"},
+            {"Id": "ms-gy", "Path": "/CloudNAS/guangya/剧集/S01E01.mkv"},
+        ]
+    }).encode("utf-8")
+
+    server_conf = {
+        "name": "main",
+        "switch": True,
+        "host": "http://emby:8096",
+        "api_key": "k",
+        "filepath_mapping": "/CloudNAS/115open/ => 主号\n/CloudNAS/guangya/ => 光鸭",
+    }
+
+    def make_upstream_resp():
+        resp = MagicMock(status_code=200)
+        resp.headers = {"Content-Type": "application/json; charset=utf-8", "Content-Length": str(len(payload))}
+        resp.content = payload
+        return resp
+
+    with patch.object(pp, "_http_request", side_effect=lambda *a, **kw: make_upstream_resp()):
+        res = pp.handle_emby_request(
+            mgr, server_conf, "POST",
+            "/emby/Items/1001/PlaybackInfo?IsPlayback=true&MediaSourceId=ms-115",
+            {"User-Agent": "Infuse/8.0"},
+            client_ip="192.168.5.10",
+        )
+        assert res["type"] == "proxy"
+        assert res["status"] == 200
+        body = b"".join(res["response"].iter_content(chunk_size=16))
+        assert body == payload
+        # _item_path_cache 已同步预填全部 MediaSource 和默认源
+        assert mgr._item_path_cache.get("item:http://emby:8096:1001:") == "/CloudNAS/115open/剧集/S01E01.mkv"
+        assert mgr._item_path_cache.get("item:http://emby:8096:1001:ms-115") == "/CloudNAS/115open/剧集/S01E01.mkv"
+        assert mgr._item_path_cache.get("item:http://emby:8096:1001:ms-gy") == "/CloudNAS/guangya/剧集/S01E01.mkv"
+        assert called.wait(timeout=2.0)
+        assert len(recorded) == 1
+        assert recorded[0][0] == "1001"
+        assert recorded[0][1] == "Infuse/8.0"
+        assert recorded[0][2].get("_is_prewarm") is True
+        assert recorded[0][3] == "ms-115"
+
+        # 30s 内重复 PlaybackInfo 不重复触发后台预热
+        res2 = pp.handle_emby_request(
+            mgr, server_conf, "POST",
+            "/emby/Items/1001/PlaybackInfo?IsPlayback=true&MediaSourceId=ms-115",
+            {"User-Agent": "Infuse/8.0"},
+            client_ip="192.168.5.10",
+        )
+        assert b"".join(res2["response"].iter_content()) == payload
+        time.sleep(0.05)
+        assert len(recorded) == 1
+
+
+def test_playback_info_isplayback_false_primes_path_without_cloud_prewarm():
+    import json
+
+    mgr = pp.PlayProxyManager.__new__(pp.PlayProxyManager)
+    mgr._item_path_cache = pp._TTLCache()
+    mgr._playback_info_prewarm_cache = pp._TTLCache()
+    mgr._playback_info_prewarm_sem = threading.BoundedSemaphore(4)
+    mgr._stop_event = threading.Event()
+    mgr.config = {"prewarm_playback_info": True}
+    mgr.resolve_play_url = MagicMock()
+
+    payload = json.dumps({
+        "MediaSources": [{"Id": "ms-1", "Path": "/CloudNAS/115open/电影/A.mkv"}]
+    }).encode("utf-8")
+    server_conf = {
+        "name": "main",
+        "switch": True,
+        "host": "http://emby:8096",
+        "api_key": "k",
+        "filepath_mapping": "/CloudNAS/115open/ => 主号",
+    }
+    resp = MagicMock(status_code=200)
+    resp.headers = {"Content-Type": "application/json", "Content-Length": str(len(payload))}
+    resp.content = payload
+
+    with patch.object(pp, "_http_request", return_value=resp):
+        res = pp.handle_emby_request(
+            mgr, server_conf, "POST",
+            "/emby/Items/1002/PlaybackInfo?IsPlayback=false&AutoOpenLiveStream=false",
+            {"User-Agent": "EmbyWeb"},
+        )
+    assert b"".join(res["response"].iter_content()) == payload
+    assert mgr._item_path_cache.get("item:http://emby:8096:1002:") == "/CloudNAS/115open/电影/A.mkv"
+    time.sleep(0.05)
+    mgr.resolve_play_url.assert_not_called()
+
+
+def test_115_resolve_dir_cid_prefills_sibling_directories():
+    acct = pp.PlayAccount115.__new__(pp.PlayAccount115)
+    acct.name = "主号"
+    acct._dir_cid_cache = pp._TTLCache()
+    acct._dir_store = None
+    acct._pace_lock = None
+    acct.client = MagicMock()
+
+    def fake_list(cid, offset=0, limit=200):
+        if cid == "0":
+            return {"success": True, "items": [
+                {"id": "10", "name": "剧集", "is_dir": True},
+                {"id": "20", "name": "电影", "is_dir": True},
+            ]}
+        if cid == "10":
+            return {"success": True, "items": [
+                {"id": "101", "name": "剧A", "is_dir": True},
+                {"id": "102", "name": "剧B", "is_dir": True},
+            ]}
+        return {"success": True, "items": []}
+
+    acct.client.list_folder_items.side_effect = fake_list
+
+    assert acct.resolve_dir_cid("剧集/剧A") == "101"
+    assert acct.client.list_folder_items.call_count == 2
+    # 同父目录下兄弟目录 剧B 与根目录兄弟目录 电影 均已预填内存缓存，0 次额外 API 调用
+    assert acct.resolve_dir_cid("剧集/剧B") == "102"
+    assert acct.resolve_dir_cid("电影") == "20"
+    assert acct.client.list_folder_items.call_count == 2
+
+
+def test_115_find_play_copy_skips_rescan_when_snapshot_fresh():
+    acct = pp.PlayAccount115.__new__(pp.PlayAccount115)
+    acct.name = "小号"
+    acct._play_copy_cache = pp._TTLCache()
+    acct._play_copy_dir_synced = pp._TTLCache()
+    acct._pace_lock = None
+    acct.client = MagicMock()
+    acct.client.list_folder_items.return_value = {
+        "success": True,
+        "items": [
+            {"id": "f1", "name": "old.mkv", "size": 100, "pickcode": "pc1", "is_dir": False},
+        ],
+    }
+
+    assert acct.find_play_copy("999", "ep01.mkv", 200) is None
+    assert acct.client.list_folder_items.call_count == 1
+    # 120s 快照有效期内，未命中其他冷集不再重复扫描整个 RediaPlay 目录
+    assert acct.find_play_copy("999", "ep02.mkv", 300) is None
+    assert acct.client.list_folder_items.call_count == 1
+    # 之前扫描顺带预填的已有副本直接 0 API 命中
+    hit = acct.find_play_copy("999", "old.mkv", 100)
+    assert hit and hit["pickcode"] == "pc1"
+    assert acct.client.list_folder_items.call_count == 1
+    # force_refresh=True 绕过快照强制重扫
+    assert acct.find_play_copy("999", "ep03.mkv", 400, force_refresh=True) is None
+    assert acct.client.list_folder_items.call_count == 2
+
+
+def test_guangya_locate_file_single_pass_strm_and_sibling_prefill():
+    acct = pp.PlayAccountGuangya.__new__(pp.PlayAccountGuangya)
+    acct.name = "光鸭"
+    acct._dir_id_cache = pp._TTLCache()
+    acct._file_meta_cache = pp._TTLCache()
+    acct.client = MagicMock()
+
+    def fake_fs_files(parent_id="", page=0, page_size=100):
+        if parent_id == "":
+            return {"code": 0, "data": {"list": [
+                {"fileId": "d1", "fileName": "剧集", "resType": 2},
+                {"fileId": "d2", "fileName": "电影", "resType": 2},
+            ]}}
+        if parent_id == "d1":
+            return {"code": 0, "data": {"list": [
+                {"fileId": "f1", "fileName": "S01E01.mkv", "resType": 1, "fileSize": 1024},
+                {"fileId": "f2", "fileName": "S01E02.mkv", "resType": 1, "fileSize": 2048},
+            ]}}
+        return {"code": 0, "data": {"list": []}}
+
+    acct.client.fs_files.side_effect = fake_fs_files
+
+    meta1 = acct.locate_file("剧集/S01E01.strm")
+    assert meta1 == {"file_id": "f1", "name": "S01E01.mkv", "size": 1024}
+    # 根目录 1 次 + 剧集目录 1 次（.strm 不再扫描两次！）
+    assert acct.client.fs_files.call_count == 2
+
+    # 切下一集 S01E02.strm 命中兄弟缓存，0 次 fs_files
+    meta2 = acct.locate_file("剧集/S01E02.strm")
+    assert meta2 == {"file_id": "f2", "name": "S01E02.mkv", "size": 2048}
+    assert acct.client.fs_files.call_count == 2
+
+
+def test_123_locate_file_prefills_siblings_and_uses_pooled_http():
+    acct = pp.PlayAccount123.__new__(pp.PlayAccount123)
+    acct.name = "123"
+    acct._mode = "web"
+    acct._token = "tok"
+    acct._token_expire_ts = time.time() + 3600
+    acct._file_id_cache = pp._TTLCache()
+    acct._file_path_cache = pp._TTLCache()
+    acct._meta_cache = pp._TTLCache()
+
+    calls = []
+
+    def fake_http_get(url, params=None, **kwargs):
+        calls.append((url, dict(params or {})))
+        pid = str((params or {}).get("parentfileid"))
+        resp = MagicMock()
+        if pid == "0":
+            resp.json.return_value = {"code": 0, "data": {"Next": -1, "InfoList": [
+                {"FileId": 11, "FileName": "剧集", "Type": 1},
+            ]}}
+        else:
+            resp.json.return_value = {"code": 0, "data": {"Next": -1, "InfoList": [
+                {"FileId": 101, "FileName": "S01E01.mkv", "Type": 0, "Size": 1000, "S3KeyFlag": "k1", "Etag": "e1"},
+                {"FileId": 102, "FileName": "S01E02.mkv", "Type": 0, "Size": 2000, "S3KeyFlag": "k2", "Etag": "e2"},
+            ]}}
+        return resp
+
+    with patch.object(pp, "_http_get", side_effect=fake_http_get):
+        m1 = acct.locate_file("剧集/S01E01.strm")
+        assert m1 and m1["file_id"] == "101" and m1["name"] == "S01E01.mkv"
+        assert len(calls) == 2
+        # 兄弟集 S01E02.strm 与原名 S01E02.mkv 均已预填缓存，0 次额外请求
+        m2 = acct.locate_file("剧集/S01E02.strm")
+        assert m2 and m2["file_id"] == "102"
+        assert len(calls) == 2
+
+
+def test_probe_guangya_speed_uses_pooled_http_get_with_connect_timeout():
+    mgr = pp.PlayProxyManager.__new__(pp.PlayProxyManager)
+    mgr.config = {"guangya_speed_probe_bytes": 64 * 1024, "guangya_speed_probe_timeout": 15}
+    seen_kwargs = {}
+
+    resp = MagicMock(status_code=206)
+    resp.iter_content = lambda chunk: iter([b"a" * (64 * 1024)])
+    resp.__enter__ = lambda s: s
+    resp.__exit__ = lambda s, *a: False
+
+    def fake_http_get(url, **kwargs):
+        seen_kwargs.update(kwargs)
+        return resp
+
+    with patch.object(pp, "_http_get", side_effect=fake_http_get):
+        kbps = mgr._probe_guangya_speed("https://cdn.example/test.mkv")
+
+    assert kbps is not None and kbps > 0
+    assert seen_kwargs["timeout"] == (5, 15)
