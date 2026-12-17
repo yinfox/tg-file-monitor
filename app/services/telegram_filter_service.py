@@ -1,0 +1,375 @@
+"""Telegram message keyword/regex matching, drama title-scope extraction, channel whitelist evaluation, and filename sanitization.
+
+Extracted from ``telegram_monitor.py`` while preserving full symbol compatibility via
+re-exports in ``telegram_monitor.py``.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import html
+import json
+import os
+import re
+import sys
+import threading
+import uuid
+from functools import lru_cache
+from typing import Any, Dict, List, Optional, Sequence, Set, Tuple
+from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunsplit
+
+
+def _tm():
+    mod = sys.modules.get("telegram_monitor")
+    if mod is None:
+        mod = sys.modules.get("__main__")
+        if mod is None or not hasattr(mod, "log_message"):
+            import telegram_monitor as mod
+    return mod
+
+
+_URL_HTTP_RE = re.compile(r'http[s]?://\S+')
+_URL_WWW_RE = re.compile(r'www\.\S+')
+_URL_TG_RE = re.compile(r'(?:t\.me|telegram\.me|telegram\.dog)/\S+', re.IGNORECASE)
+_MENTION_RE = re.compile(r'@\w+')
+_ILLEGAL_FILENAME_RE = re.compile(r'[\\/*?:"<>|]')
+_CTRL_WS_RE = re.compile(r'[\r\n\t]+')
+_SEP_PUNCT_RE = re.compile(r'[，。！？、；：,!.?;:【】\[\]()（）“”"\'<>《》·•…—\-]+')
+_MULTI_WS_RE = re.compile(r'\s+')
+_TOKEN_WORD_RE = re.compile(r'[A-Za-z0-9]+|[\u4e00-\u9fff]{2,}')
+_SINGLE_CJK_RE = re.compile(r'[\u4e00-\u9fff]')
+_KEYWORD_STOPWORDS = frozenset({
+    '的', '和', '是', '了', '在', '有', '也', '被', '以', '为', '与', '并', '或', '等',
+    '这', '那', '就', '还', '把', '给', '向', '一个', '一些', '我们', '你们', '他们',
+})
+_KEYWORD_NOISE_WORDS = frozenset({'tg', 'telegram', '频道', '视频', '图片'})
+_REGEX_META_CHARS = frozenset(r'^$.*+?()[]{}|\\')
+
+
+def extract_keywords(text, limit=30):
+    """
+    极简提取关键词 - 去除停用词和描述词，只保留核心内容。
+    常见停用词：的、和、是、了、在、有、也、被、以、为、与、并、或、等
+    """
+    if not text:
+        return ""
+
+    # 1. Remove URLs
+    text = _tm()._URL_HTTP_RE.sub('', text)
+    text = _tm()._URL_WWW_RE.sub('', text)
+    text = _tm()._URL_TG_RE.sub('', text)
+
+    # 2. Remove User Mentions (@username)
+    text = _tm()._MENTION_RE.sub('', text)
+
+    # 3. Remove Emojis
+    if _tm()._emoji_mod is not None:
+        try:
+            text = _tm()._emoji_mod.replace_emoji(text, replace='')
+        except Exception:
+            pass
+
+    # 4. Remove illegal chars
+    text = _tm()._ILLEGAL_FILENAME_RE.sub('', text)
+
+    # 5. Remove blacklist keywords
+    filename_blacklist = _tm().current_config.get('filename_blacklist', [])
+    for keyword in filename_blacklist:
+        try:
+            if keyword:
+                text = re.sub(re.escape(keyword), '', text, flags=re.IGNORECASE)
+        except Exception:
+            pass
+
+    # 6. Normalize separators and tokenize
+    # 目标：尽量保持语义词组，避免“硬截断”导致断句断词
+    text = _tm()._CTRL_WS_RE.sub(' ', text)
+    text = _tm()._SEP_PUNCT_RE.sub(' ', text)
+    text = _tm()._MULTI_WS_RE.sub(' ', text).strip()
+
+    # 词元提取：英文/数字串 + 连续中文串(>=2)
+    tokens = _tm()._TOKEN_WORD_RE.findall(text)
+    if not tokens:
+        # 兜底：若无法分词，至少返回清洗后的整句（不再硬截词）
+        return text[:limit].strip() if len(text) <= limit else text[:limit].rstrip()
+
+    filtered_tokens = []
+    seen = set()
+    for token in tokens:
+        token = token.strip()
+        if not token:
+            continue
+        if token in _tm()._KEYWORD_STOPWORDS:
+            continue
+        if len(token) == 1 and _tm()._SINGLE_CJK_RE.match(token):
+            continue
+        key = token.lower()
+        if key in _tm()._KEYWORD_NOISE_WORDS:
+            # 通用噪声词降权（可根据需要保留）
+            continue
+        if key in seen:
+            continue
+        seen.add(key)
+        filtered_tokens.append(token)
+
+    if not filtered_tokens:
+        filtered_tokens = tokens[:]
+
+    # 7. 按词元拼接到 limit，避免中间截断
+    result_tokens = []
+    current_len = 0
+    for token in filtered_tokens:
+        add_len = len(token) if not result_tokens else len(token) + 1  # +1 for underscore
+        if current_len + add_len > limit:
+            break
+        result_tokens.append(token)
+        current_len += add_len
+
+    if not result_tokens:
+        # 极端情况下取首词前缀
+        token = filtered_tokens[0]
+        return token[:limit].strip()
+
+    return '_'.join(result_tokens).strip('_ ').strip()
+
+
+def sanitize_filename(text, limit=60):
+    """
+    Sanitizes a string to be safe for filenames.
+    Removes illegal chars, emojis, URLs, mentions, and promotional spam.
+    Truncates to a specified limit.
+    """
+    if not text:
+        return ""
+
+    # 1. Remove URLs
+    text = _tm()._URL_HTTP_RE.sub('', text)
+    text = _tm()._URL_WWW_RE.sub('', text)
+    text = _tm()._URL_TG_RE.sub('', text)
+
+    # 2. Remove User Mentions (@username)
+    text = _tm()._MENTION_RE.sub('', text)
+
+    # 3. Remove blacklist phrases
+    filename_blacklist = _tm().current_config.get('filename_blacklist', [])
+    for keyword in filename_blacklist:
+        try:
+            if keyword:
+                text = re.sub(re.escape(keyword), '', text, flags=re.IGNORECASE)
+        except Exception:
+            pass
+
+    # 4. Remove Emojis
+    if _tm()._emoji_mod is not None:
+        try:
+            text = _tm()._emoji_mod.replace_emoji(text, replace='')
+        except Exception:
+            pass
+
+    # 5. Simple Illegal Char Removal (Windows: \ / : * ? " < > |)
+    text = _tm()._ILLEGAL_FILENAME_RE.sub('', text)
+
+    # 6. Collapse multiple spaces and trim
+    text = _tm()._MULTI_WS_RE.sub(' ', text).strip()
+
+    # 7. Truncate
+    if len(text) > limit:
+        text = text[:limit].rstrip()
+
+    return text.strip()
+
+@lru_cache(maxsize=1024)
+def _compile_keyword_regex(pattern_str: str):
+    try:
+        return re.compile(pattern_str, re.IGNORECASE | re.DOTALL)
+    except Exception:
+        return None
+
+
+def match_keyword(pattern, text, text_lower: Optional[str] = None):
+    """Checks if a pattern (regex or string) matches the text."""
+    if not pattern:
+        return False
+    if text is None:
+        text = ""  # Ensure text is at least an empty string
+
+    pattern_str = str(pattern).strip()
+    if not pattern_str:
+        return False
+    text_str = str(text)
+    if text_lower is None:
+        text_lower = text_str.lower()
+
+    try:
+        # 1. 优先尝试完全匹配字符串（忽略大小写）
+        if pattern_str.lower() in text_lower:
+            return True
+
+        # 2. 纯字面量词条不含正则元字符，子串未命中时无需编译和执行正则（大幅加速追剧大名单扫描）
+        if not any(ch in _tm()._REGEX_META_CHARS for ch in pattern_str):
+            return False
+
+        # 3. 尝试作为正则表达式匹配
+        regex = _tm()._compile_keyword_regex(pattern_str)
+        if regex and regex.search(text_str):
+            return True
+    except Exception:
+        # 如果正则解析失败，上面已经做了字符串包含检查，这里直接返回 False
+        pass
+    return False
+
+
+def _normalize_keyword_list(value) -> List[str]:
+    if not value:
+        return []
+    if isinstance(value, list):
+        items = value
+    elif isinstance(value, str):
+        items = [v.strip() for v in value.split(',')]
+    else:
+        items = [str(value).strip()]
+    return [str(v).strip() for v in items if str(v).strip()]
+
+
+# 正文行起始标记：命中后即认为进入简介/正文区，不再属于标题域
+_DRAMA_BODY_LINE_RE = re.compile(
+    r'^\s*(?:简介|剧情简介|剧情介绍|剧情|内容简介|内容|介绍|梗概|synopsis|plot)\s*[:：]?'
+    r'|^\s*(?:[📺⭐🍿🖥📦💾👤🏷🔗🎧🎵⏱🗓]|TMDB|豆瓣|IMDb)',
+    re.IGNORECASE,
+)
+_HASHTAG_RE = re.compile(r'#[^\s#]+')
+_TITLE_SCOPE_MAX_LINES = 3
+
+
+def extract_title_match_scope(text: Optional[str]) -> str:
+    """追剧大名单匹配用的「标题域」：消息头部的标题/集数行 + 全文 #标签。
+
+    大名单词条是机器批量生成的（榜单抓取 + 季数后缀剥离），难免出现
+    「重生」「潜伏」这类本身是常用词的短标题；若对整条 caption 做子串匹配，
+    简介里出现该词（如“意外重生在封神大战之前”）就会误中不相关的剧。
+    因此大名单词条只在标题域匹配；用户自定义黑白名单仍走全文匹配。
+    """
+    if not text:
+        return ""
+    raw = str(text)
+    scope_lines: List[str] = []
+    for line in raw.splitlines():
+        line = line.strip()
+        if not line:
+            continue
+        # 首个非空行的 📺 也可能是剧名图标。只取这一行，仍排除「📺 TMDB」等元数据。
+        if not scope_lines and line.startswith("📺"):
+            title = line[1:].lstrip("\ufe0f").strip()
+            if title and not _tm()._DRAMA_BODY_LINE_RE.match(title):
+                scope_lines.append(title)
+            break
+        if _tm()._DRAMA_BODY_LINE_RE.match(line):
+            break
+        scope_lines.append(line)
+        if len(scope_lines) >= _tm()._TITLE_SCOPE_MAX_LINES:
+            break
+    tags = _tm()._HASHTAG_RE.findall(raw)
+    if tags:
+        scope_lines.append(" ".join(tags))
+    return "\n".join(scope_lines)
+
+
+def _evaluate_channel_whitelists(
+    message_text: str,
+    channel_whitelist,
+    tv_whitelist,
+    tv_drama_whitelist,
+) -> Tuple[bool, bool, str]:
+    """Require each configured whitelist source to match independently.
+
+    tv_whitelist（全局/频道自定义关键词）走全文匹配；
+    tv_drama_whitelist（追剧大名单词条）只在标题域匹配，防短标题误中简介正文。
+    """
+    text = str(message_text or "")
+    text_lower = text.lower()
+    channel_keywords = _tm()._normalize_keyword_list(channel_whitelist)
+    tv_keywords = _tm()._normalize_keyword_list(tv_whitelist)
+    drama_keywords = _tm()._normalize_keyword_list(tv_drama_whitelist)
+
+    def matches_any(keywords: List[str], target: str, target_lower: str) -> bool:
+        return bool(target) and any(
+            _tm().match_keyword(keyword, target, target_lower) for keyword in keywords
+        )
+
+    channel_hit = matches_any(channel_keywords, text, text_lower)
+    if channel_keywords and not channel_hit:
+        # 频道白名单未命中时直接短路，免去 300+ 条追剧大名单扫描
+        return False, False, "channel"
+    tv_hit = matches_any(tv_keywords, text, text_lower)
+    drama_scope = _tm().extract_title_match_scope(text) if drama_keywords else ""
+    drama_hit = matches_any(drama_keywords, drama_scope, drama_scope.lower())
+
+    if (tv_keywords or drama_keywords) and not (tv_hit or drama_hit):
+        return False, drama_hit, "tv"
+    return True, drama_hit, ""
+
+
+async def _extract_message_text_for_filter(msg, chat_id: int) -> str:
+    message_text_for_filter = msg.message or ""
+    if message_text_for_filter:
+        return message_text_for_filter
+    if not msg.grouped_id:
+        return ""
+    try:
+        nearby_msgs = await _tm().client.get_messages(
+            chat_id,
+            limit=50,
+            min_id=max(msg.id - 20, 0),
+            max_id=msg.id + 20
+        )
+        nearby_msgs = list(nearby_msgs) if nearby_msgs else []
+        for m in nearby_msgs:
+            if m.grouped_id == msg.grouped_id and m.message:
+                return m.message or ""
+    except Exception:
+        pass
+    return ""
+
+
+def _build_tv_whitelist_for_channel(channel_id: int, channel_filters_cfg: dict, use_drama_library: bool = True) -> List[str]:
+    if not isinstance(channel_filters_cfg, dict):
+        return []
+    channel_filters = channel_filters_cfg.get('channels', {}) if isinstance(channel_filters_cfg, dict) else {}
+    channel_rule = channel_filters.get(str(channel_id), {}) if isinstance(channel_filters, dict) else {}
+    global_rule = channel_filters_cfg.get('global', {}) if isinstance(channel_filters_cfg, dict) else {}
+    drama_rule = channel_filters_cfg.get('drama', {}) if isinstance(channel_filters_cfg, dict) else {}
+    return (
+        _tm()._normalize_keyword_list(global_rule.get('whitelist'))
+        + _tm()._normalize_keyword_list(channel_rule.get('whitelist'))
+        + (_tm()._drama_whitelist_terms(drama_rule) if use_drama_library else [])
+    )
+
+
+__all__ = [
+    "_CTRL_WS_RE",
+    "_DRAMA_BODY_LINE_RE",
+    "_HASHTAG_RE",
+    "_ILLEGAL_FILENAME_RE",
+    "_KEYWORD_NOISE_WORDS",
+    "_KEYWORD_STOPWORDS",
+    "_MENTION_RE",
+    "_MULTI_WS_RE",
+    "_REGEX_META_CHARS",
+    "_SEP_PUNCT_RE",
+    "_SINGLE_CJK_RE",
+    "_TITLE_SCOPE_MAX_LINES",
+    "_TOKEN_WORD_RE",
+    "_URL_HTTP_RE",
+    "_URL_TG_RE",
+    "_URL_WWW_RE",
+    "_build_tv_whitelist_for_channel",
+    "_compile_keyword_regex",
+    "_evaluate_channel_whitelists",
+    "_extract_message_text_for_filter",
+    "_normalize_keyword_list",
+    "extract_keywords",
+    "extract_title_match_scope",
+    "match_keyword",
+    "sanitize_filename",
+]
