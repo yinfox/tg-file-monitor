@@ -58,3 +58,17 @@ def test_write_app_version_and_update_release_history(tmp_path: Path):
     assert len(loaded) == 2
     assert loaded[0]["version"] == "0.13.33"
     assert loaded[1]["version"] == "0.13.32"
+
+
+def test_format_change_with_pr_credit_and_skip_release_strip():
+    assert (
+        arb.format_change_with_pr_credit("fix: 修复电影年份误配", ("3", "ALight777"))
+        == "fix: 修复电影年份误配（感谢 PR #3 @ALight777）"
+    )
+    assert (
+        arb.format_change_with_pr_credit("refactor: 拆分模块 [skip release]", None)
+        == "refactor: 拆分模块"
+    )
+    # Already credited should not duplicate
+    already = "fix: 修复追剧大名单（感谢 PR #2 @ALight777）"
+    assert arb.format_change_with_pr_credit(already, ("2", "ALight777")) == already

@@ -28,6 +28,8 @@ DEFAULT_REPO = "yinfox/tg-file-monitor"
 _VERSION_RE = re.compile(r'^(VERSION\s*=\s*")([^"]+)(")', re.MULTILINE)
 _SEMVER_RE = re.compile(r"^(\d+)\.(\d+)\.(\d+)$")
 _SKIP_RELEASE_PREFIXES = ("chore(release):", "release:")
+_MERGE_PR_RE = re.compile(r"^Merge pull request #(\d+) from ([^/\s]+)/", re.IGNORECASE)
+_SQUASH_PR_RE = re.compile(r"\(#(\d+)\)\s*$")
 
 
 def version_digits_allowed(version: str) -> bool:
@@ -126,27 +128,77 @@ def find_latest_version_tag(cwd: Path = ROOT_DIR) -> str:
     return _run_git(["describe", "--tags", "--abbrev=0", "--match", "v[0-9]*"], cwd=cwd)
 
 
-def collect_changes_since(ref: str, cwd: Path = ROOT_DIR) -> List[str]:
-    """Collect deduplicated, human-readable commit subjects since `ref` (exclusive)."""
+def _collect_pr_credits_since(ref: str, *, owner: str = "", cwd: Path = ROOT_DIR) -> dict:
+    """Map commit SHAs merged via external PRs to `(pr_number, author)` credits.
+
+    Inspects `Merge pull request #N from <author>/<branch>` commits in `ref..HEAD`
+    and attributes every commit on the PR's second-parent side (`M^1..M^2`).
+    """
+    rev_range = f"{ref}..HEAD" if ref else "HEAD~20..HEAD"
+    raw = _run_git(["log", rev_range, "--merges", "--pretty=format:%H\t%s"], cwd=cwd)
+    if not raw:
+        return {}
+
+    owner_low = (owner or "").strip().lower()
+    sha_to_credit: dict = {}
+    for line in raw.splitlines():
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        merge_sha, subj = parts[0].strip(), parts[1].strip()
+        m = _MERGE_PR_RE.match(subj)
+        if not m:
+            continue
+        pr_num, pr_author = m.group(1), m.group(2).strip()
+        if owner_low and pr_author.lower() == owner_low:
+            continue
+        pr_commits = _run_git(["rev-list", f"{merge_sha}^1..{merge_sha}^2"], cwd=cwd)
+        for csha in pr_commits.splitlines():
+            csha = csha.strip()
+            if csha and csha not in sha_to_credit:
+                sha_to_credit[csha] = (pr_num, pr_author)
+    return sha_to_credit
+
+
+def format_change_with_pr_credit(subject: str, pr_credit: Optional[Tuple[str, str]] = None) -> str:
+    """Append `（感谢 PR #N @author）` to a release-note line when not already credited."""
+    subj = re.sub(r"\s*\[skip release\]\s*", " ", str(subject or ""), flags=re.IGNORECASE).strip()
+    if not subj or not pr_credit:
+        return subj
+    pr_num, author = pr_credit
+    if f"#{pr_num}" in subj or f"@{author}" in subj:
+        return subj
+    return f"{subj}（感谢 PR #{pr_num} @{author}）"
+
+
+def collect_changes_since(ref: str, cwd: Path = ROOT_DIR, *, repo: str = DEFAULT_REPO) -> List[str]:
+    """Collect deduplicated, human-readable commit subjects since `ref` (exclusive),
+    automatically crediting external PR contributors."""
     rev_range = f"{ref}..HEAD" if ref else "HEAD~10..HEAD"
-    raw = _run_git(["log", rev_range, "--no-merges", "--pretty=format:%s"], cwd=cwd)
+    raw = _run_git(["log", rev_range, "--no-merges", "--pretty=format:%H\t%s"], cwd=cwd)
     if not raw:
         return []
+
+    owner = (repo or DEFAULT_REPO).split("/", 1)[0]
+    pr_credits = _collect_pr_credits_since(ref, owner=owner, cwd=cwd)
 
     changes: List[str] = []
     seen: Set[str] = set()
     for line in raw.splitlines():
-        subj = line.strip()
+        parts = line.split("\t", 1)
+        if len(parts) != 2:
+            continue
+        sha, subj = parts[0].strip(), parts[1].strip()
         if not subj:
             continue
         low = subj.lower()
         if any(low.startswith(prefix) for prefix in _SKIP_RELEASE_PREFIXES):
             continue
-        subj = re.sub(r"\s*\[skip release\]\s*", " ", subj, flags=re.IGNORECASE).strip()
-        if not subj or subj in seen:
+        formatted = format_change_with_pr_credit(subj, pr_credits.get(sha))
+        if not formatted or formatted in seen:
             continue
-        seen.add(subj)
-        changes.append(subj)
+        seen.add(formatted)
+        changes.append(formatted)
     return changes
 
 
@@ -221,7 +273,7 @@ def main(argv: Optional[Sequence[str]] = None) -> int:
     current_version = read_app_version(args.app_file)
     tags = list_git_tags()
     prev_tag = find_latest_version_tag()
-    changes = collect_changes_since(prev_tag)
+    changes = collect_changes_since(prev_tag, repo=args.repo)
 
     if not changes and not args.force:
         print(f"[INFO] No new non-release commits since {prev_tag or '(none)'}; skipping release.")
