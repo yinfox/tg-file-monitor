@@ -123,6 +123,24 @@
                         <span class="input-group-text">秒</span>
                     </div>
                 </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppPrewarmPlaybackInfo">
+                        起播预热
+                        <i class="bi bi-question-circle text-muted ms-1" title="播放器点播时会先请求 PlaybackInfo，开启后代理会借这个空档在后台提前定位网盘文件、秒传副本并拿直链，真正拉流时直接命中缓存，明显缩短冷启 302 等待。仅浏览详情页（IsPlayback=false）不会触发网盘接口；30 秒去重、最多 4 个并发。若担心 115 调用偏多可关闭"></i>
+                    </label>
+                    <div class="form-check form-switch m-0">
+                        <input class="form-check-input" type="checkbox" id="ppPrewarmPlaybackInfo" checked>
+                    </div>
+                </div>
+                <div class="pp-field-row">
+                    <label class="pp-field-label" for="ppPrewarmNextEpisode">
+                        下一集预热
+                        <i class="bi bi-question-circle text-muted ms-1" title="当前集 302 成功后，延迟约 15 秒在后台预热同目录下一集（每账号每分钟最多 2 次，风控冷却期自动暂停），追剧切集近乎秒开"></i>
+                    </label>
+                    <div class="form-check form-switch m-0">
+                        <input class="form-check-input" type="checkbox" id="ppPrewarmNextEpisode" checked>
+                    </div>
+                </div>
                 <div class="pp-syntax-chips">
                     <span class="pp-syntax-chip">入口 <code>/playproxy/名</code></span>
                     <span class="pp-syntax-chip"><code>=&gt;</code> 账号</span>
@@ -1192,6 +1210,8 @@ document.addEventListener('DOMContentLoaded', function () {
             remote_max_ips_per_account: Math.max(0, parseInt($('#ppRemoteMaxIps').value, 10) || 0),
             remote_local_cidrs: $('#ppRemoteLocalCidrs').value.trim(),
             remote_city_affinity: $('#ppRemoteCityAffinity').checked,
+            prewarm_playback_info: $('#ppPrewarmPlaybackInfo').checked,
+            prewarm_next_episode: $('#ppPrewarmNextEpisode').checked,
             accounts_115: $$('.account-item').map(item => ({
                 name: $('.acc-name', item).value.trim(),
                 cookie: $('.acc-cookie', item).value.trim(),
@@ -1247,6 +1267,8 @@ document.addEventListener('DOMContentLoaded', function () {
         $('#ppRemoteMaxIps').value = Number.isFinite(Number(cfg.remote_max_ips_per_account)) ? Number(cfg.remote_max_ips_per_account) : 0;
         $('#ppRemoteLocalCidrs').value = cfg.remote_local_cidrs || '';
         $('#ppRemoteCityAffinity').checked = !!cfg.remote_city_affinity;
+        $('#ppPrewarmPlaybackInfo').checked = cfg.prewarm_playback_info !== false;
+        $('#ppPrewarmNextEpisode').checked = cfg.prewarm_next_episode !== false;
         refreshGyFallback115Options(cfg.accounts_115 || []);
         (cfg.accounts_115 || []).forEach(addAccount);
         (cfg.accounts_123 || []).forEach(addAccount123);

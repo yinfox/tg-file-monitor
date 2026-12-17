@@ -245,6 +245,9 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         new_block["remote_local_cidrs"] = str(block.get("remote_local_cidrs") or "").strip()
         if "remote_city_affinity" in block:
             new_block["remote_city_affinity"] = bool(block.get("remote_city_affinity"))
+        for _flag in ("prewarm_playback_info", "prewarm_next_episode"):
+            if _flag in block:
+                new_block[_flag] = bool(block.get(_flag))
 
         config = app_mod.load_config()
         existing = config.get("playback_proxy") or {}

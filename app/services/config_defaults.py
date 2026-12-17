@@ -376,6 +376,15 @@ def _default_playback_proxy_config() -> dict:
         "remote_max_ips_per_account": 0,
         "remote_local_cidrs": "",
         "remote_city_affinity": False,
+        # 302 起播预热：PlaybackInfo 拦截预热 / 下一集后台预热（环境变量可改默认值）
+        "prewarm_playback_info": (
+            os.environ.get("PLAY_PROXY_PREWARM_PLAYBACK_INFO", "1").strip().lower()
+            not in ("0", "false", "no", "off")
+        ),
+        "prewarm_next_episode": (
+            os.environ.get("PLAY_PROXY_PREWARM_NEXT_EPISODE", "1").strip().lower()
+            not in ("0", "false", "no", "off")
+        ),
     }
 
 

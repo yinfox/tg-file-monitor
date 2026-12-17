@@ -703,6 +703,9 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "remote_max_ips_per_account": 0,
     "remote_local_cidrs": "",
     "remote_city_affinity": False,
+    # 302 起播预热开关（WebUI 可切换；未保存过时按环境变量默认值）
+    "prewarm_playback_info": _PREWARM_PLAYBACK_INFO_DEFAULT,
+    "prewarm_next_episode": _PREWARM_NEXT_EPISODE_DEFAULT,
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
 }

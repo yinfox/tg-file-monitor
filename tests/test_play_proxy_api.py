@@ -109,3 +109,32 @@ def test_remote_risk_control_config_roundtrip(client):
     assert cfg2["remote_block_primary_fallback"] is False
     assert cfg2["remote_max_ips_per_account"] == 2
     assert cfg2["remote_local_cidrs"] == "100.64.0.0/10, 1.2.3.4"
+
+
+def test_prewarm_switches_config_roundtrip(client, monkeypatch):
+    monkeypatch.delenv("PLAY_PROXY_PREWARM_PLAYBACK_INFO", raising=False)
+    monkeypatch.delenv("PLAY_PROXY_PREWARM_NEXT_EPISODE", raising=False)
+    # 默认两项起播预热开关均开启
+    cfg0 = client.get("/api/playback_proxy/config").get_json()["config"]
+    assert cfg0["prewarm_playback_info"] is True
+    assert cfg0["prewarm_next_episode"] is True
+
+    # WebUI 关闭后保存并读回
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["config"]["prewarm_playback_info"] = False
+    payload["config"]["prewarm_next_episode"] = False
+    r1 = client.post("/api/playback_proxy/config", json=payload)
+    assert r1.status_code == 200 and r1.get_json()["success"] is True
+    cfg1 = client.get("/api/playback_proxy/config").get_json()["config"]
+    assert cfg1["prewarm_playback_info"] is False
+    assert cfg1["prewarm_next_episode"] is False
+
+    # 再次打开起播预热并读回
+    payload2 = json.loads(json.dumps(_PAYLOAD))
+    payload2["config"]["prewarm_playback_info"] = True
+    payload2["config"]["prewarm_next_episode"] = False
+    r2 = client.post("/api/playback_proxy/config", json=payload2)
+    assert r2.get_json()["success"] is True
+    cfg2 = client.get("/api/playback_proxy/config").get_json()["config"]
+    assert cfg2["prewarm_playback_info"] is True
+    assert cfg2["prewarm_next_episode"] is False
