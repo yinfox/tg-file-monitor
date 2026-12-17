@@ -1,5 +1,18 @@
 [
   {
+    "version": "0.13.35",
+    "date": "2026-12-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.35",
+    "changes": [
+      "ci: 发版日志保留此前带 skip-release 标记的重构提交",
+      "refactor(app): 收尾拆分版本/季集/TMDB/自助/调度/日志/进程监控至独立服务",
+      "refactor(app): 拆分 Emby 缺集/角色中文化/弹幕/字幕/管理逻辑至 5 个独立服务",
+      "refactor(app): 抽离 AVdb 与黄果运行/Emby 对比/调度逻辑至独立服务",
+      "refactor(app): 抽离追剧日历与 MoviePilot 同步逻辑至 drama_calendar_service.py",
+      "refactor(app): 抽离配置默认值与归一化逻辑至 config_defaults.py"
+    ]
+  },
+  {
     "version": "0.13.33",
     "date": "2026-12-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.33",
