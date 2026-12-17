@@ -10,7 +10,13 @@ import time
 import uuid
 from typing import Dict, List, Optional, Tuple
 
+import threading
+from urllib.parse import parse_qs, urlparse
 import requests
+from requests.adapters import HTTPAdapter
+
+_GUANGYA_SHARE_PATH_RE = re.compile(r"(?:^|/)(?:s|share)/([0-9A-Za-z_-]{8,})")
+_GUANGYA_SHARE_ID_RE = re.compile(r"[0-9A-Za-z_-]{8,}")
 
 logger = logging.getLogger(__name__)
 
@@ -63,7 +69,12 @@ class ClientGuangya:
         self.access_token = str(access_token or "").strip()
         self.refresh_token_value = str(refresh_token or "").strip()
         self.timeout = max(5, int(timeout or 30))
+        self._refresh_lock = threading.Lock()
+        self._resolved_endpoints: Dict[Tuple[str, ...], str] = {}
         self.session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        self.session.mount("http://", adapter)
+        self.session.mount("https://", adapter)
         self.session.headers.update({
             "accept": "application/json, text/plain, */*",
             "content-type": "application/json",
@@ -100,8 +111,6 @@ class ClientGuangya:
         if not raw:
             return "", ""
         try:
-            from urllib.parse import parse_qs, urlparse
-
             parsed = urlparse(raw)
             query = parse_qs(parsed.query or "")
             code = next((query.get(key, [""])[0] for key in ("code", "pwd", "password") if query.get(key)), "")
@@ -112,7 +121,7 @@ class ClientGuangya:
             for source in (parsed.fragment or "", parsed.path or ""):
                 if not source:
                     continue
-                m = re.search(r"(?:^|/)(?:s|share)/([0-9A-Za-z_-]{8,})", source)
+                m = _GUANGYA_SHARE_PATH_RE.search(source)
                 if m:
                     candidates.append(m.group(1))
                 part = source.rstrip("/").rsplit("/", 1)[-1]
@@ -120,7 +129,7 @@ class ClientGuangya:
                     candidates.append(part)
             for candidate in candidates:
                 candidate = str(candidate or "").strip()
-                if re.fullmatch(r"[0-9A-Za-z_-]{8,}", candidate):
+                if _GUANGYA_SHARE_ID_RE.fullmatch(candidate):
                     return candidate, code
         except Exception:
             pass
@@ -174,9 +183,18 @@ class ClientGuangya:
                     return nested
         return ""
 
-    def _refresh_access_token(self) -> Tuple[bool, str]:
+    def _refresh_access_token(self, *, failed_token: Optional[str] = None) -> Tuple[bool, str]:
         if not self.refresh_token_value:
             return False, "未配置光鸭 Refresh Token"
+        lock = getattr(self, "_refresh_lock", None)
+        if lock is not None:
+            with lock:
+                if failed_token is not None and self.access_token and self.access_token != failed_token:
+                    return True, ""
+                return self._refresh_access_token_unlocked()
+        return self._refresh_access_token_unlocked()
+
+    def _refresh_access_token_unlocked(self) -> Tuple[bool, str]:
         payload = {
             "client_id": self.CLIENT_ID,
             "grant_type": "refresh_token",
@@ -228,6 +246,7 @@ class ClientGuangya:
         return "光鸭 Access Token 已失效或无权限，请重新登录光鸭后在网页配置里保存新的 Access Token；如能获取 Refresh Token，请一并保存。"
 
     def _post(self, path: str, payload: dict, *, _retry_auth: bool = True) -> dict:
+        token_before = self.access_token
         resp = self.session.post(
             self._api_url(path),
             json=payload,
@@ -237,7 +256,7 @@ class ClientGuangya:
             resp.raise_for_status()
         except requests.HTTPError as exc:
             if _retry_auth and self._is_auth_http_error(exc):
-                refreshed, refresh_err = self._refresh_access_token()
+                refreshed, refresh_err = self._refresh_access_token(failed_token=token_before)
                 if refreshed:
                     return self._post(path, payload, _retry_auth=False)
                 raise GuangyaAuthError(self._auth_error_message(refresh_err)) from exc
@@ -247,13 +266,24 @@ class ClientGuangya:
         return resp.json()
 
     def _post_first_available(self, paths: List[str], payload: dict) -> dict:
+        key = tuple(paths)
+        cache = getattr(self, "_resolved_endpoints", None)
+        ordered_paths = list(paths)
+        if cache is not None and key in cache:
+            preferred = cache[key]
+            ordered_paths = [preferred] + [p for p in paths if p != preferred]
         last_404: Optional[requests.HTTPError] = None
-        for path in paths:
+        for path in ordered_paths:
             try:
-                return self._post(path, payload)
+                result = self._post(path, payload)
+                if cache is not None:
+                    cache[key] = path
+                return result
             except requests.HTTPError as exc:
                 status_code = getattr(getattr(exc, "response", None), "status_code", None)
                 if status_code == 404:
+                    if cache is not None and cache.get(key) == path:
+                        cache.pop(key, None)
                     last_404 = exc
                     continue
                 raise

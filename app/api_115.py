@@ -1,5 +1,6 @@
 """完整的115 API 客户端（从主工程复制）"""
 import requests
+from requests.adapters import HTTPAdapter
 import json
 import time
 import os
@@ -229,11 +230,28 @@ class _P115SerializedOperation:
         _P115_OPERATION_LOCK.release()
         return False
 
+_SIGN_CHECK_RANGE_RE = re.compile(r"(\d+)-(\d+)")
+
+
+def _parse_sign_check_range(sign_check: str) -> tuple[int, int]:
+    match = _SIGN_CHECK_RANGE_RE.search(str(sign_check or "").strip())
+    if not match:
+        raise ValueError(f"无法解析 sign_check: {sign_check}")
+    start = int(match.group(1))
+    end = int(match.group(2))
+    if end < start:
+        raise ValueError(f"非法字节范围: {sign_check}")
+    return start, end
+
+
 class Client115:
     """115网盘API客户端"""
 
     def _make_requests_session(self):
         session = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+        session.mount("http://", adapter)
+        session.mount("https://", adapter)
         session.headers.update({
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'
         })
@@ -244,8 +262,14 @@ class Client115:
         return session
 
     def _reset_requests_session(self):
-        old_session = getattr(self, 'session', None)
-        self.session = self._make_requests_session()
+        lock = getattr(self, '_session_lock', None)
+        if lock is not None:
+            with lock:
+                old_session = getattr(self, 'session', None)
+                self.session = self._make_requests_session()
+        else:
+            old_session = getattr(self, 'session', None)
+            self.session = self._make_requests_session()
         close = getattr(old_session, 'close', None)
         if callable(close):
             try:
@@ -262,6 +286,7 @@ class Client115:
         """
         self.base_url = 'https://api.115.com'
         self.cookie = cookie
+        self._session_lock = threading.Lock()
         self.session = self._make_requests_session()
         
         # 初始化p115client用于文件复制
@@ -333,28 +358,14 @@ class Client115:
         if not file_path or not os.path.exists(file_path):
             raise FileNotFoundError(f"文件路径无效: {file_path}")
 
-        text = str(sign_check or "").strip()
-        match = re.search(r"(\d+)-(\d+)", text)
-        if not match:
-            raise ValueError(f"无法解析 sign_check: {sign_check}")
-
-        start = int(match.group(1))
-        end = int(match.group(2))
-        if end < start:
-            raise ValueError(f"非法字节范围: {sign_check}")
-
+        start, end = _parse_sign_check_range(sign_check)
         with open(file_path, 'rb') as f:
             f.seek(start)
             return f.read(end - start + 1)
 
     def read_remote_range(self, pickcode: str, sign_check: str) -> bytes:
         """Read only the byte range requested by 115 from a source-account file."""
-        match = re.search(r"(\d+)-(\d+)", str(sign_check or ""))
-        if not match:
-            raise ValueError(f"无法解析 sign_check: {sign_check}")
-        start, end = int(match.group(1)), int(match.group(2))
-        if end < start:
-            raise ValueError(f"非法字节范围: {sign_check}")
+        start, end = _parse_sign_check_range(sign_check)
         download = self.p115_client.download_url(str(pickcode), strict=True)
         url = str(download)
         headers = {"Range": f"bytes={start}-{end}"}
@@ -362,11 +373,20 @@ class Client115:
         if isinstance(download_headers, dict):
             headers.update(download_headers)
         response = self.session.get(url, headers=headers, timeout=_P115_API_CALL_TIMEOUT_SECONDS)
-        response.raise_for_status()
+        try:
+            response.raise_for_status()
+            content = response.content
+        finally:
+            close = getattr(response, "close", None)
+            if callable(close):
+                try:
+                    close()
+                except Exception:
+                    pass
         expected = end - start + 1
-        if len(response.content) != expected:
-            raise IOError(f"115 Range 长度异常: expected={expected}, actual={len(response.content)}")
-        return response.content
+        if len(content) != expected:
+            raise IOError(f"115 Range 长度异常: expected={expected}, actual={len(content)}")
+        return content
 
     def _extract_upload_credentials(self, payload: Dict[str, Any]) -> tuple[str, str]:
         candidates = []
