@@ -492,6 +492,9 @@ def _fetch_mp_ranking_boards(
                                                          m.get("tw_title"), m.get("sg_title"),
                                                          m.get("original_title")) if str(t or "").strip()],
                 }
+                # 豆瓣榜可能只给年份，没有可补全的首映日期。
+                if item_type == "movie" and year_num:
+                    meta[title]["year"] = str(year_num)
                 fetched = len(seen)
     if filtered_out:
         print(f"[INFO] MP 推荐榜: 按类别/地区/状态规则过滤掉 {filtered_out} 条")
@@ -633,6 +636,15 @@ def _resolve_tmdb_tv_identity_for_sync(
     return resolved, f"tmdbid={tmdb_id},score={score},reason={score_reason}"
 
 
+def _movie_year_matches(candidate: Dict[str, Any], reference_year: Optional[int], tolerance: int) -> bool:
+    """榜单指定了年份时，电影候选和历史缓存都必须能确认年份在容差内。"""
+    if not reference_year:
+        return True
+    date = _parse_iso_date(candidate.get("release_date"))
+    year = str(date.year if date else candidate.get("year") or "").strip()
+    return year.isdigit() and abs(int(year) - reference_year) <= max(0, int(tolerance or 0))
+
+
 def _resolve_tmdb_movie_identity_for_sync(
     title: str,
     *,
@@ -681,9 +693,19 @@ def _resolve_tmdb_movie_identity_for_sync(
     if not isinstance(results, list) or not results:
         return None, "tmdb_movie_no_match"
 
+    # 先按年份过滤再评分。仅扣 25 分仍会让同名老片以 95 分通过默认阈值。
+    candidates = results
+    if reference_year:
+        candidates = [
+            item for item in results if isinstance(item, dict)
+            and _movie_year_matches(item, reference_year, year_tolerance)
+        ]
+        if not candidates:
+            return None, f"tmdb_movie_year_mismatch(reference_year={reference_year})"
+
     picked, score, score_reason = _tmdb_pick_best_result(
         raw_title,
-        results,
+        candidates,
         preferred_region=(region or "CN"),
         reference_year=reference_year,
         year_tolerance=year_tolerance,
@@ -856,6 +878,9 @@ def _sync_moviepilot_subscriptions(
         # 总名单/清单已确认 tmdbid 的条目优先按 ID 取身份：同名老剧/翻拍按标题
         # 搜索会订错版本（如清单「深夜食堂(2009){tmdb-47008}」被撞成 2017 版）。
         hint = (tmdbid_hints or {}).get(_normalize_title_for_match(title))
+        if isinstance(hint, dict) and hint.get("pending"):
+            result["deferred"] = result.get("deferred", 0) + 1
+            continue
         hint_ref_year: Optional[int] = None
         tmdb_payload = None
         if isinstance(hint, dict):
@@ -1292,6 +1317,8 @@ def _sync_moviepilot_all_seasons(
         # 很可能是同名老剧（如「好一个乖乖女」2025 老版 vs 清单 2026 续作），
         # known 复用会把新条目绑回老剧身份，标题搜索同理。
         hint = (tmdbid_hints or {}).get(title_norm)
+        if isinstance(hint, dict) and hint.get("pending"):
+            return [dict(title=title, type="电影", action="deferred", reason="movie_identity_pending")]
         hint_ref_year: Optional[int] = None
         if isinstance(hint, dict):
             try:
@@ -4236,6 +4263,7 @@ def _prune_library_stock_by_tmdb(
     stale_finished_days: int = 0,
     dry_run: bool,
     skip_norms: Optional[Set[str]] = None,
+    ranked_movie_norms: Optional[Set[str]] = None,
 ) -> Tuple[List[Tuple[str, int]], Dict[str, str], bool]:
     """名单级存量清理：对名单里既有条目复检 TMDB，不依赖本次是否抓到。
 
@@ -4248,6 +4276,9 @@ def _prune_library_stock_by_tmdb(
     removed: List[Tuple[str, int]] = []
     finished_map: Dict[str, str] = {}
     skip_norms = skip_norms or set()
+    # 本轮榜单已经按来源首映日判过超期。再用无年份片名搜索会命中同名老片，
+    # 使本轮删订阅、下轮重新入榜。只跳过电影，不能影响同名剧集。
+    ranked_movie_norms = ranked_movie_norms or set()
     if drama_library is None or not tmdb_enabled:
         return removed, finished_map, False
     if remove_finished_days < 0 and movie_older_than_days < 0:
@@ -4275,6 +4306,7 @@ def _prune_library_stock_by_tmdb(
                 and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) != "movie"]
     movie_items = [it for it in items
                    if _normalize_title_for_match(it.get("title")) not in skip_norms
+                   and _normalize_title_for_match(it.get("title")) not in ranked_movie_norms
                    and not _is_manual_item(it)
                    and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) == "movie"]
 
@@ -4315,10 +4347,16 @@ def _prune_library_stock_by_tmdb(
 
     # 电影首映超期复检
     if movie_items and movie_older_than_days >= 0:
+        # 单独刷新其他源、榜单抓取失败时仍使用上次榜单首映日期。只有年份时
+        # 无法确定超期天数，不能用同名老片的日期替代。
+        ranking_dates = {
+            str(it.get("title") or "").strip(): _parse_iso_date(it.get("first_air_date"))
+            for it in movie_items if "mp_ranking_movie" in (it.get("sources") or [])
+        }
         movie_titles = [str(it.get("title") or "").strip() for it in movie_items if str(it.get("title") or "").strip()]
         if movie_titles:
             release_results, release_errors, dirty = _resolve_tmdb_movie_release_date_batch(
-                movie_titles,
+                [t for t in movie_titles if t not in ranking_dates],
                 api_key=tmdb_api_key,
                 language=tmdb_language,
                 region=tmdb_region,
@@ -4330,6 +4368,7 @@ def _prune_library_stock_by_tmdb(
                 max_workers=tmdb_max_workers,
             )
             cache_dirty = cache_dirty or dirty
+            release_results.update({t: (date, "mp_ranking_movie") for t, date in ranking_dates.items()})
             for title in movie_titles:
                 if title in release_errors:
                     continue
@@ -4782,6 +4821,10 @@ def _collect_library_tmdbid_hints(path: str) -> Dict[str, Dict[str, Any]]:
             media_type = "movie" if str(item.get("category") or "").strip() == "movie" else "tv"
         hint = {"tmdbid": tmdbid, "media_type": "电影" if media_type == "movie" else "电视剧",
                 "year": year}
+        # 让名单的身份解析负责重试，避免同步时按标题复用同名库存、订阅或剧集。
+        if (not tmdbid and media_type == "movie" and "mp_ranking_movie" in (item.get("sources") or [])
+                and item.get("status") == drama_library.STATUS_PENDING):
+            hint["pending"] = True
         for term in [item.get("title")] + list(item.get("aliases") or []):
             norm = _normalize_title_for_match(term)
             if norm and norm not in hints:
@@ -4872,16 +4915,18 @@ def _resolve_library_identity(
     if isinstance(cached, dict) and "resolved" in cached:
         resolved_cached = cached.get("resolved")
         if resolved_cached:
-            # 成功结果永久缓存
-            return resolved_cached, f"cache:{cached.get('reason', '')}"
-        # 失败结果只缓存 24h：TMDB 会持续上新，历史失败不能永久卡死；
-        # 旧格式缓存没有 ts，一律视为过期立即重试。
-        try:
-            cached_ts = float(cached.get("ts") or 0)
-        except Exception:
-            cached_ts = 0.0
-        if cached_ts > 0 and (time.time() - cached_ts) < 24 * 3600:
-            return None, f"cache:{cached.get('reason', '')}"
+            # 旧版把 year_far 也记作成功。年份不符时立即重查，不能沿用旧 ID。
+            if media_type != drama_library.MEDIA_TYPE_MOVIE or _movie_year_matches(
+                    resolved_cached, ref_year_key, tmdb_year_tolerance):
+                return resolved_cached, f"cache:{cached.get('reason', '')}"
+        else:
+            # 失败结果只缓存 24h，旧格式缓存没有 ts 时立即重试。
+            try:
+                cached_ts = float(cached.get("ts") or 0)
+            except Exception:
+                cached_ts = 0.0
+            if cached_ts > 0 and (time.time() - cached_ts) < 24 * 3600:
+                return None, f"cache:{cached.get('reason', '')}"
 
     if not str(tmdb_api_key or "").strip():
         return None, "tmdb_disabled"
@@ -4917,6 +4962,7 @@ def _update_drama_library_from_sources(
     tmdb_region: str = "CN",
     tmdb_timeout: int = 8,
     tmdb_year_tolerance: int = 2,
+    movie_year_tolerance: Optional[int] = None,
     tmdb_min_score: int = TMDB_MIN_CONFIDENCE_SCORE,
     finished_map: Optional[Dict[str, str]] = None,
     item_meta: Optional[Dict[str, Dict[str, Any]]] = None,
@@ -4939,6 +4985,8 @@ def _update_drama_library_from_sources(
     （逗号分隔，空=该维度不过滤）。不符合的条目直接砍掉不入库。
     """
     summary: Dict[str, Any] = {"added": [], "removed": [], "updated": 0, "pending": []}
+    if movie_year_tolerance is None:
+        movie_year_tolerance = tmdb_year_tolerance
     if drama_library is None:
         summary["error"] = "drama_library 模块不可用"
         return summary
@@ -5015,6 +5063,14 @@ def _update_drama_library_from_sources(
             else:
                 if item.get("status") == drama_library.STATUS_PENDING:
                     item["status"] = drama_library.STATUS_ONGOING
+        if (mv.get("category") == "movie" and item.get("media_type") == "movie"
+                and "mp_ranking_movie" in (item.get("sources") or [])
+                and "manual" not in item["sources"] and not mv.get("from_list")):
+            ref_year = _meta_reference_year(mv)
+            if ref_year and not mv.get("tmdb_id") and (
+                    not item.get("tmdbid") or _identity_year_conflicts(item, mv, movie_year_tolerance)):
+                # 历史误配不能在重查失败时继续作为权威 ID 下发。
+                item.update(tmdbid=None, year=str(ref_year), status=drama_library.STATUS_PENDING)
         for field in ("region", "first_air_date", "last_air_date", "air_status"):
             val = mv.get(field)
             if val not in (None, ""):
@@ -5121,8 +5177,11 @@ def _update_drama_library_from_sources(
             # 另有「同名撞老片」自愈：条目年份与来源 meta 参考年份冲突超容差
             # （如 活色生香 1997 vs 2026、潜伏 2011 vs 潜伏6 2026），带年份重解析
             # 纠正身份；finished 条目也允许走这条（只改身份字段，不动完结状态）。
-            _year_conflict = _identity_year_conflicts(
-                existing, meta_by_norm.get(_normalize_title_for_match(title)), tmdb_year_tolerance)
+            tolerance = movie_year_tolerance if existing.get("media_type") == "movie" else tmdb_year_tolerance
+            _year_conflict = _identity_year_conflicts(existing, meta_by_norm.get(norm), tolerance)
+            if (existing.get("media_type") == "movie" and "manual" in (existing.get("sources") or [])
+                    and "mp_ranking_movie" in (sources or [])):
+                _year_conflict = False
             if tmdb_enabled and (
                 (not existing.get("tmdbid") and existing.get("status") != drama_library.STATUS_FINISHED)
                 or _year_conflict
@@ -5133,6 +5192,8 @@ def _update_drama_library_from_sources(
                     "sources": sources,
                     "existing_title": existing.get("title") or title,
                     "fix_conflict": _year_conflict,
+                    "ranking_year": (_meta_reference_year(existing) if existing.get("media_type") == "movie"
+                                     and "mp_ranking_movie" in (existing.get("sources") or []) else None),
                 })
             continue
         pending_new.append({"title": title, "category": category, "sources": sources})
@@ -5156,10 +5217,10 @@ def _update_drama_library_from_sources(
                     tmdb_language=tmdb_language,
                     tmdb_region=tmdb_region,
                     tmdb_timeout=tmdb_timeout,
-                    tmdb_year_tolerance=tmdb_year_tolerance,
+                    tmdb_year_tolerance=(movie_year_tolerance if entry["category"] == "movie" else tmdb_year_tolerance),
                     tmdb_min_score=tmdb_min_score,
                     identity_cache=identity_cache,
-                    reference_year=_meta_reference_year(mv),
+                    reference_year=_meta_reference_year(mv) or entry.get("ranking_year"),
                 )
             except Exception as exc:
                 # 单个标题解析失败不能炸掉整轮写入（pool.map 会把异常抛回主线程）：
@@ -6030,6 +6091,7 @@ def main() -> int:
         tmdb_language = (args.tmdb_language or "zh-CN").strip() or "zh-CN"
         tmdb_region = (args.tmdb_region or "CN").strip() or "CN"
         tmdb_timeout = max(5, int(args.tmdb_timeout or 15))
+        # 电视剧沿用既有年份加权规则。电影有明确参考年份时，0 表示必须同年。
         tmdb_year_tolerance = max(0, int(args.tmdb_year_tolerance or 2))
         tmdb_min_score = max(1, int(args.tmdb_min_score or TMDB_MIN_CONFIDENCE_SCORE))
         tmdb_max_workers = max(1, min(8, int(args.tmdb_max_workers or TMDB_MAX_WORKERS_DEFAULT)))
@@ -6285,6 +6347,9 @@ def main() -> int:
                         skipped_existing_titles.append(title)
 
         before_tv_titles_for_write: List[str] = _collect_library_titles(library_path)
+        # 待确认电影没有下发过订阅，掉榜时不能按片名删除同名的其他订阅。
+        before_mp_hints = (_collect_library_tmdbid_hints(library_path)
+                           if args.moviepilot_sync and not args.dry_run else {})
         failed_sources = ctx["failed_sources"]
         effective_managed_sources = [n for n in merge_order if n not in failed_sources]
         if failed_sources:
@@ -6411,6 +6476,8 @@ def main() -> int:
                 stale_finished_days=stale_finished_days,
                 dry_run=bool(args.dry_run),
                 skip_norms=calendar_list_norms,
+                ranked_movie_norms={_normalize_title_for_match(t)
+                                    for t in source_title_map.get("mp_ranking_movie", [])},
             )
             if stock_cache_dirty:
                 ctx["tmdb_cache_dirty"] = True
@@ -6478,6 +6545,7 @@ def main() -> int:
                 tmdb_region=tmdb_region,
                 tmdb_timeout=tmdb_timeout,
                 tmdb_year_tolerance=tmdb_year_tolerance,
+                movie_year_tolerance=max(0, int(args.tmdb_year_tolerance)),
                 tmdb_min_score=tmdb_min_score,
                 finished_map=finished_map,
                 item_meta=mp_ranking_meta,
@@ -6588,6 +6656,10 @@ def main() -> int:
             after_tv_titles_for_mp = _collect_library_titles(library_path)
             added_titles_for_mp = _collect_added_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
             removed_titles_for_mp = _collect_removed_titles(before_tv_titles_for_mp, after_tv_titles_for_mp)
+            removed_titles_for_mp = [
+                title for title in removed_titles_for_mp
+                if not before_mp_hints.get(_normalize_title_for_match(title), {}).get("pending")
+            ]
             guard_titles_for_mp = list(after_tv_titles_for_mp)
             if added_titles_for_mp:
                 print(f"[INFO] MoviePilot 待新增/确认订阅: {len(added_titles_for_mp)}")

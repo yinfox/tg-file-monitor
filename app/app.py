@@ -4696,10 +4696,8 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         cmd.extend(['--tmdb-api-key', tmdb_api_key])
     tmdb_language = (drama_cfg.get('tmdb_language') or 'zh-CN').strip() or 'zh-CN'
     tmdb_region = (drama_cfg.get('tmdb_region') or 'CN').strip() or 'CN'
-    try:
-        tmdb_year_tolerance = max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2))
-    except Exception:
-        tmdb_year_tolerance = 2
+    # 电影匹配允许显式要求同年，不能把 0 当成缺省值。
+    tmdb_year_tolerance = _parse_drama_form_int(drama_cfg, 'tmdb_year_tolerance', 2, 2, min_value=0)
     try:
         tmdb_min_score = max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70))
     except Exception:
