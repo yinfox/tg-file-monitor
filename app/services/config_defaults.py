@@ -14,9 +14,7 @@ from urllib.parse import urlsplit, urlunsplit
 try:
     from app import hdhive_openapi as _hdhive_openapi
     from app.huangguo_module import (
-        HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
         HUANGGUO_AI_MANJU_CATEGORY_URL,
-        HUANGGUO_AI_MOGAI_CATEGORY_URL,
         HUANGGUO_DEFAULT_CATEGORY_URL,
         normalize_category_url,
     )
@@ -25,9 +23,7 @@ try:
 except ImportError:
     import hdhive_openapi as _hdhive_openapi  # type: ignore
     from huangguo_module import (  # type: ignore
-        HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
         HUANGGUO_AI_MANJU_CATEGORY_URL,
-        HUANGGUO_AI_MOGAI_CATEGORY_URL,
         HUANGGUO_DEFAULT_CATEGORY_URL,
         normalize_category_url,
     )
@@ -47,31 +43,29 @@ _DRAMA_SHORT_DRAMA_KEYWORDS = (
     "微剧",
 )
 
-HUANGGUO_CATEGORY_KEYS = ("duanju", "huanlian", "mogai", "manju")
+HUANGGUO_CATEGORY_KEYS = ("duanju", "manju")
 HUANGGUO_CATEGORY_LABELS = {
     "duanju": "黄果短剧",
-    "huanlian": "AI 换脸",
-    "mogai": "AI 魔改",
     "manju": "AI 成人漫剧",
 }
 HUANGGUO_BUILTIN_CATEGORY_URLS = {
     "duanju": HUANGGUO_DEFAULT_CATEGORY_URL,
-    "huanlian": HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
-    "mogai": HUANGGUO_AI_MOGAI_CATEGORY_URL,
     "manju": HUANGGUO_AI_MANJU_CATEGORY_URL,
 }
+_HUANGGUO_RETIRED_CATEGORY_SLUGS = ("ai-huanlian", "ai-mogai")
 
 
 def _normalize_cron_expr(expr: str) -> str:
     return (expr or "").strip()
 
 
+def _is_retired_huangguo_category_url(value: str) -> bool:
+    text = str(value or "").lower()
+    return any(slug in text for slug in _HUANGGUO_RETIRED_CATEGORY_SLUGS)
+
+
 def _huangguo_category_key(value: str) -> str:
     text = str(value or "").lower()
-    if "ai-huanlian" in text:
-        return "huanlian"
-    if "ai-mogai" in text:
-        return "mogai"
     if "ai-manju" in text:
         return "manju"
     if "ai-duanju" in text:
@@ -391,12 +385,10 @@ def _default_huangguo_short_drama_config() -> dict:
         "category_url": HUANGGUO_DEFAULT_CATEGORY_URL,
         "category_urls": [
             HUANGGUO_DEFAULT_CATEGORY_URL,
-            HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
-            HUANGGUO_AI_MOGAI_CATEGORY_URL,
             HUANGGUO_AI_MANJU_CATEGORY_URL,
         ],
         # Which built-in columns take part in a run. Empty selection falls back
-        # to all three so a saved configuration never ends up doing nothing.
+        # to all built-in columns so a saved configuration never ends up doing nothing.
         "enabled_categories": list(HUANGGUO_CATEGORY_KEYS),
         "interval_minutes": 360,
         "cron_expr": "",
@@ -410,8 +402,6 @@ def _default_huangguo_short_drama_config() -> dict:
         "save_path": os.path.join("downloads", "黄果短剧"),
         "category_save_paths": {
             "duanju": os.path.join("downloads", "黄果短剧"),
-            "huanlian": os.path.join("downloads", "黄果AI换脸"),
-            "mogai": os.path.join("downloads", "黄果AI魔改"),
             "manju": os.path.join("downloads", "黄果AI成人漫剧"),
         },
         "quality_mode": "balanced_hd",
@@ -424,26 +414,6 @@ def _default_huangguo_short_drama_config() -> dict:
         "emby_library_ids": "",
         "run_now": False,
     }
-
-
-def _default_huangguo_ai_huanlian_config() -> dict:
-    cfg = _default_huangguo_short_drama_config()
-    cfg.update({
-        "category_url": HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
-        "category_urls": [HUANGGUO_AI_HUANLIAN_CATEGORY_URL],
-        "save_path": os.path.join("downloads", "黄果AI换脸"),
-    })
-    return cfg
-
-
-def _default_huangguo_ai_mogai_config() -> dict:
-    cfg = _default_huangguo_short_drama_config()
-    cfg.update({
-        "category_url": HUANGGUO_AI_MOGAI_CATEGORY_URL,
-        "category_urls": [HUANGGUO_AI_MOGAI_CATEGORY_URL],
-        "save_path": os.path.join("downloads", "黄果AI魔改"),
-    })
-    return cfg
 
 
 def _normalize_huangguo_category_urls(raw, defaults=None) -> list:
@@ -460,6 +430,8 @@ def _normalize_huangguo_category_urls(raw, defaults=None) -> list:
             url = normalize_category_url(str(value or "").strip())
         except ValueError:
             continue
+        if _is_retired_huangguo_category_url(url):
+            continue
         if url not in normalized:
             normalized.append(url)
     if not normalized:
@@ -467,6 +439,8 @@ def _normalize_huangguo_category_urls(raw, defaults=None) -> list:
             try:
                 url = normalize_category_url(str(value or "").strip())
             except ValueError:
+                continue
+            if _is_retired_huangguo_category_url(url):
                 continue
             if url not in normalized:
                 normalized.append(url)
@@ -530,7 +504,7 @@ def _apply_huangguo_category_selection(cfg: dict) -> dict:
                 continue
             existing_path = urlsplit(existing).path
             new_path, replaced = re.subn(
-                r"ai-(?:duanju|huanlian|mogai|manju)", builtin_slug, existing_path, count=1,
+                r"ai-(?:duanju|manju)", builtin_slug, existing_path, count=1,
             )
             if replaced:
                 restored_url = urlunsplit(urlsplit(existing)._replace(path=new_path))
@@ -586,8 +560,6 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
         if legacy_url:
             for built_in in (
                 HUANGGUO_DEFAULT_CATEGORY_URL,
-                HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
-                HUANGGUO_AI_MOGAI_CATEGORY_URL,
                 HUANGGUO_AI_MANJU_CATEGORY_URL,
             ):
                 try:
@@ -672,54 +644,6 @@ def _normalize_huangguo_short_drama_config(raw) -> dict:
     return _apply_huangguo_category_selection(cfg)
 
 
-def _normalize_huangguo_ai_huanlian_config(raw) -> dict:
-    defaults = _default_huangguo_ai_huanlian_config()
-    raw_dict = raw if isinstance(raw, dict) else {}
-    cfg = dict(defaults)
-    cfg.update(raw_dict)
-    try:
-        cfg["category_url"] = normalize_category_url(str(cfg.get("category_url") or ""))
-    except ValueError:
-        cfg["category_url"] = HUANGGUO_AI_HUANLIAN_CATEGORY_URL
-    cfg["category_urls"] = [cfg["category_url"]]
-    category_save_paths = dict(defaults.get("category_save_paths") or {})
-    raw_paths = raw_dict.get("category_save_paths")
-    if isinstance(raw_paths, dict):
-        for key in ("duanju", "huanlian", "mogai", "manju"):
-            value = str(raw_paths.get(key) or "").strip()
-            if value:
-                category_save_paths[key] = value
-    save_path = str(cfg.get("save_path") or "").strip()
-    if save_path:
-        category_save_paths["huanlian"] = save_path
-    cfg["category_save_paths"] = category_save_paths
-    return _normalize_huangguo_source_config(cfg, defaults)
-
-
-def _normalize_huangguo_ai_mogai_config(raw) -> dict:
-    defaults = _default_huangguo_ai_mogai_config()
-    raw_dict = raw if isinstance(raw, dict) else {}
-    cfg = dict(defaults)
-    cfg.update(raw_dict)
-    try:
-        cfg["category_url"] = normalize_category_url(str(cfg.get("category_url") or ""))
-    except ValueError:
-        cfg["category_url"] = HUANGGUO_AI_MOGAI_CATEGORY_URL
-    cfg["category_urls"] = [cfg["category_url"]]
-    category_save_paths = dict(defaults.get("category_save_paths") or {})
-    raw_paths = raw_dict.get("category_save_paths")
-    if isinstance(raw_paths, dict):
-        for key in ("duanju", "huanlian", "mogai", "manju"):
-            value = str(raw_paths.get(key) or "").strip()
-            if value:
-                category_save_paths[key] = value
-    save_path = str(cfg.get("save_path") or "").strip()
-    if save_path:
-        category_save_paths["mogai"] = save_path
-    cfg["category_save_paths"] = category_save_paths
-    return _normalize_huangguo_source_config(cfg, defaults)
-
-
 def _normalize_huangguo_source_config(raw, defaults: dict) -> dict:
     """Normalize a Huangguo source while retaining source-specific defaults."""
     merged = dict(defaults or _default_huangguo_short_drama_config())
@@ -731,11 +655,7 @@ def _normalize_huangguo_source_config(raw, defaults: dict) -> dict:
 
 
 def _normalize_huangguo_config_by_key(raw, config_key: str) -> dict:
-    """Normalize one Huangguo task using the task-specific defaults."""
-    if config_key == "huangguo_ai_huanlian":
-        return _normalize_huangguo_ai_huanlian_config(raw)
-    if config_key == "huangguo_ai_mogai":
-        return _normalize_huangguo_ai_mogai_config(raw)
+    """Normalize the unified Huangguo task configuration."""
     return _normalize_huangguo_short_drama_config(raw)
 
 

@@ -108,8 +108,6 @@ def _build_default_config(app_mod) -> dict:
         "guangya_token_refresh_interval_hours": 1,
         "avdb": app_mod.normalize_avdb_config({}),
         "huangguo_short_drama": app_mod._default_huangguo_short_drama_config(),
-        "huangguo_ai_huanlian": app_mod._default_huangguo_ai_huanlian_config(),
-        "huangguo_ai_mogai": app_mod._default_huangguo_ai_mogai_config(),
         "bot": {"token": "", "secondary_token": ""},
         "debug_mode": False,
         "trace_media_detection": False,
@@ -466,38 +464,9 @@ def _normalize_huangguo_fields(config: dict, app_mod) -> None:
     config["huangguo_short_drama"] = app_mod._normalize_huangguo_short_drama_config(
         config.get("huangguo_short_drama")
     )
-    legacy_huanlian_present = "huangguo_ai_huanlian" in config
-    legacy_mogai_present = "huangguo_ai_mogai" in config
-    config["huangguo_ai_huanlian"] = app_mod._normalize_huangguo_ai_huanlian_config(
-        config.get("huangguo_ai_huanlian")
-    )
-    config["huangguo_ai_mogai"] = app_mod._normalize_huangguo_ai_mogai_config(
-        config.get("huangguo_ai_mogai")
-    )
-    legacy_sources = []
-    if legacy_huanlian_present:
-        legacy_sources.append(config.get("huangguo_ai_huanlian") or {})
-    if legacy_mogai_present:
-        legacy_sources.append(config.get("huangguo_ai_mogai") or {})
-    unified_cfg = config["huangguo_short_drama"]
-    merged_urls = list(unified_cfg.get("category_urls") or [])
-    for legacy_cfg in legacy_sources:
-        for url in legacy_cfg.get("category_urls") or [legacy_cfg.get("category_url")]:
-            try:
-                normalized_url = app_mod.normalize_category_url(str(url or ""))
-            except ValueError:
-                continue
-            if normalized_url not in merged_urls:
-                merged_urls.append(normalized_url)
-        if legacy_cfg.get("enabled"):
-            unified_cfg["enabled"] = True
-    unified_cfg["category_urls"] = app_mod._normalize_huangguo_category_urls(merged_urls)
-    unified_cfg["category_url"] = (
-        unified_cfg["category_urls"][0]
-        if unified_cfg["category_urls"]
-        else app_mod.HUANGGUO_DEFAULT_CATEGORY_URL
-    )
-    app_mod._apply_huangguo_category_selection(unified_cfg)
+    # Remove retired AI 换脸 / AI 魔改 standalone blocks if present in older configs.
+    config.pop("huangguo_ai_huanlian", None)
+    config.pop("huangguo_ai_mogai", None)
 
 
 def _normalize_risk_and_drama_fields(config: dict, default_config: dict, app_mod) -> None:

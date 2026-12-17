@@ -14,8 +14,6 @@ from urllib.parse import urljoin, urlsplit, urlunsplit
 
 
 HUANGGUO_DEFAULT_CATEGORY_URL = "https://huangguoai.io/ai-duanju/"
-HUANGGUO_AI_HUANLIAN_CATEGORY_URL = "https://huangguoai.io/ai-huanlian/"
-HUANGGUO_AI_MOGAI_CATEGORY_URL = "https://huangguoai.io/ai-mogai/"
 HUANGGUO_AI_MANJU_CATEGORY_URL = "https://huangguoai.io/ai-manju/"
 # Hosts the site previously lived on. Saved configurations pointing at a
 # retired host are rewritten to the current one at normalize time so old
@@ -266,7 +264,7 @@ def parse_detail_episodes(
             cover_url=cover_url,
             category_url=category_url,
         ))
-    # AI 换脸 and other video-only categories expose one playable video
+    # Single-video categories expose one playable video
     # instead of the short-drama episode list. Treat the detail's own video
     # URL as episode 1 while ignoring related-video links on the same page.
     if not found:

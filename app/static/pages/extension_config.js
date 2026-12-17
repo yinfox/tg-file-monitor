@@ -631,52 +631,6 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
         };
         if (huangguoStatusBox) pollHuangguoStatus();
 
-        const huangguoAiHuanlianStatusBox = document.getElementById('huangguoAiHuanlianStatus');
-        const pollHuangguoAiHuanlianStatus = async () => {
-            if (!huangguoAiHuanlianStatusBox) return;
-            try {
-                const response = await fetch((EC_BOOT.huangguoAiHuanlianStatusUrl || '/api/huangguo-ai-huanlian/status'), { cache: 'no-store' });
-                if (response.ok) {
-                    const state = await response.json();
-                    const summary = state.last_summary || {};
-                    const status = state.running ? '运行中' : (state.enabled ? '已启用' : '未启用');
-                    huangguoAiHuanlianStatusBox.textContent = [
-                        `运行状态：${status}`,
-                        `上次执行：${state.last_run_at || '暂无'}${state.last_message ? ` · ${state.last_message}` : ''}`,
-                        `最近统计：抓取 ${summary.series || 0} 个视频，发现 ${summary.discovered || 0} 个，下载 ${summary.downloaded || 0}，跳过 ${summary.skipped || 0}，失败 ${summary.failed || 0}`,
-                        `下次执行：${state.next_run_at || '暂无'}`,
-                    ].join('\n');
-                }
-            } catch (err) {
-                // Status is informational; keep the last rendered state on transient failures.
-            }
-            window.setTimeout(pollHuangguoAiHuanlianStatus, 5000);
-        };
-        if (huangguoAiHuanlianStatusBox) pollHuangguoAiHuanlianStatus();
-
-        const huangguoAiMogaiStatusBox = document.getElementById('huangguoAiMogaiStatus');
-        const pollHuangguoAiMogaiStatus = async () => {
-            if (!huangguoAiMogaiStatusBox) return;
-            try {
-                const response = await fetch((EC_BOOT.huangguoAiMogaiStatusUrl || '/api/huangguo-ai-mogai/status'), { cache: 'no-store' });
-                if (response.ok) {
-                    const state = await response.json();
-                    const summary = state.last_summary || {};
-                    const status = state.running ? '运行中' : (state.enabled ? '已启用' : '未启用');
-                    huangguoAiMogaiStatusBox.textContent = [
-                        `运行状态：${status}`,
-                        `上次执行：${state.last_run_at || '暂无'}${state.last_message ? ` · ${state.last_message}` : ''}`,
-                        `最近统计：抓取 ${summary.series || 0} 个视频，发现 ${summary.discovered || 0} 个，下载 ${summary.downloaded || 0}，跳过 ${summary.skipped || 0}，失败 ${summary.failed || 0}`,
-                        `下次执行：${state.next_run_at || '暂无'}`,
-                    ].join('\n');
-                }
-            } catch (err) {
-                // Status is informational; keep the last rendered state on transient failures.
-            }
-            window.setTimeout(pollHuangguoAiMogaiStatus, 5000);
-        };
-        if (huangguoAiMogaiStatusBox) pollHuangguoAiMogaiStatus();
-
         if (window.location.hash) {
             showPanel(window.location.hash.slice(1), false);
         }

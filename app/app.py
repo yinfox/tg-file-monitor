@@ -118,8 +118,6 @@ def _release_python_memory() -> None:
 try:
     from .huangguo_module import (
         HUANGGUO_DEFAULT_CATEGORY_URL,
-        HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
-        HUANGGUO_AI_MOGAI_CATEGORY_URL,
         HUANGGUO_AI_MANJU_CATEGORY_URL,
         HuangguoEpisode,
         HuangguoSeries,
@@ -135,8 +133,6 @@ try:
 except ImportError:
     from huangguo_module import (
         HUANGGUO_DEFAULT_CATEGORY_URL,
-        HUANGGUO_AI_HUANLIAN_CATEGORY_URL,
-        HUANGGUO_AI_MOGAI_CATEGORY_URL,
         HUANGGUO_AI_MANJU_CATEGORY_URL,
         HuangguoEpisode,
         HuangguoSeries,
@@ -296,9 +292,42 @@ app.config["TEMPLATES_AUTO_RELOAD"] = True
 app.jinja_env.auto_reload = True
 
 
+def _normalize_host_netloc(raw_host: str) -> tuple[str, str]:
+    """Return (netloc_without_default_port, hostname_only) in lowercase."""
+    value = str(raw_host or "").strip().lower()
+    if not value:
+        return "", ""
+    if "://" in value:
+        try:
+            from urllib.parse import urlparse as _csrf_urlparse
+            value = (_csrf_urlparse(value).netloc or "").strip().lower()
+        except Exception:
+            return "", ""
+    # Strip default HTTP/HTTPS ports for consistent comparison
+    if value.endswith(":80") and not value.startswith("["):
+        netloc = value[:-3]
+    elif value.endswith(":443") and not value.startswith("["):
+        netloc = value[:-4]
+    else:
+        netloc = value
+    # Extract bare hostname (IPv6 bracket-safe)
+    if netloc.startswith("["):
+        end_bracket = netloc.find("]")
+        hostname = netloc[: end_bracket + 1] if end_bracket != -1 else netloc
+    else:
+        hostname = netloc.split(":", 1)[0]
+    return netloc, hostname
+
+
+def _csrf_reject_response():
+    if request.path.startswith("/api/") or request.is_json:
+        return jsonify({"success": False, "error": "跨站请求被拒绝（CSRF 防护）"}), 403
+    return "Forbidden: cross-origin request rejected", 403
+
+
 @app.before_request
 def _enforce_same_origin_for_state_changing_requests():
-    """针对浏览器会话态写操作校验 Origin/Referer 同源，防范跨站请求伪造（CSRF）。"""
+    """针对浏览器会话态写操作校验同源，防范跨站请求伪造（CSRF）并兼容反向代理部署。"""
     if request.method not in ("POST", "PUT", "PATCH", "DELETE"):
         return None
     # 外部 API Key / Bearer Token 或 Webhook 入口不受浏览器同源限制
@@ -308,36 +337,71 @@ def _enforce_same_origin_for_state_changing_requests():
     if path.startswith(("/api/open/", "/api/v1/webhook/", "/webhook/")):
         return None
 
+    # 优先信任浏览器强制生成的 Fetch Metadata（即使反向代理改写了 Host 或未透传 X-Forwarded-Host，
+    # 浏览器仍严格按真实页面 Origin 与请求目标计算 Sec-Fetch-Site，攻击者无法伪造）
+    sec_fetch_site = (request.headers.get("Sec-Fetch-Site") or "").strip().lower()
+    if sec_fetch_site == "same-origin":
+        return None
+    if sec_fetch_site == "cross-site":
+        return _csrf_reject_response()
+
     origin = (request.headers.get("Origin") or "").strip()
     referer = (request.headers.get("Referer") or "").strip()
     if not origin and not referer:
         return None
 
-    allowed_hosts = set()
-    for candidate in (
-        request.host,
-        (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip(),
-    ):
-        if candidate:
-            allowed_hosts.add(candidate.lower())
-
     source = origin or referer
     if source.lower() == "null":
-        if request.path.startswith("/api/") or request.is_json:
-            return jsonify({"success": False, "error": "跨站请求被拒绝（CSRF 防护）"}), 403
-        return "Forbidden: cross-origin request rejected", 403
+        return _csrf_reject_response()
 
-    try:
-        from urllib.parse import urlparse as _csrf_urlparse
-        source_host = (_csrf_urlparse(source).netloc or "").strip().lower()
-    except Exception:
-        source_host = ""
+    source_netloc, source_hostname = _normalize_host_netloc(source)
+    if not source_netloc:
+        return _csrf_reject_response()
 
-    if not source_host or source_host not in allowed_hosts:
-        if request.path.startswith("/api/") or request.is_json:
-            return jsonify({"success": False, "error": "跨站请求被拒绝（CSRF 防护）"}), 403
-        return "Forbidden: cross-origin request rejected", 403
-    return None
+    allowed_netlocs = set()
+    allowed_hostnames = set()
+    raw_candidates = [
+        request.host,
+        (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip(),
+        (request.headers.get("X-Original-Host") or "").split(",")[0].strip(),
+    ]
+    forwarded_hdr = request.headers.get("Forwarded") or ""
+    if forwarded_hdr:
+        fwd_match = re.search(r'host="?([^";,\s]+)"?', forwarded_hdr, flags=re.IGNORECASE)
+        if fwd_match:
+            raw_candidates.append(fwd_match.group(1))
+    xf_host = (request.headers.get("X-Forwarded-Host") or "").split(",")[0].strip()
+    xf_port = (request.headers.get("X-Forwarded-Port") or "").split(",")[0].strip()
+    if xf_host and xf_port and ":" not in xf_host:
+        raw_candidates.append(f"{xf_host}:{xf_port}")
+    trusted_env = (os.environ.get("CSRF_TRUSTED_ORIGINS") or "").strip()
+    if trusted_env:
+        raw_candidates.extend(
+            token.strip() for token in re.split(r"[\s,;]+", trusted_env) if token.strip()
+        )
+
+    for candidate in raw_candidates:
+        norm_netloc, norm_hostname = _normalize_host_netloc(candidate)
+        if norm_netloc:
+            allowed_netlocs.add(norm_netloc)
+        if norm_hostname:
+            allowed_hostnames.add(norm_hostname)
+
+    if source_netloc in allowed_netlocs:
+        return None
+    # 反向代理场景（如 Nginx/Caddy/Lucky 透传了代理头但端口不一致，例如反代外部 8443 -> 内部 5000）
+    behind_proxy = bool(
+        request.headers.get("X-Forwarded-Host")
+        or request.headers.get("X-Forwarded-Proto")
+        or request.headers.get("X-Forwarded-For")
+        or request.headers.get("X-Real-IP")
+        or request.headers.get("CF-Connecting-IP")
+        or forwarded_hdr
+    )
+    if behind_proxy and source_hostname and source_hostname in allowed_hostnames:
+        return None
+
+    return _csrf_reject_response()
 
 
 @app.after_request
@@ -385,10 +449,6 @@ AVDB_STATE_FILE = os.path.join(CONFIG_DIR, 'avdb_state.json')
 AVDB_LOG_FILE = os.path.join(LOG_DIR, 'avdb.log')
 HUANGGUO_SHORT_DRAMA_STATE_FILE = os.path.join(CONFIG_DIR, 'huangguo_short_drama_state.json')
 HUANGGUO_SHORT_DRAMA_LOG_FILE = os.path.join(LOG_DIR, 'huangguo_short_drama.log')
-HUANGGUO_AI_HUANLIAN_STATE_FILE = os.path.join(CONFIG_DIR, 'huangguo_ai_huanlian_state.json')
-HUANGGUO_AI_HUANLIAN_LOG_FILE = os.path.join(LOG_DIR, 'huangguo_ai_huanlian.log')
-HUANGGUO_AI_MOGAI_STATE_FILE = os.path.join(CONFIG_DIR, 'huangguo_ai_mogai_state.json')
-HUANGGUO_AI_MOGAI_LOG_FILE = os.path.join(LOG_DIR, 'huangguo_ai_mogai.log')
 EMBY_POSTER_PREVIEW_DIR = os.path.abspath(os.path.join(CONFIG_DIR, 'emby_poster_previews'))
 EMBY_POSTER_PREVIEW_TTL_SECONDS = 2 * 60 * 60
 EMBY_POSTER_WIDTH = 1000
@@ -645,8 +705,6 @@ from app.services.config_defaults import (
     _default_emby_library_notify_config,
     _default_emby_role_localization_config,
     _default_emby_subtitle_check_config,
-    _default_huangguo_ai_huanlian_config,
-    _default_huangguo_ai_mogai_config,
     _default_huangguo_short_drama_config,
     _default_moviepilot_sync_config,
     _default_playback_proxy_config,
@@ -665,8 +723,6 @@ from app.services.config_defaults import (
     _normalize_emby_subtitle_check_config,
     _normalize_hdhive_auto_unlock_max_points,
     _normalize_hdhive_open_api_relay_status_interval_minutes,
-    _normalize_huangguo_ai_huanlian_config,
-    _normalize_huangguo_ai_mogai_config,
     _normalize_huangguo_category_urls,
     _normalize_huangguo_config_by_key,
     _normalize_huangguo_enabled_categories,
@@ -1349,14 +1405,6 @@ _HUANGGUO_SHORT_DRAMA_SCHEDULER_STOP_EVENT = threading.Event()
 _HUANGGUO_SHORT_DRAMA_SCHEDULER_THREAD = None
 _HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK = threading.Lock()
 _HUANGGUO_SHORT_DRAMA_RUN_LOCK = threading.Lock()
-_HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT = threading.Event()
-_HUANGGUO_AI_HUANLIAN_SCHEDULER_THREAD = None
-_HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK = threading.Lock()
-_HUANGGUO_AI_HUANLIAN_RUN_LOCK = threading.Lock()
-_HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT = threading.Event()
-_HUANGGUO_AI_MOGAI_SCHEDULER_THREAD = None
-_HUANGGUO_AI_MOGAI_SCHEDULER_LOCK = threading.Lock()
-_HUANGGUO_AI_MOGAI_RUN_LOCK = threading.Lock()
 # Serializes state-file writes/clears so a running task cannot resurrect
 # records removed by the download-record cleanup action.
 _HUANGGUO_STATE_FILE_LOCK = threading.RLock()
@@ -1413,8 +1461,6 @@ _HUANGGUO_SHORT_DRAMA_STATE = {
     },
     'schedule_mode': 'interval',
 }
-_HUANGGUO_AI_HUANLIAN_STATE = copy.deepcopy(_HUANGGUO_SHORT_DRAMA_STATE)
-_HUANGGUO_AI_MOGAI_STATE = copy.deepcopy(_HUANGGUO_SHORT_DRAMA_STATE)
 _EMBY_POSTER_SCHEDULER_STOP_EVENT = threading.Event()
 _EMBY_POSTER_SCHEDULER_THREAD = None
 _EMBY_POSTER_SCHEDULER_LOCK = threading.Lock()
@@ -2964,10 +3010,6 @@ from app.services.huangguo_service import (
     _get_huangguo_download_control,
     _set_huangguo_download_control,
     _set_huangguo_progress,
-    _set_huangguo_ai_huanlian_state,
-    get_huangguo_ai_huanlian_state,
-    _set_huangguo_ai_mogai_state,
-    get_huangguo_ai_mogai_state,
     _append_huangguo_short_drama_log,
     _load_huangguo_short_drama_state,
     _save_huangguo_short_drama_state,
@@ -2996,14 +3038,8 @@ from app.services.huangguo_service import (
     _run_huangguo_short_drama_once,
     _huangguo_category_selected,
     _huangguo_category_selection_guard,
-    _run_huangguo_ai_huanlian_once,
-    _run_huangguo_ai_mogai_once,
     _run_huangguo_short_drama_now,
-    _run_huangguo_ai_huanlian_now,
-    _run_huangguo_ai_mogai_now,
     _huangguo_short_drama_scheduler_loop,
-    _huangguo_ai_huanlian_scheduler_loop,
-    _huangguo_ai_mogai_scheduler_loop,
 )
 
 
@@ -3034,16 +3070,6 @@ def _ensure_huangguo_short_drama_scheduler_started():
     except Exception:
         pass
 
-
-def _ensure_huangguo_ai_huanlian_scheduler_started():
-    # Kept as a compatibility shim for old callers; all Huangguo sources now
-    # run through the unified short-drama scheduler and configuration.
-    _set_huangguo_ai_huanlian_state(enabled=False, running=False, next_run_at="已并入黄果内容任务")
-
-
-def _ensure_huangguo_ai_mogai_scheduler_started():
-    # Compatibility shim; handled by the unified scheduler.
-    _set_huangguo_ai_mogai_state(enabled=False, running=False, next_run_at="已并入黄果内容任务")
 
 def start_emby_poster_scheduler():
     global _EMBY_POSTER_SCHEDULER_THREAD

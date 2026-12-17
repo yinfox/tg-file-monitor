@@ -103,10 +103,6 @@
 {% set drama_link_ready = moviepilot_ready or tmdb_api_key_value or finish_mode_value != 'hybrid' or tmdb_advanced_open or remove_finished_days >= 0 %}
 {% set huangguo_short_drama_cfg = config.get('huangguo_short_drama', {}) %}
 {% set huangguo_short_drama_ready = huangguo_short_drama_cfg.get('enabled', False) %}
-{% set huangguo_ai_huanlian_cfg = config.get('huangguo_ai_huanlian', {}) %}
-{% set huangguo_ai_huanlian_ready = huangguo_ai_huanlian_cfg.get('enabled', False) %}
-{% set huangguo_ai_mogai_cfg = config.get('huangguo_ai_mogai', {}) %}
-{% set huangguo_ai_mogai_ready = huangguo_ai_mogai_cfg.get('enabled', False) %}
 
 <div class="extension-workbench">
     <div class="extension-top">
@@ -128,7 +124,7 @@
             {{ plugin_card('section-hdhive', 'HDHive / Symedia 桥接', '授权网关、OpenAPI 中转和 Symedia 桥接', 'bi-diagram-3', 'gray', '已配置' if hdhive_ready else '待配置', hdhive_ready, 'service') }}
             {{ plugin_card('section-self-service', '自助观影申请', '一页提交片单申请，管理候选源和公共入口', 'bi-ticket-perforated', 'purple', '已启用' if self_service_ready else '未启用', self_service_ready, 'service') }}
             {{ plugin_card('section-drama-linkage', 'MP 联动 / TMDB 判定', 'MoviePilot 订阅同步、完结清理和 TMDB 判定', 'bi-stars', 'green', '已配置' if drama_link_ready else '未配置', drama_link_ready, 'service') }}
-            {{ plugin_card('section-huangguo-short-drama', '黄果内容', '统一抓取黄果短剧、AI 换脸、AI 魔改、AI 成人漫剧栏目并使用 yt-dlp 下载', 'bi-camera-reels', 'purple', '已启用' if huangguo_short_drama_ready else '未启用', huangguo_short_drama_ready, 'service') }}
+            {{ plugin_card('section-huangguo-short-drama', '黄果内容', '统一抓取黄果短剧、AI 成人漫剧栏目并使用 yt-dlp 下载', 'bi-camera-reels', 'purple', '已启用' if huangguo_short_drama_ready else '未启用', huangguo_short_drama_ready, 'service') }}
             {{ plugin_card('section-avdb', 'AVdb 自动下载', '按关键词、板块执行全量或增量资源追踪', 'bi-cloud-download', 'cyan', '已启用' if config.get('avdb', {}).get('enabled') else '未启用', config.get('avdb', {}).get('enabled'), 'service', url_for('avdb_page')) }}
             {{ plugin_card('section-local-rename', '本地文件重命名', '对本地目录中的现有文件执行正则替换和顺序编号', 'bi-pencil-square', 'orange', '可用', true, 'storage') }}
             {{ plugin_card('section-bot', 'Bot Token', '机器人凭证和 Bot 监控通知能力', 'bi-robot', 'cyan', '已配置' if bot_token_ready else '未配置', bot_token_ready, 'bot') }}
@@ -664,7 +660,7 @@
             {% set hg_summary = hg_state.get('last_summary', {}) %}
             <div class="extension-form-card">
                 <div class="alert alert-light border small mb-3">
-                    统一抓取黄果短剧、AI 换脸、AI 魔改、AI 成人漫剧栏目中的最新视频，并调用 yt-dlp 下载。仅处理公开可访问且你有权保存的内容。
+                    统一抓取黄果短剧、AI 成人漫剧栏目中的最新视频，并调用 yt-dlp 下载。仅处理公开可访问且你有权保存的内容。
                 </div>
                 <div class="d-flex flex-wrap justify-content-end gap-2 mb-3">
                     <a href="{{ url_for('huangguo_short_drama_log') }}" class="btn btn-outline-secondary btn-sm">
@@ -680,9 +676,9 @@
                     <div class="row g-2">
                         <div class="col-12">
                             <label class="form-label">参与下载的栏目</label>
-                            {% set hg_categories = hg.get('enabled_categories') or ['duanju', 'huanlian', 'mogai', 'manju'] %}
+                            {% set hg_categories = hg.get('enabled_categories') or ['duanju', 'manju'] %}
                             <div class="d-flex flex-wrap gap-3 align-items-center border rounded px-3 py-2">
-                                {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改'), ('manju', 'AI 成人漫剧')] %}
+                                {% for category_key, category_label in [('duanju', '黄果短剧'), ('manju', 'AI 成人漫剧')] %}
                                 <div class="form-check mb-0">
                                     <input class="form-check-input" type="checkbox" id="huangguo_short_drama_category_{{ category_key }}" name="huangguo_short_drama_category_{{ category_key }}" {% if category_key in hg_categories %}checked{% endif %}>
                                     <label class="form-check-label small fw-semibold" for="huangguo_short_drama_category_{{ category_key }}">{{ category_label }}</label>
@@ -693,7 +689,7 @@
                         </div>
                         <div class="col-12">
                             <label class="form-label" for="huangguo_short_drama_category_urls">栏目地址（每行一个，可选）</label>
-                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="4" placeholder="https://283.dsqqahhno.cc/ai-duanju/&#10;https://283.dsqqahhno.cc/ai-huanlian/&#10;https://283.dsqqahhno.cc/ai-mogai/&#10;https://283.dsqqahhno.cc/ai-manju/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
+                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="3" placeholder="https://huangguoai.io/ai-duanju/&#10;https://huangguoai.io/ai-manju/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
                             <input type="hidden" name="huangguo_short_drama_category_url" value="{{ hg.get('category_url', '') }}">
                             <div class="form-text">内置栏目地址按上面的勾选自动生效，这里只用于追加自定义栏目地址。统一调度、保存目录、增量状态和日志。</div>
                         </div>
@@ -731,19 +727,11 @@
                             <div class="form-text">未填写分类目录时使用此路径；相对路径以项目根目录为基准，Docker 中建议使用挂载目录。</div>
                         </div>
                         {% set hg_paths = hg.get('category_save_paths', {}) %}
-                        <div class="col-md-4">
+                        <div class="col-md-6">
                             <label class="form-label" for="huangguo_short_drama_save_path_duanju">黄果短剧保存目录</label>
                             <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_duanju" name="huangguo_short_drama_save_path_duanju" value="{{ hg_paths.get('duanju', '') }}" placeholder="默认目录">
                         </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_save_path_huanlian">AI 换脸保存目录</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_huanlian" name="huangguo_short_drama_save_path_huanlian" value="{{ hg_paths.get('huanlian', '') }}" placeholder="默认目录">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_save_path_mogai">AI 魔改保存目录</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_mogai" name="huangguo_short_drama_save_path_mogai" value="{{ hg_paths.get('mogai', '') }}" placeholder="默认目录">
-                        </div>
-                        <div class="col-md-4">
+                        <div class="col-md-6">
                             <label class="form-label" for="huangguo_short_drama_save_path_manju">AI 成人漫剧保存目录</label>
                             <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_manju" name="huangguo_short_drama_save_path_manju" value="{{ hg_paths.get('manju', '') }}" placeholder="默认目录">
                         </div>
@@ -803,7 +791,7 @@
                     <div class="small fw-semibold mb-2">清除下载记录</div>
                     <div class="form-text mb-2">只清除增量下载记录，不删除已下载的视频和海报；清除后对应类别会重新进入下载队列。</div>
                     <div class="d-flex flex-wrap gap-2">
-                        {% for category_key, category_label in [('duanju', '黄果短剧'), ('huanlian', 'AI 换脸'), ('mogai', 'AI 魔改'), ('manju', 'AI 成人漫剧')] %}
+                        {% for category_key, category_label in [('duanju', '黄果短剧'), ('manju', 'AI 成人漫剧')] %}
                         <form action="{{ url_for('clear_huangguo_download_records') }}" method="post" class="flex-grow-1">
                             <input type="hidden" name="category" value="{{ category_key }}">
                             <button type="submit" class="btn btn-outline-warning btn-sm w-100" onclick="return confirm('确认清除{{ category_label }}的下载记录吗？已下载文件不会删除。');">
@@ -822,196 +810,6 @@
             </div>
         </div>
     </section>
-
-    {% if false %}
-    <section class="extension-panel" id="section-huangguo-ai-huanlian" hidden>
-        {{ panel_header('section-huangguo-ai-huanlian', '黄果 AI 换脸', 'bi-person-bounding-box') }}
-        <div class="extension-panel-body">
-            {% set ha = huangguo_ai_huanlian_cfg %}
-            {% set ha_state = huangguo_ai_huanlian_state or {} %}
-            {% set ha_summary = ha_state.get('last_summary', {}) %}
-            <div class="extension-form-card">
-                <div class="alert alert-light border small mb-3">
-                    定时抓取黄果 AI 换脸栏目中的最新视频详情，并调用 yt-dlp 下载视频。仅处理公开可访问且你有权保存的内容。
-                    <div class="mt-1 text-muted">该栏目是否下载由「黄果内容 → 参与下载的栏目」统一决定：未勾选「AI 换脸」时，这里即使启用也不会抓取下载。</div>
-                </div>
-                <div class="d-flex flex-wrap justify-content-end gap-2 mb-3">
-                    <a href="{{ url_for('huangguo_ai_huanlian_log') }}" class="btn btn-outline-secondary btn-sm">
-                        <i class="bi bi-journal-text me-1"></i>查看运行日志
-                    </a>
-                </div>
-                <form action="{{ url_for('extension_config') }}" method="post">
-                    <input type="hidden" name="action" value="update_huangguo_ai_huanlian">
-                    <div class="form-check form-switch mb-3">
-                        <input class="form-check-input" type="checkbox" id="huangguo_ai_huanlian_enabled" name="huangguo_ai_huanlian_enabled" {% if ha.get('enabled') %}checked{% endif %}>
-                        <label class="form-check-label small fw-semibold" for="huangguo_ai_huanlian_enabled">启用黄果 AI 换脸定时下载</label>
-                    </div>
-                    <div class="row g-2">
-                        <div class="col-12">
-                            <label class="form-label" for="huangguo_ai_huanlian_category_url">栏目地址</label>
-                            <input class="form-control form-control-sm" type="url" id="huangguo_ai_huanlian_category_url" name="huangguo_ai_huanlian_category_url" value="{{ ha.get('category_url', '') }}" placeholder="https://283.dsqqahhno.cc/ai-huanlian/">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_interval_minutes">执行间隔（分钟）</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="10080" id="huangguo_ai_huanlian_interval_minutes" name="huangguo_ai_huanlian_interval_minutes" value="{{ ha.get('interval_minutes', 360) }}">
-                        </div>
-                        <div class="col-md-8">
-                            <label class="form-label" for="huangguo_ai_huanlian_cron_expr">Cron（可选）</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_ai_huanlian_cron_expr" name="huangguo_ai_huanlian_cron_expr" value="{{ ha.get('cron_expr', '') }}" placeholder="0 */6 * * *">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_max_pages">每次抓取页数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="1000" id="huangguo_ai_huanlian_max_pages" name="huangguo_ai_huanlian_max_pages" value="{{ ha.get('max_pages', 1) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_max_series">最多抓取视频</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="5000" id="huangguo_ai_huanlian_max_series" name="huangguo_ai_huanlian_max_series" value="{{ ha.get('max_series', 20) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_max_episodes">每轮最多下载</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_ai_huanlian_max_episodes" name="huangguo_ai_huanlian_max_episodes" value="{{ ha.get('max_episodes', 20) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_incremental_stop_after">增量早停</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_ai_huanlian_incremental_stop_after" name="huangguo_ai_huanlian_incremental_stop_after" value="{{ ha.get('incremental_stop_after', 20) }}">
-                            <div class="form-text">增量模式下连续 N 部已存在即停止翻页（单集内容，有记录即算齐）；0 = 关闭</div>
-                        </div>
-                        <div class="col-12">
-                            <label class="form-label" for="huangguo_ai_huanlian_save_path">保存目录</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_ai_huanlian_save_path" name="huangguo_ai_huanlian_save_path" value="{{ ha.get('save_path', '') }}" placeholder="downloads/黄果AI换脸">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_quality_mode">下载画质</label>
-                            <select class="form-select form-select-sm" id="huangguo_ai_huanlian_quality_mode" name="huangguo_ai_huanlian_quality_mode">
-                                <option value="super_fast_720p" {% if ha.get('quality_mode') == 'super_fast_720p' %}selected{% endif %}>快速 720p</option>
-                                <option value="fast_compatible" {% if ha.get('quality_mode') == 'fast_compatible' %}selected{% endif %}>快速兼容</option>
-                                <option value="balanced_hd" {% if ha.get('quality_mode', 'balanced_hd') == 'balanced_hd' %}selected{% endif %}>均衡高清</option>
-                                <option value="ultra_quality" {% if ha.get('quality_mode') == 'ultra_quality' %}selected{% endif %}>最高画质</option>
-                            </select>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_timeout_seconds">请求超时（秒）</label>
-                            <input class="form-control form-control-sm" type="number" min="5" max="120" id="huangguo_ai_huanlian_timeout_seconds" name="huangguo_ai_huanlian_timeout_seconds" value="{{ ha.get('request_timeout_seconds', 25) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_huanlian_retry_count">失败重试次数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="5" id="huangguo_ai_huanlian_retry_count" name="huangguo_ai_huanlian_retry_count" value="{{ ha.get('retry_count', 2) }}">
-                        </div>
-                    </div>
-                    <div class="form-check mt-3">
-                        <input class="form-check-input" type="checkbox" id="huangguo_ai_huanlian_run_now" name="huangguo_ai_huanlian_run_now">
-                        <label class="form-check-label small" for="huangguo_ai_huanlian_run_now">保存后立即抓取一次</label>
-                    </div>
-                    <div class="form-check mt-2">
-                        <input class="form-check-input" type="checkbox" id="huangguo_ai_huanlian_incremental_only" name="huangguo_ai_huanlian_incremental_only" {% if ha.get('incremental_only') %}checked{% endif %}>
-                        <label class="form-check-label small" for="huangguo_ai_huanlian_incremental_only">增量模式：已下载过的视频不再重复下载</label>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-sm w-100 mt-3">保存 AI 换脸配置</button>
-                </form>
-                <div class="extension-muted-box mt-3 small" id="huangguoAiHuanlianStatus" style="white-space:pre-line">
-                    <div>运行状态：{{ '运行中' if ha_state.get('running') else ('已启用' if ha_state.get('enabled') else '未启用') }}</div>
-                    <div class="mt-1">上次执行：{{ ha_state.get('last_run_at') or '暂无' }}{% if ha_state.get('last_message') %} · {{ ha_state.get('last_message') }}{% endif %}</div>
-                    <div class="mt-1">最近统计：抓取 {{ ha_summary.get('series', 0) }} 个视频，发现 {{ ha_summary.get('discovered', 0) }} 个，下载 {{ ha_summary.get('downloaded', 0) }}，跳过 {{ ha_summary.get('skipped', 0) }}，失败 {{ ha_summary.get('failed', 0) }}</div>
-                    <div class="mt-1">下次执行：{{ ha_state.get('next_run_at') or '暂无' }}</div>
-                </div>
-            </div>
-        </div>
-    </section>
-
-    <section class="extension-panel" id="section-huangguo-ai-mogai" hidden>
-        {{ panel_header('section-huangguo-ai-mogai', '黄果 AI 魔改', 'bi-stars') }}
-        <div class="extension-panel-body">
-            {% set hm = huangguo_ai_mogai_cfg %}
-            {% set hm_state = huangguo_ai_mogai_state or {} %}
-            {% set hm_summary = hm_state.get('last_summary', {}) %}
-            <div class="extension-form-card">
-                <div class="alert alert-light border small mb-3">
-                    定时抓取黄果 AI 魔改栏目中的最新视频详情，并调用 yt-dlp 下载视频。仅处理公开可访问且你有权保存的内容。
-                    <div class="mt-1 text-muted">该栏目是否下载由「黄果内容 → 参与下载的栏目」统一决定：未勾选「AI 魔改」时，这里即使启用也不会抓取下载。</div>
-                </div>
-                <div class="d-flex flex-wrap justify-content-end gap-2 mb-3">
-                    <a href="{{ url_for('huangguo_ai_mogai_log') }}" class="btn btn-outline-secondary btn-sm">
-                        <i class="bi bi-journal-text me-1"></i>查看运行日志
-                    </a>
-                </div>
-                <form action="{{ url_for('extension_config') }}" method="post">
-                    <input type="hidden" name="action" value="update_huangguo_ai_mogai">
-                    <div class="form-check form-switch mb-3">
-                        <input class="form-check-input" type="checkbox" id="huangguo_ai_mogai_enabled" name="huangguo_ai_mogai_enabled" {% if hm.get('enabled') %}checked{% endif %}>
-                        <label class="form-check-label small fw-semibold" for="huangguo_ai_mogai_enabled">启用黄果 AI 魔改定时下载</label>
-                    </div>
-                    <div class="row g-2">
-                        <div class="col-12">
-                            <label class="form-label" for="huangguo_ai_mogai_category_url">栏目地址</label>
-                            <input class="form-control form-control-sm" type="url" id="huangguo_ai_mogai_category_url" name="huangguo_ai_mogai_category_url" value="{{ hm.get('category_url', '') }}" placeholder="https://283.dsqqahhno.cc/ai-mogai/">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_interval_minutes">执行间隔（分钟）</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="10080" id="huangguo_ai_mogai_interval_minutes" name="huangguo_ai_mogai_interval_minutes" value="{{ hm.get('interval_minutes', 360) }}">
-                        </div>
-                        <div class="col-md-8">
-                            <label class="form-label" for="huangguo_ai_mogai_cron_expr">Cron（可选）</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_ai_mogai_cron_expr" name="huangguo_ai_mogai_cron_expr" value="{{ hm.get('cron_expr', '') }}" placeholder="0 */6 * * *">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_max_pages">每次抓取页数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="1000" id="huangguo_ai_mogai_max_pages" name="huangguo_ai_mogai_max_pages" value="{{ hm.get('max_pages', 1) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_max_series">最多抓取视频</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="5000" id="huangguo_ai_mogai_max_series" name="huangguo_ai_mogai_max_series" value="{{ hm.get('max_series', 20) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_max_episodes">每轮最多下载</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_ai_mogai_max_episodes" name="huangguo_ai_mogai_max_episodes" value="{{ hm.get('max_episodes', 20) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_incremental_stop_after">增量早停</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_ai_mogai_incremental_stop_after" name="huangguo_ai_mogai_incremental_stop_after" value="{{ hm.get('incremental_stop_after', 20) }}">
-                            <div class="form-text">增量模式下连续 N 部已存在即停止翻页（单集内容，有记录即算齐）；0 = 关闭</div>
-                        </div>
-                        <div class="col-12">
-                            <label class="form-label" for="huangguo_ai_mogai_save_path">保存目录</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_ai_mogai_save_path" name="huangguo_ai_mogai_save_path" value="{{ hm.get('save_path', '') }}" placeholder="downloads/黄果AI魔改">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_quality_mode">下载画质</label>
-                            <select class="form-select form-select-sm" id="huangguo_ai_mogai_quality_mode" name="huangguo_ai_mogai_quality_mode">
-                                <option value="super_fast_720p" {% if hm.get('quality_mode') == 'super_fast_720p' %}selected{% endif %}>快速 720p</option>
-                                <option value="fast_compatible" {% if hm.get('quality_mode') == 'fast_compatible' %}selected{% endif %}>快速兼容</option>
-                                <option value="balanced_hd" {% if hm.get('quality_mode', 'balanced_hd') == 'balanced_hd' %}selected{% endif %}>均衡高清</option>
-                                <option value="ultra_quality" {% if hm.get('quality_mode') == 'ultra_quality' %}selected{% endif %}>最高画质</option>
-                            </select>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_timeout_seconds">请求超时（秒）</label>
-                            <input class="form-control form-control-sm" type="number" min="5" max="120" id="huangguo_ai_mogai_timeout_seconds" name="huangguo_ai_mogai_timeout_seconds" value="{{ hm.get('request_timeout_seconds', 25) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_ai_mogai_retry_count">失败重试次数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="5" id="huangguo_ai_mogai_retry_count" name="huangguo_ai_mogai_retry_count" value="{{ hm.get('retry_count', 2) }}">
-                        </div>
-                    </div>
-                    <div class="form-check mt-3">
-                        <input class="form-check-input" type="checkbox" id="huangguo_ai_mogai_run_now" name="huangguo_ai_mogai_run_now">
-                        <label class="form-check-label small" for="huangguo_ai_mogai_run_now">保存后立即抓取一次</label>
-                    </div>
-                    <div class="form-check mt-2">
-                        <input class="form-check-input" type="checkbox" id="huangguo_ai_mogai_incremental_only" name="huangguo_ai_mogai_incremental_only" {% if hm.get('incremental_only') %}checked{% endif %}>
-                        <label class="form-check-label small" for="huangguo_ai_mogai_incremental_only">增量模式：已下载过的视频不再重复下载</label>
-                    </div>
-                    <button type="submit" class="btn btn-primary btn-sm w-100 mt-3">保存 AI 魔改配置</button>
-                </form>
-                <div class="extension-muted-box mt-3 small" id="huangguoAiMogaiStatus" style="white-space:pre-line">
-                    <div>运行状态：{{ '运行中' if hm_state.get('running') else ('已启用' if hm_state.get('enabled') else '未启用') }}</div>
-                    <div class="mt-1">上次执行：{{ hm_state.get('last_run_at') or '暂无' }}{% if hm_state.get('last_message') %} · {{ hm_state.get('last_message') }}{% endif %}</div>
-                    <div class="mt-1">最近统计：抓取 {{ hm_summary.get('series', 0) }} 个视频，发现 {{ hm_summary.get('discovered', 0) }} 个，下载 {{ hm_summary.get('downloaded', 0) }}，跳过 {{ hm_summary.get('skipped', 0) }}，失败 {{ hm_summary.get('failed', 0) }}</div>
-                    <div class="mt-1">下次执行：{{ hm_state.get('next_run_at') or '暂无' }}</div>
-                </div>
-            </div>
-        </div>
-    </section>
-    {% endif %}
 
     <section class="extension-panel" id="section-bot" hidden>
         {{ panel_header('section-bot', 'Bot Token', 'bi-robot') }}
@@ -1474,8 +1272,6 @@
   "test115UploadChainUrl": url_for('api_test_115_upload_chain'),
   "browse115DirsUrl": url_for('api_115_browse_dirs'),
   "huangguoShortDramaStatusUrl": url_for('huangguo_short_drama_status_api'),
-  "huangguoAiHuanlianStatusUrl": url_for('huangguo_ai_huanlian_status_api'),
-  "huangguoAiMogaiStatusUrl": url_for('huangguo_ai_mogai_status_api'),
 }|tojson }}
 </script>
 <script src="{{ url_for('static', filename='pages/extension_config.js') }}"></script>

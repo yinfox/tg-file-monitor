@@ -239,7 +239,7 @@ def _handle_ext_update_huangguo_short_drama(app_mod, config: dict) -> str:
     }
     category_save_paths = {
         key: (request.form.get(f"huangguo_short_drama_save_path_{key}") or "").strip()
-        for key in ("duanju", "huanlian", "mogai", "manju")
+        for key in app_mod.HUANGGUO_CATEGORY_KEYS
     }
     if any(category_save_paths.values()):
         raw_cfg["category_save_paths"] = category_save_paths
@@ -264,69 +264,6 @@ def _handle_ext_update_huangguo_short_drama(app_mod, config: dict) -> str:
         else:
             flash("黄果短剧配置已保存。", "success")
     return "section-huangguo-short-drama"
-
-
-def _handle_ext_update_huangguo_ai_section(app_mod, config: dict, *, kind: str) -> str:
-    if kind == "huanlian":
-        cfg_key = "huangguo_ai_huanlian"
-        prefix = "huangguo_ai_huanlian"
-        anchor = "section-huangguo-ai-huanlian"
-        label = "黄果AI换脸"
-        default_url = app_mod.HUANGGUO_AI_HUANLIAN_CATEGORY_URL
-        normalize_fn = app_mod._normalize_huangguo_ai_huanlian_config
-        scheduler_fn = app_mod._ensure_huangguo_ai_huanlian_scheduler_started
-        run_now_fn = app_mod._run_huangguo_ai_huanlian_now
-        thread_name = "huangguo-ai-huanlian-run-now"
-    else:
-        cfg_key = "huangguo_ai_mogai"
-        prefix = "huangguo_ai_mogai"
-        anchor = "section-huangguo-ai-mogai"
-        label = "黄果AI魔改"
-        default_url = app_mod.HUANGGUO_AI_MOGAI_CATEGORY_URL
-        normalize_fn = app_mod._normalize_huangguo_ai_mogai_config
-        scheduler_fn = app_mod._ensure_huangguo_ai_mogai_scheduler_started
-        run_now_fn = app_mod._run_huangguo_ai_mogai_now
-        thread_name = "huangguo-ai-mogai-run-now"
-
-    current_cfg = normalize_fn(config.get(cfg_key))
-    current_category_paths = dict(current_cfg.get("category_save_paths") or {})
-    submitted_save_path = (request.form.get(f"{prefix}_save_path") or "").strip()
-    raw_cfg = {
-        "enabled": request.form.get(f"{prefix}_enabled") == "on",
-        "category_url": (
-            request.form.get(f"{prefix}_category_url") or current_cfg.get("category_url") or default_url
-        ).strip(),
-        "interval_minutes": request.form.get(f"{prefix}_interval_minutes"),
-        "cron_expr": request.form.get(f"{prefix}_cron_expr") or "",
-        "max_pages": request.form.get(f"{prefix}_max_pages"),
-        "max_series": request.form.get(f"{prefix}_max_series"),
-        "max_episodes": request.form.get(f"{prefix}_max_episodes"),
-        "incremental_stop_after": request.form.get(f"{prefix}_incremental_stop_after"),
-        "save_path": submitted_save_path or current_category_paths.get(kind) or current_cfg.get("save_path") or "",
-        "quality_mode": (
-            request.form.get(f"{prefix}_quality_mode") or current_cfg.get("quality_mode") or "balanced_hd"
-        ),
-        "request_timeout_seconds": request.form.get(f"{prefix}_timeout_seconds"),
-        "retry_count": request.form.get(f"{prefix}_retry_count"),
-        "incremental_only": request.form.get(f"{prefix}_incremental_only") == "on",
-        "category_save_paths": current_category_paths,
-    }
-    if submitted_save_path:
-        raw_cfg["category_save_paths"][kind] = submitted_save_path
-    try:
-        normalized_cfg = normalize_fn(raw_cfg)
-    except Exception as exc:
-        flash(f"{label}配置无效：{exc}", "error")
-    else:
-        config[cfg_key] = normalized_cfg
-        app_mod.save_config(config)
-        scheduler_fn()
-        if request.form.get(f"{prefix}_run_now") == "on":
-            threading.Thread(target=run_now_fn, args=(config,), name=thread_name, daemon=True).start()
-            flash(f"{label}配置已保存，后台抓取已开始。", "success")
-        else:
-            flash(f"{label}配置已保存。", "success")
-    return anchor
 
 
 def _handle_ext_update_hdhive_symedia_bridge(app_mod, config: dict) -> str:
@@ -636,10 +573,6 @@ def register_extension_routes(flask_app, app_mod) -> None:
                 flash("MP 联动 / TMDB 判定配置已更新！", "success")
             elif action == "update_huangguo_short_drama":
                 anchor = _handle_ext_update_huangguo_short_drama(app_mod, config)
-            elif action == "update_huangguo_ai_huanlian":
-                anchor = _handle_ext_update_huangguo_ai_section(app_mod, config, kind="huanlian")
-            elif action == "update_huangguo_ai_mogai":
-                anchor = _handle_ext_update_huangguo_ai_section(app_mod, config, kind="mogai")
             elif action == "update_hdhive_symedia_bridge":
                 anchor = _handle_ext_update_hdhive_symedia_bridge(app_mod, config)
             elif action == "update_proxy":
@@ -693,8 +626,6 @@ def register_extension_routes(flask_app, app_mod) -> None:
                     symedia_relay_stats=app_mod._get_hdhive_symedia_bridge_relay_stats(),
                     rename_result=rename_result,
                     huangguo_short_drama_state=app_mod.get_huangguo_short_drama_state(),
-                    huangguo_ai_huanlian_state=app_mod.get_huangguo_ai_huanlian_state(),
-                    huangguo_ai_mogai_state=app_mod.get_huangguo_ai_mogai_state(),
                 )
             return app_mod._extension_config_redirect(anchor)
 
@@ -704,8 +635,6 @@ def register_extension_routes(flask_app, app_mod) -> None:
             download_risk_stats=download_risk_stats,
             symedia_relay_stats=app_mod._get_hdhive_symedia_bridge_relay_stats(),
             huangguo_short_drama_state=app_mod.get_huangguo_short_drama_state(),
-            huangguo_ai_huanlian_state=app_mod.get_huangguo_ai_huanlian_state(),
-            huangguo_ai_mogai_state=app_mod.get_huangguo_ai_mogai_state(),
         )
 
     @flask_app.route("/api/huangguo-short-drama/status")
@@ -721,7 +650,7 @@ def register_extension_routes(flask_app, app_mod) -> None:
         """Manual control for the unified Huangguo download run."""
         payload = request.get_json(silent=True) or request.form
         action = str(payload.get("action") or "").strip()
-        valid_keys = ("huangguo_short_drama", "huangguo_ai_huanlian", "huangguo_ai_mogai")
+        valid_keys = ("huangguo_short_drama",)
         if action in ("pause", "resume", "stop"):
             control = {"pause": "paused", "resume": "running", "stop": "stopped"}[action]
             for key in valid_keys:
@@ -749,16 +678,6 @@ def register_extension_routes(flask_app, app_mod) -> None:
             )
             return jsonify({"ok": True, "action": action, "control": "running"})
         return jsonify({"ok": False, "error": "unknown action"}), 400
-
-    @flask_app.route("/api/huangguo-ai-huanlian/status")
-    @app_mod.login_required
-    def huangguo_ai_huanlian_status_api():
-        return jsonify(app_mod.get_huangguo_ai_huanlian_state())
-
-    @flask_app.route("/api/huangguo-ai-mogai/status")
-    @app_mod.login_required
-    def huangguo_ai_mogai_status_api():
-        return jsonify(app_mod.get_huangguo_ai_mogai_state())
 
     @flask_app.route("/avdb", methods=["GET", "POST"])
     @app_mod.login_required

@@ -146,13 +146,14 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertIn("黄果短剧", extension_body)
         self.assertIn('name="huangguo_short_drama_category_urls"', extension_body)
         self.assertIn('name="huangguo_short_drama_save_path_duanju"', extension_body)
-        self.assertIn('name="huangguo_short_drama_save_path_huanlian"', extension_body)
-        self.assertIn('name="huangguo_short_drama_save_path_mogai"', extension_body)
+        self.assertNotIn('name="huangguo_short_drama_save_path_huanlian"', extension_body)
+        self.assertNotIn('name="huangguo_short_drama_save_path_mogai"', extension_body)
         self.assertIn('name="huangguo_short_drama_save_path_manju"', extension_body)
         self.assertIn('name="huangguo_short_drama_category_manju"', extension_body)
         self.assertIn('name="category" value="duanju"', extension_body)
-        self.assertIn('name="category" value="huanlian"', extension_body)
-        self.assertIn('name="category" value="mogai"', extension_body)
+        self.assertIn('name="category" value="manju"', extension_body)
+        self.assertNotIn('name="category" value="huanlian"', extension_body)
+        self.assertNotIn('name="category" value="mogai"', extension_body)
         self.assertIn('name="huangguo_short_drama_incremental_only"', extension_body)
         self.assertNotIn('id="section-huangguo-ai-huanlian"', extension_body)
         self.assertNotIn('id="section-huangguo-ai-mogai"', extension_body)
@@ -402,9 +403,7 @@ class UISmokeTestCase(unittest.TestCase):
             ("/file_monitor_log", "文件同步日志中心"),
             ("/drama_calendar_log", "追剧日志中心"),
             ("/avdb_log", "AVDB 自动下载日志"),
-            ("/huangguo_short_drama_log", "黄果短剧日志"),
-            ("/huangguo_ai_huanlian_log", "黄果 AI 换脸日志"),
-            ("/huangguo_ai_mogai_log", "黄果 AI 魔改日志"),
+            ("/huangguo_short_drama_log", "黄果内容日志"),
             ("/downloader", "万能下载工具"),
             ("/self_service", "自助观影中心"),
         ]
@@ -464,11 +463,7 @@ class UISmokeTestCase(unittest.TestCase):
             "/drama_calendar_log_data",
             "/avdb_log_data",
             "/huangguo_short_drama_log_data",
-            "/huangguo_ai_huanlian_log_data",
-            "/huangguo_ai_mogai_log_data",
             "/api/huangguo-short-drama/status",
-            "/api/huangguo-ai-huanlian/status",
-            "/api/huangguo-ai-mogai/status",
             "/downloader/log_data",
             "/self_service_result",
         ]
@@ -664,6 +659,41 @@ class UISmokeTestCase(unittest.TestCase):
             },
         )
         self.assertNotEqual(res_ok.status_code, 403)
+
+        # Reverse proxy rewriting Host to internal IP without X-Forwarded-Host:
+        # modern browsers send Sec-Fetch-Site: same-origin, which must pass.
+        res_proxy_fetch_meta = self.client.post(
+            "/web_login",
+            data={"password": "wrong"},
+            headers={
+                "Origin": "https://netcup.example.com:8443",
+                "Sec-Fetch-Site": "same-origin",
+            },
+        )
+        self.assertNotEqual(res_proxy_fetch_meta.status_code, 403)
+
+        # Browser-asserted cross-site request must always be rejected
+        res_cross_meta = self.client.post(
+            "/web_login",
+            data={"password": "wrong"},
+            headers={
+                "Origin": "https://evil.example.com",
+                "Sec-Fetch-Site": "cross-site",
+            },
+        )
+        self.assertEqual(res_cross_meta.status_code, 403)
+
+        # Reverse proxy with external port in Origin + X-Forwarded-Host without port passes
+        res_proxy_port = self.client.post(
+            "/web_login",
+            data={"password": "wrong"},
+            headers={
+                "Origin": "https://netcup.example.com:8443",
+                "X-Forwarded-Host": "netcup.example.com",
+                "X-Forwarded-Proto": "https",
+            },
+        )
+        self.assertNotEqual(res_proxy_port.status_code, 403)
 
     def test_config_and_file_config_escape_single_quotes_in_data_attrs(self):
         self._login()

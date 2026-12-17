@@ -57,8 +57,8 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
             "category_url": "https://example.test/ai-duanju/",
         })()
         movie = type("Episode", (), {
-            "series_title": "AI换脸 示例", "episode_number": 1,
-            "category_url": "https://example.test/ai-huanlian/",
+            "series_title": "AI漫剧 示例", "episode_number": 1,
+            "category_url": "https://example.test/ai-manju/",
         })()
         inventory = {
             "enabled": True,
@@ -67,7 +67,7 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
                 app_module._normalize_title_for_match("示例剧"): {
                     "status": "present", "episodes": {1, 2, 3},
                 },
-                app_module._normalize_title_for_match("AI换脸 示例"): {
+                app_module._normalize_title_for_match("AI漫剧 示例"): {
                     "status": "present", "movie": True,
                 },
             },
@@ -185,7 +185,7 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
         })()
         movie = type("Episode", (), {
             "series_title": "美女外妇", "episode_number": 1,
-            "category_url": "https://example.test/ai-huanlian/",
+            "category_url": "https://example.test/ai-manju/",
         })()
         renamed_series = type("Episode", (), {
             "series_title": "文件命名短剧", "episode_number": 2,
@@ -215,11 +215,11 @@ class HuangguoShortDramaParserTestCase(unittest.TestCase):
         self.assertFalse(inventory["complete"])
         present = type("Episode", (), {
             "series_title": "已存在影片", "episode_number": 1,
-            "category_url": "https://example.test/ai-mogai/",
+            "category_url": "https://example.test/ai-manju/",
         })()
         absent = type("Episode", (), {
             "series_title": "无法确认影片", "episode_number": 1,
-            "category_url": "https://example.test/ai-mogai/",
+            "category_url": "https://example.test/ai-manju/",
         })()
         self.assertEqual(app_module._huangguo_emby_presence(inventory, present), "present")
         self.assertEqual(app_module._huangguo_emby_presence(inventory, absent), "unknown")
@@ -508,14 +508,34 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertEqual(cfg["quality_mode"], "fast_compatible")
             self.assertTrue(cfg["incremental_only"])
 
-    def test_unified_huangguo_config_defaults_to_all_four_categories(self):
+    def test_unified_huangguo_config_defaults_to_active_two_categories(self):
         cfg = app_module._normalize_huangguo_short_drama_config({})
         self.assertEqual(
             cfg["category_urls"],
             [
                 "https://huangguoai.io/ai-duanju/",
+                "https://huangguoai.io/ai-manju/",
+            ],
+        )
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "manju"])
+        self.assertNotIn("huanlian", cfg["category_save_paths"])
+        self.assertNotIn("mogai", cfg["category_save_paths"])
+
+    def test_retired_huanlian_and_mogai_urls_are_stripped_on_normalize(self):
+        cfg = app_module._normalize_huangguo_short_drama_config({
+            "enabled_categories": ["duanju", "huanlian", "mogai", "manju"],
+            "category_urls": [
+                "https://huangguoai.io/ai-duanju/",
                 "https://huangguoai.io/ai-huanlian/",
                 "https://huangguoai.io/ai-mogai/",
+                "https://huangguoai.io/ai-manju/",
+            ],
+        })
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "manju"])
+        self.assertEqual(
+            cfg["category_urls"],
+            [
+                "https://huangguoai.io/ai-duanju/",
                 "https://huangguoai.io/ai-manju/",
             ],
         )
@@ -556,7 +576,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 response = client.post("/extension_config", data={
                     "action": "update_huangguo_short_drama",
                     "huangguo_short_drama_enabled": "on",
-                    "huangguo_short_drama_category_urls": "https://example.test/ai-mogai\nhttps://example.test/ai-huanlian",
+                    "huangguo_short_drama_category_urls": "https://example.test/ai-manju\nhttps://example.test/ai-huanlian\nhttps://example.test/ai-mogai",
                     "huangguo_short_drama_interval_minutes": "60",
                     "huangguo_short_drama_max_pages": "1",
                     "huangguo_short_drama_max_series": "4",
@@ -571,15 +591,14 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             self.assertEqual(
                 saved["huangguo_short_drama"]["category_urls"],
                 [
-                    "https://example.test/ai-mogai/",
-                    "https://example.test/ai-huanlian/",
-                    # All four columns are selected by default, so the missing
-                    # duanju/manju columns are healed on the same custom domain.
-                    "https://example.test/ai-duanju/",
                     "https://example.test/ai-manju/",
+                    # Both active columns are selected by default, so missing
+                    # duanju is healed on the same custom domain while retired
+                    # ai-huanlian / ai-mogai URLs are stripped.
+                    "https://example.test/ai-duanju/",
                 ],
             )
-            self.assertEqual(saved["huangguo_short_drama"]["category_url"], "https://example.test/ai-mogai/")
+            self.assertEqual(saved["huangguo_short_drama"]["category_url"], "https://example.test/ai-manju/")
 
     def test_extension_config_saves_independent_category_save_paths(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -593,18 +612,14 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
                 response = client.post("/extension_config", data={
                     "action": "update_huangguo_short_drama",
                     "huangguo_short_drama_enabled": "on",
-                    "huangguo_short_drama_category_urls": "https://example.test/ai-duanju\nhttps://example.test/ai-huanlian\nhttps://example.test/ai-mogai",
+                    "huangguo_short_drama_category_urls": "https://example.test/ai-duanju\nhttps://example.test/ai-manju",
                     "huangguo_short_drama_save_path": "/downloads/huangguo",
                     "huangguo_short_drama_save_path_duanju": "/downloads/duanju",
-                    "huangguo_short_drama_save_path_huanlian": "/downloads/huanlian",
-                    "huangguo_short_drama_save_path_mogai": "/downloads/mogai",
                 })
             self.assertEqual(response.status_code, 302)
             saved = json.loads(config_path.read_text(encoding="utf-8"))
             self.assertEqual(saved["huangguo_short_drama"]["category_save_paths"], {
                 "duanju": "/downloads/duanju",
-                "huanlian": "/downloads/huanlian",
-                "mogai": "/downloads/mogai",
                 # 未提交的栏目回退到默认保存目录
                 "manju": "/downloads/huangguo",
             })
@@ -614,50 +629,19 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             "save_path": "/downloads/all",
             "category_save_paths": {
                 "duanju": "/downloads/duanju",
-                "huanlian": "/downloads/huanlian",
-                "mogai": "/downloads/mogai",
+                "manju": "/downloads/manju",
             },
         })
         episode = type("Episode", (), {
-            "category_url": "https://huangguoai.io/ai-mogai/",
+            "category_url": "https://huangguoai.io/ai-manju/",
         })()
         with patch.object(app_module, "_resolve_huangguo_save_path", side_effect=lambda value: value["save_path"]):
-            self.assertEqual(app_module._resolve_huangguo_episode_save_path(cfg, episode), "/downloads/mogai")
-
-    def test_ai_normalizers_preserve_other_category_save_paths(self):
-        paths = {
-            "duanju": "/downloads/duanju-custom",
-            "huanlian": "/downloads/huanlian-old",
-            "mogai": "/downloads/mogai-custom",
-        }
-        huanlian_cfg = app_module._normalize_huangguo_ai_huanlian_config({
-            "save_path": "/downloads/huanlian-new",
-            "category_save_paths": paths,
-        })
-        self.assertEqual(huanlian_cfg["category_save_paths"], {
-            "duanju": "/downloads/duanju-custom",
-            "huanlian": "/downloads/huanlian-new",
-            "mogai": "/downloads/mogai-custom",
-            "manju": "downloads/黄果AI成人漫剧",
-        })
-
-        mogai_cfg = app_module._normalize_huangguo_ai_mogai_config({
-            "save_path": "/downloads/mogai-new",
-            "category_save_paths": paths,
-        })
-        self.assertEqual(mogai_cfg["category_save_paths"], {
-            "duanju": "/downloads/duanju-custom",
-            "huanlian": "/downloads/huanlian-old",
-            "mogai": "/downloads/mogai-new",
-            "manju": "downloads/黄果AI成人漫剧",
-        })
+            self.assertEqual(app_module._resolve_huangguo_episode_save_path(cfg, episode), "/downloads/manju")
 
     def test_unified_fetch_interleaves_all_huangguo_categories(self):
         cfg = app_module._normalize_huangguo_short_drama_config({"max_pages": 1, "max_series": 1})
         category_data = {
             "ai-duanju": ("101", "短剧示例"),
-            "ai-huanlian": ("202", "换脸示例"),
-            "ai-mogai": ("303", "魔改示例"),
             "ai-manju": ("404", "漫剧示例"),
         }
 
@@ -679,147 +663,8 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             episodes, pages, series_count, error = app_module._fetch_huangguo_short_drama_episodes(
                 {}, cfg
             )
-        self.assertEqual((pages, series_count, error), (4, 4, ""))
-        self.assertEqual([episode.series_id for episode in episodes], ["101", "202", "303", "404"])
-
-    def test_extension_config_saves_ai_huanlian_settings_independently(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.json"
-            config_path.write_text(json.dumps({
-                "telegram": {},
-                "drama_calendar": {},
-                "huangguo_short_drama": {"enabled": True, "save_path": "/short-drama"},
-            }), encoding="utf-8")
-            client = app_module.app.test_client()
-            with client.session_transaction() as session:
-                session["logged_in"] = True
-            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
-                 patch.object(app_module, "_ensure_huangguo_ai_huanlian_scheduler_started"):
-                response = client.post("/extension_config", data={
-                    "action": "update_huangguo_ai_huanlian",
-                    "huangguo_ai_huanlian_enabled": "on",
-                    "huangguo_ai_huanlian_category_url": "https://example.test/ai-huanlian",
-                    "huangguo_ai_huanlian_interval_minutes": "30",
-                    "huangguo_ai_huanlian_max_pages": "3",
-                    "huangguo_ai_huanlian_max_series": "10",
-                    "huangguo_ai_huanlian_max_episodes": "10",
-                    "huangguo_ai_huanlian_save_path": "/downloads/huanlian",
-                    "huangguo_ai_huanlian_quality_mode": "balanced_hd",
-                    "huangguo_ai_huanlian_timeout_seconds": "25",
-                    "huangguo_ai_huanlian_retry_count": "2",
-                    "huangguo_ai_huanlian_incremental_only": "on",
-                })
-            self.assertEqual(response.status_code, 302)
-            saved = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["huangguo_ai_huanlian"]["category_url"], "https://example.test/ai-huanlian/")
-            self.assertEqual(saved["huangguo_ai_huanlian"]["save_path"], "/downloads/huanlian")
-            self.assertEqual(saved["huangguo_ai_huanlian"]["category_save_paths"], {
-                "duanju": "downloads/黄果短剧",
-                "huanlian": "/downloads/huanlian",
-                "mogai": "downloads/黄果AI魔改",
-                "manju": "downloads/黄果AI成人漫剧",
-            })
-            self.assertEqual(saved["huangguo_short_drama"]["save_path"], "/short-drama")
-
-    def test_extension_config_keeps_ai_huanlian_other_paths_when_form_is_empty(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.json"
-            config_path.write_text(json.dumps({
-                "telegram": {},
-                "drama_calendar": {},
-                "huangguo_ai_huanlian": {
-                    "save_path": "/downloads/huanlian-old",
-                    "category_save_paths": {
-                        "duanju": "/downloads/duanju-custom",
-                        "huanlian": "/downloads/huanlian-old",
-                        "mogai": "/downloads/mogai-custom",
-                    },
-                },
-            }), encoding="utf-8")
-            client = app_module.app.test_client()
-            with client.session_transaction() as session:
-                session["logged_in"] = True
-            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
-                 patch.object(app_module, "_ensure_huangguo_ai_huanlian_scheduler_started"):
-                response = client.post("/extension_config", data={
-                    "action": "update_huangguo_ai_huanlian",
-                    "huangguo_ai_huanlian_enabled": "on",
-                })
-            self.assertEqual(response.status_code, 302)
-            saved = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["huangguo_ai_huanlian"]["category_save_paths"], {
-                "duanju": "/downloads/duanju-custom",
-                "huanlian": "/downloads/huanlian-old",
-                "mogai": "/downloads/mogai-custom",
-                "manju": "downloads/黄果AI成人漫剧",
-            })
-
-    def test_extension_config_saves_ai_mogai_settings_independently(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.json"
-            config_path.write_text(json.dumps({"telegram": {}, "drama_calendar": {}}), encoding="utf-8")
-            client = app_module.app.test_client()
-            with client.session_transaction() as session:
-                session["logged_in"] = True
-            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
-                 patch.object(app_module, "_ensure_huangguo_ai_mogai_scheduler_started"):
-                response = client.post("/extension_config", data={
-                    "action": "update_huangguo_ai_mogai",
-                    "huangguo_ai_mogai_enabled": "on",
-                    "huangguo_ai_mogai_category_url": "https://example.test/ai-mogai",
-                    "huangguo_ai_mogai_interval_minutes": "45",
-                    "huangguo_ai_mogai_max_pages": "2",
-                    "huangguo_ai_mogai_max_series": "12",
-                    "huangguo_ai_mogai_max_episodes": "12",
-                    "huangguo_ai_mogai_save_path": "/downloads/mogai",
-                    "huangguo_ai_mogai_quality_mode": "fast_compatible",
-                    "huangguo_ai_mogai_timeout_seconds": "30",
-                    "huangguo_ai_mogai_retry_count": "1",
-                })
-            self.assertEqual(response.status_code, 302)
-            saved = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["huangguo_ai_mogai"]["category_url"], "https://example.test/ai-mogai/")
-            self.assertEqual(saved["huangguo_ai_mogai"]["max_series"], 12)
-            self.assertEqual(saved["huangguo_ai_mogai"]["save_path"], "/downloads/mogai")
-            self.assertEqual(saved["huangguo_ai_mogai"]["category_save_paths"], {
-                "duanju": "downloads/黄果短剧",
-                "huanlian": "downloads/黄果AI换脸",
-                "mogai": "/downloads/mogai",
-                "manju": "downloads/黄果AI成人漫剧",
-            })
-
-    def test_extension_config_keeps_ai_mogai_other_paths_when_form_is_empty(self):
-        with tempfile.TemporaryDirectory() as tmpdir:
-            config_path = Path(tmpdir) / "config.json"
-            config_path.write_text(json.dumps({
-                "telegram": {},
-                "drama_calendar": {},
-                "huangguo_ai_mogai": {
-                    "save_path": "/downloads/mogai-old",
-                    "category_save_paths": {
-                        "duanju": "/downloads/duanju-custom",
-                        "huanlian": "/downloads/huanlian-custom",
-                        "mogai": "/downloads/mogai-old",
-                    },
-                },
-            }), encoding="utf-8")
-            client = app_module.app.test_client()
-            with client.session_transaction() as session:
-                session["logged_in"] = True
-            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
-                 patch.object(app_module, "_ensure_huangguo_ai_mogai_scheduler_started"):
-                response = client.post("/extension_config", data={
-                    "action": "update_huangguo_ai_mogai",
-                    "huangguo_ai_mogai_enabled": "on",
-                })
-            self.assertEqual(response.status_code, 302)
-            saved = json.loads(config_path.read_text(encoding="utf-8"))
-            self.assertEqual(saved["huangguo_ai_mogai"]["category_save_paths"], {
-                "duanju": "/downloads/duanju-custom",
-                "huanlian": "/downloads/huanlian-custom",
-                "mogai": "/downloads/mogai-old",
-                "manju": "downloads/黄果AI成人漫剧",
-            })
+        self.assertEqual((pages, series_count, error), (2, 2, ""))
+        self.assertEqual([episode.series_id for episode in episodes], ["101", "404"])
 
     def test_scheduler_downloads_only_new_episodes_and_persists_state(self):
         episode = type("Episode", (), {
@@ -1129,7 +974,7 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
         log_response = client.get("/huangguo_short_drama_log")
         data_response = client.get("/huangguo_short_drama_log_data")
         self.assertEqual(log_response.status_code, 200)
-        self.assertIn("黄果短剧日志", hub_response.get_data(as_text=True))
+        self.assertIn("黄果内容日志", hub_response.get_data(as_text=True))
         self.assertIn("示例剧 第1集", log_response.get_data(as_text=True))
         self.assertTrue(data_response.is_json)
         payload = data_response.get_json()
@@ -1152,39 +997,26 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
     def test_clear_download_records_by_category_preserves_other_categories(self):
         with tempfile.TemporaryDirectory() as tmpdir:
             state_path = Path(tmpdir) / "state.json"
-            huanlian_state = Path(tmpdir) / "huanlian-state.json"
-            mogai_state = Path(tmpdir) / "mogai-state.json"
             log_path = Path(tmpdir) / "huangguo.log"
             state_path.write_text(json.dumps({"downloaded": {
                 "https://example.test/video/duanju": {"category_key": "duanju", "path": "/a.mp4"},
-                "https://example.test/video/huanlian": {"category_key": "huanlian", "path": "/b.mp4"},
+                "https://example.test/video/manju": {"category_key": "manju", "path": "/b.mp4"},
                 "https://example.test/video/unknown": {"path": "/legacy.mp4"},
-            }}), encoding="utf-8")
-            huanlian_state.write_text(json.dumps({"downloaded": {
-                "https://example.test/video/old-huanlian": {"path": "/old-b.mp4"},
-            }}), encoding="utf-8")
-            mogai_state.write_text(json.dumps({"downloaded": {
-                "https://example.test/video/old-mogai": {"path": "/old-c.mp4"},
             }}), encoding="utf-8")
             config = {"huangguo_short_drama": {
                 "category_save_paths": {
                     "duanju": "/downloads/duanju",
-                    "huanlian": "/downloads/huanlian",
-                    "mogai": "/downloads/mogai",
+                    "manju": "/downloads/manju",
                 }
             }}
             with patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(state_path)), \
-                 patch.object(app_module, "HUANGGUO_AI_HUANLIAN_STATE_FILE", str(huanlian_state)), \
-                 patch.object(app_module, "HUANGGUO_AI_MOGAI_STATE_FILE", str(mogai_state)), \
                  patch.object(app_module, "HUANGGUO_SHORT_DRAMA_LOG_FILE", str(log_path)):
-                removed = app_module._clear_huangguo_download_records("huanlian", config)
-                self.assertEqual(removed, 2)
+                removed = app_module._clear_huangguo_download_records("manju", config)
+                self.assertEqual(removed, 1)
                 saved = json.loads(state_path.read_text(encoding="utf-8"))
                 self.assertIn("https://example.test/video/duanju", saved["downloaded"])
                 self.assertIn("https://example.test/video/unknown", saved["downloaded"])
-                self.assertNotIn("https://example.test/video/huanlian", saved["downloaded"])
-                self.assertEqual(json.loads(huanlian_state.read_text(encoding="utf-8"))["downloaded"], {})
-                self.assertIn("old-mogai", mogai_state.read_text(encoding="utf-8"))
+                self.assertNotIn("https://example.test/video/manju", saved["downloaded"])
 
     def test_clear_download_records_route_uses_category_and_keeps_files(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1193,14 +1025,12 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             video_path.write_bytes(b"keep")
             state_path.write_text(json.dumps({"downloaded": {
                 "https://example.test/video/1": {"category_key": "duanju", "path": str(video_path)},
-                "https://example.test/video/2": {"category_key": "mogai", "path": "/other.mp4"},
+                "https://example.test/video/2": {"category_key": "manju", "path": "/other.mp4"},
             }}), encoding="utf-8")
             client = app_module.app.test_client()
             with client.session_transaction() as session:
                 session["logged_in"] = True
             with patch.object(app_module, "HUANGGUO_SHORT_DRAMA_STATE_FILE", str(state_path)), \
-                 patch.object(app_module, "HUANGGUO_AI_HUANLIAN_STATE_FILE", str(Path(tmpdir) / "none-h.json")), \
-                 patch.object(app_module, "HUANGGUO_AI_MOGAI_STATE_FILE", str(Path(tmpdir) / "none-m.json")), \
                  patch.object(app_module, "HUANGGUO_SHORT_DRAMA_LOG_FILE", str(Path(tmpdir) / "log.txt")):
                 response = client.post("/clear_huangguo_download_records", data={"category": "duanju"})
             self.assertEqual(response.status_code, 302)
@@ -1208,70 +1038,6 @@ class HuangguoShortDramaSchedulerTestCase(unittest.TestCase):
             saved = json.loads(state_path.read_text(encoding="utf-8"))
             self.assertNotIn("https://example.test/video/1", saved["downloaded"])
             self.assertIn("https://example.test/video/2", saved["downloaded"])
-
-    def test_ai_huanlian_run_uses_independent_state_and_log(self):
-        episode = type("Episode", (), {
-            "series_id": "3564", "series_title": "AI换脸 示例视频", "episode_number": 1,
-            "url": "https://example.test/video/3564/", "title": "AI换脸 示例视频",
-        })()
-        config = {"huangguo_ai_huanlian": {
-            "enabled": True,
-            "category_url": "https://example.test/ai-huanlian/",
-            "save_path": "/unused",
-            "max_episodes": 10,
-            "retry_count": 0,
-        }}
-        with tempfile.TemporaryDirectory() as tmpdir, \
-             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_STATE_FILE", str(Path(tmpdir) / "huanlian-state.json")), \
-             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_LOG_FILE", str(Path(tmpdir) / "huanlian.log")), \
-             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
-             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
-            Path(tmpdir, "video.mp4").write_bytes(b"ok")
-            result = app_module._run_huangguo_ai_huanlian_once(config)
-
-            self.assertEqual(result["downloaded"], 1)
-            self.assertFalse((Path(tmpdir) / "AI换脸 示例视频" / "tvshow.nfo").exists())
-            outtmpl = download_mock.call_args.kwargs["outtmpl_override"]
-            self.assertIn("AI换脸 示例视频", outtmpl)
-            self.assertNotIn("第01集", outtmpl)
-            self.assertNotIn("%(id)s", outtmpl)
-            self.assertTrue(Path(tmpdir, "huanlian-state.json").is_file())
-            log_text = Path(tmpdir, "huanlian.log").read_text(encoding="utf-8")
-            self.assertIn("黄果AI换脸任务开始", log_text)
-            self.assertIn("黄果AI换脸下载完成", log_text)
-
-    def test_ai_mogai_run_uses_independent_state_and_log(self):
-        episode = type("Episode", (), {
-            "series_id": "3610", "series_title": "AI魔改 示例视频", "episode_number": 1,
-            "url": "https://example.test/video/3610/", "title": "AI魔改 示例视频",
-        })()
-        config = {"huangguo_ai_mogai": {
-            "enabled": True,
-            "category_url": "https://example.test/ai-mogai/",
-            "save_path": "/unused",
-            "max_episodes": 10,
-            "retry_count": 0,
-        }}
-        with tempfile.TemporaryDirectory() as tmpdir, \
-             patch.object(app_module, "HUANGGUO_AI_MOGAI_STATE_FILE", str(Path(tmpdir) / "mogai-state.json")), \
-             patch.object(app_module, "HUANGGUO_AI_MOGAI_LOG_FILE", str(Path(tmpdir) / "mogai.log")), \
-             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([episode], 1, 1, "")), \
-             patch.object(app_module, "_resolve_huangguo_save_path", return_value=tmpdir), \
-             patch.object(downloader_module.Downloader, "download_video", return_value=str(Path(tmpdir) / "video.mp4")) as download_mock:
-            Path(tmpdir, "video.mp4").write_bytes(b"ok")
-            result = app_module._run_huangguo_ai_mogai_once(config)
-
-            self.assertEqual(result["downloaded"], 1)
-            self.assertFalse((Path(tmpdir) / "AI魔改 示例视频" / "tvshow.nfo").exists())
-            outtmpl = download_mock.call_args.kwargs["outtmpl_override"]
-            self.assertIn("AI魔改 示例视频", outtmpl)
-            self.assertNotIn("第01集", outtmpl)
-            self.assertNotIn("%(id)s", outtmpl)
-            self.assertTrue(Path(tmpdir, "mogai-state.json").is_file())
-            log_text = Path(tmpdir, "mogai.log").read_text(encoding="utf-8")
-            self.assertIn("黄果AI魔改任务开始", log_text)
-            self.assertIn("黄果AI魔改下载完成", log_text)
 
 
 class HuangguoCategorySelectionTestCase(unittest.TestCase):
@@ -1288,63 +1054,72 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
         self.addCleanup(self._log_patch.stop)
         self.addCleanup(self._log_tmpdir.cleanup)
 
-    def test_missing_selection_keeps_all_four_columns(self):
+    def test_missing_selection_keeps_all_active_columns(self):
         cfg = app_module._normalize_huangguo_short_drama_config({})
-        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai", "manju"])
-        self.assertEqual(len(cfg["category_urls"]), 4)
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "manju"])
+        self.assertEqual(len(cfg["category_urls"]), 2)
 
-    def test_empty_selection_falls_back_to_all_four_columns(self):
+    def test_empty_selection_falls_back_to_all_active_columns(self):
         cfg = app_module._normalize_huangguo_short_drama_config({"enabled_categories": []})
-        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "huanlian", "mogai", "manju"])
-        self.assertEqual(len(cfg["category_urls"]), 4)
+        self.assertEqual(list(cfg["enabled_categories"]), ["duanju", "manju"])
+        self.assertEqual(len(cfg["category_urls"]), 2)
 
     def test_selection_drops_unchecked_columns(self):
         cfg = app_module._normalize_huangguo_short_drama_config({
-            "enabled_categories": ["huanlian"],
+            "enabled_categories": ["manju"],
         })
-        self.assertEqual(list(cfg["enabled_categories"]), ["huanlian"])
-        self.assertEqual(cfg["category_urls"], ["https://huangguoai.io/ai-huanlian/"])
-        self.assertEqual(cfg["category_url"], "https://huangguoai.io/ai-huanlian/")
+        self.assertEqual(list(cfg["enabled_categories"]), ["manju"])
+        self.assertEqual(cfg["category_urls"], ["https://huangguoai.io/ai-manju/"])
+        self.assertEqual(cfg["category_url"], "https://huangguoai.io/ai-manju/")
 
     def test_selection_keeps_custom_category_urls(self):
         cfg = app_module._normalize_huangguo_short_drama_config({
-            "enabled_categories": ["mogai"],
+            "enabled_categories": ["manju"],
             "category_urls": [
                 "https://huangguoai.io/ai-duanju/",
-                "https://huangguoai.io/ai-mogai/",
+                "https://huangguoai.io/ai-manju/",
                 "https://example.test/custom-channel/",
             ],
         })
         self.assertEqual(cfg["category_urls"], [
-            "https://huangguoai.io/ai-mogai/",
+            "https://huangguoai.io/ai-manju/",
             "https://example.test/custom-channel/",
         ])
 
     def test_selection_restores_builtin_url_of_selected_column(self):
         cfg = app_module._normalize_huangguo_short_drama_config({
-            "enabled_categories": ["duanju", "huanlian"],
+            "enabled_categories": ["duanju", "manju"],
             "category_urls": ["https://example.test/custom-channel/"],
         })
         self.assertEqual(cfg["category_urls"], [
             "https://example.test/custom-channel/",
             "https://huangguoai.io/ai-duanju/",
-            "https://huangguoai.io/ai-huanlian/",
+            "https://huangguoai.io/ai-manju/",
         ])
 
-    def test_legacy_merge_cannot_re_add_unchecked_columns(self):
-        cfg = app_module._normalize_huangguo_short_drama_config({
-            "enabled_categories": ["duanju"],
-        })
-        merged_urls = list(cfg["category_urls"])
-        for legacy_url in (
-            "https://huangguoai.io/ai-huanlian/",
-            "https://huangguoai.io/ai-mogai/",
-        ):
-            if legacy_url not in merged_urls:
-                merged_urls.append(legacy_url)
-        cfg["category_urls"] = app_module._normalize_huangguo_category_urls(merged_urls)
-        app_module._apply_huangguo_category_selection(cfg)
-        self.assertEqual(cfg["category_urls"], ["https://huangguoai.io/ai-duanju/"])
+    def test_legacy_retired_columns_are_dropped_on_config_load(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            config_path.write_text(json.dumps({
+                "telegram": {},
+                "huangguo_short_drama": {
+                    "enabled_categories": ["duanju", "huanlian", "mogai"],
+                    "category_urls": [
+                        "https://huangguoai.io/ai-duanju/",
+                        "https://huangguoai.io/ai-huanlian/",
+                        "https://huangguoai.io/ai-mogai/",
+                    ],
+                },
+                "huangguo_ai_huanlian": {"enabled": True},
+                "huangguo_ai_mogai": {"enabled": True},
+            }), encoding="utf-8")
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)):
+                loaded = app_module.load_config()
+            self.assertNotIn("huangguo_ai_huanlian", loaded)
+            self.assertNotIn("huangguo_ai_mogai", loaded)
+            hg = loaded["huangguo_short_drama"]
+            self.assertEqual(list(hg["enabled_categories"]), ["duanju"])
+            self.assertEqual(hg["category_urls"], ["https://huangguoai.io/ai-duanju/"])
 
     def test_extension_config_persists_column_selection(self):
         with tempfile.TemporaryDirectory() as tmpdir:
@@ -1359,14 +1134,14 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
                     "action": "update_huangguo_short_drama",
                     "huangguo_short_drama_enabled": "on",
                     "huangguo_short_drama_category_duanju": "on",
-                    "huangguo_short_drama_category_mogai": "on",
+                    "huangguo_short_drama_category_manju": "on",
                 })
             self.assertEqual(response.status_code, 302)
             saved = json.loads(config_path.read_text(encoding="utf-8"))["huangguo_short_drama"]
-            self.assertEqual(list(saved["enabled_categories"]), ["duanju", "mogai"])
+            self.assertEqual(list(saved["enabled_categories"]), ["duanju", "manju"])
             self.assertEqual(saved["category_urls"], [
                 "https://huangguoai.io/ai-duanju/",
-                "https://huangguoai.io/ai-mogai/",
+                "https://huangguoai.io/ai-manju/",
             ])
 
     def test_unified_run_only_fetches_selected_columns(self):
@@ -1379,7 +1154,7 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
 
         config = {"huangguo_short_drama": {
             "enabled": True,
-            "enabled_categories": ["huanlian"],
+            "enabled_categories": ["manju"],
             "save_path": "/unused",
         }}
         with tempfile.TemporaryDirectory() as tmpdir, \
@@ -1389,47 +1164,8 @@ class HuangguoCategorySelectionTestCase(unittest.TestCase):
              patch.object(app_module, "_fetch_huangguo_short_drama_episodes", side_effect=fake_fetch):
             app_module._run_huangguo_short_drama_once(config)
 
-        self.assertEqual(captured["category_urls"], ["https://huangguoai.io/ai-huanlian/"])
-        self.assertEqual(captured["columns"], ["huanlian"])
-
-    def test_legacy_column_task_skips_when_column_unchecked(self):
-        config = {
-            "huangguo_short_drama": {"enabled_categories": ["duanju"]},
-            "huangguo_ai_huanlian": {
-                "enabled": True,
-                "category_url": "https://huangguoai.io/ai-huanlian/",
-                "save_path": "/unused",
-            },
-        }
-        with tempfile.TemporaryDirectory() as tmpdir, \
-             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_LOG_FILE", str(Path(tmpdir) / "huanlian.log")), \
-             patch.object(app_module, "_fetch_huangguo_short_drama_episodes") as fetch_mock:
-            result = app_module._run_huangguo_ai_huanlian_once(config)
-            log_text = Path(tmpdir, "huanlian.log").read_text(encoding="utf-8")
-
-        fetch_mock.assert_not_called()
-        self.assertEqual(result["downloaded"], 0)
-        self.assertIn("AI 换脸", result["message"])
-        self.assertIn("未被勾选", result["message"])
-        self.assertIn("未被勾选", log_text)
-
-    def test_legacy_column_task_still_runs_when_column_checked(self):
-        config = {
-            "huangguo_short_drama": {"enabled_categories": ["duanju", "huanlian"]},
-            "huangguo_ai_huanlian": {
-                "enabled": True,
-                "category_url": "https://huangguoai.io/ai-huanlian/",
-                "save_path": "/unused",
-            },
-        }
-        with tempfile.TemporaryDirectory() as tmpdir, \
-             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_LOG_FILE", str(Path(tmpdir) / "huanlian.log")), \
-             patch.object(app_module, "HUANGGUO_AI_HUANLIAN_STATE_FILE", str(Path(tmpdir) / "state.json")), \
-             patch.object(app_module, "_huangguo_fetch_emby_inventory", return_value={"media_items": 0, "titles": {}}), \
-             patch.object(app_module, "_fetch_huangguo_short_drama_episodes", return_value=([], 0, 0, "")) as fetch_mock:
-            app_module._run_huangguo_ai_huanlian_once(config)
-
-        fetch_mock.assert_called_once()
+        self.assertEqual(captured["category_urls"], ["https://huangguoai.io/ai-manju/"])
+        self.assertEqual(captured["columns"], ["manju"])
 
 
 class HuangguoFullCrawlTestCase(unittest.TestCase):
@@ -1442,10 +1178,10 @@ class HuangguoFullCrawlTestCase(unittest.TestCase):
         self.assertEqual(cfg["max_episodes"], 0)
 
     def test_unlimited_fetch_follows_rel_next_until_catalog_end(self):
-        base = "https://example.test/ai-huanlian/"
+        base = "https://example.test/ai-manju/"
         page1 = (
             '<div data-track-id="101" data-track-title="第一部"></div>'
-            '<link rel="next" href="/ai-huanlian/2/">'
+            '<link rel="next" href="/ai-manju/2/">'
         )
         page2 = '<div data-track-id="102" data-track-title="第二部"></div>'
 
@@ -1456,7 +1192,7 @@ class HuangguoFullCrawlTestCase(unittest.TestCase):
             resp = Resp()
             if url == base:
                 resp.text = page1
-            elif url == "https://example.test/ai-huanlian/2/":
+            elif url == "https://example.test/ai-manju/2/":
                 resp.text = page2
             elif url.endswith("/detail/101/"):
                 resp.text = '<a href="/video/101/" data-ep-id="1">x</a>'
@@ -1468,13 +1204,13 @@ class HuangguoFullCrawlTestCase(unittest.TestCase):
 
         cfg = app_module._normalize_huangguo_short_drama_config({
             "category_urls": [base],
-            "enabled_categories": ["huanlian"],
+            "enabled_categories": ["manju"],
             "max_pages": 0,
             "max_series": 0,
         })
         with patch.object(app_module, "_requests_get", side_effect=fake_get):
             episodes, pages, series_count, fetch_err = app_module._fetch_huangguo_short_drama_episodes(
-                {}, cfg, task_label="黄果AI换脸",
+                {}, cfg, task_label="黄果AI成人漫剧",
             )
         self.assertEqual(fetch_err, "")
         self.assertEqual(pages, 2)
@@ -1483,14 +1219,14 @@ class HuangguoFullCrawlTestCase(unittest.TestCase):
 
 
 class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
-    base = "https://example.test/ai-huanlian/"
+    base = "https://example.test/ai-manju/"
 
     def _card(self, series_id):
         return f'<div data-track-id="{series_id}" data-track-title="剧{series_id}"></div>'
 
     def _fake_get(self, requested):
         base = self.base
-        page1 = "".join(self._card(2000 + i) for i in range(25)) + '<link rel="next" href="/ai-huanlian/2/">'
+        page1 = "".join(self._card(2000 + i) for i in range(25)) + '<link rel="next" href="/ai-manju/2/">'
         page2 = "".join(self._card(3000 + i) for i in range(5))
 
         def fake_get(url, **kwargs):
@@ -1502,7 +1238,7 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
             resp = Resp()
             if url == base:
                 resp.text = page1
-            elif url == "https://example.test/ai-huanlian/2/":
+            elif url == "https://example.test/ai-manju/2/":
                 resp.text = page2
             elif "/detail/" in url:
                 series_id = url.rstrip("/").rsplit("/", 1)[-1]
@@ -1516,7 +1252,7 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
     def _cfg(self, **overrides):
         data = {
             "category_urls": [self.base],
-            "enabled_categories": ["huanlian"],
+            "enabled_categories": ["manju"],
             "max_pages": 0,
             "max_series": 0,
             "incremental_only": True,
@@ -1530,11 +1266,11 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
         cfg = self._cfg()
         with patch.object(app_module, "_requests_get", side_effect=self._fake_get(requested)):
             episodes, pages, _series_count, fetch_err = app_module._fetch_huangguo_short_drama_episodes(
-                {}, cfg, task_label="黄果AI换脸", known_series_lookup=lambda series, category_url="": True,
+                {}, cfg, task_label="黄果AI成人漫剧", known_series_lookup=lambda series, category_url="": True,
             )
         self.assertEqual(fetch_err, "")
         self.assertEqual(pages, 1)
-        self.assertNotIn("https://example.test/ai-huanlian/2/", requested)
+        self.assertNotIn("https://example.test/ai-manju/2/", requested)
         # Complete items are not re-read either, so no detail requests at all.
         self.assertFalse([url for url in requested if "/detail/" in url])
         self.assertEqual(len(episodes), 0)
@@ -1544,11 +1280,11 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
         cfg = self._cfg(incremental_only=False)
         with patch.object(app_module, "_requests_get", side_effect=self._fake_get(requested)):
             episodes, pages, _series_count, fetch_err = app_module._fetch_huangguo_short_drama_episodes(
-                {}, cfg, task_label="黄果AI换脸", known_series_lookup=lambda series, category_url="": True,
+                {}, cfg, task_label="黄果AI成人漫剧", known_series_lookup=lambda series, category_url="": True,
             )
         self.assertEqual(fetch_err, "")
         self.assertEqual(pages, 2)
-        self.assertIn("https://example.test/ai-huanlian/2/", requested)
+        self.assertIn("https://example.test/ai-manju/2/", requested)
         self.assertEqual(len(episodes), 30)
 
     def test_early_stop_disabled_when_threshold_zero(self):
@@ -1556,7 +1292,7 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
         cfg = self._cfg(incremental_stop_after=0)
         with patch.object(app_module, "_requests_get", side_effect=self._fake_get(requested)):
             _episodes, pages, _series_count, _err = app_module._fetch_huangguo_short_drama_episodes(
-                {}, cfg, task_label="黄果AI换脸", known_series_lookup=lambda series, category_url="": True,
+                {}, cfg, task_label="黄果AI成人漫剧", known_series_lookup=lambda series, category_url="": True,
             )
         self.assertEqual(pages, 2)
 
@@ -1577,8 +1313,8 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
                 cards = [self._card(2000 + i) for i in range(4)]
                 cards.append(self._card(9001))
                 cards.extend(self._card(2000 + i) for i in range(4, 8))
-                resp.text = "".join(cards) + '<link rel="next" href="/ai-huanlian/2/">'
-            elif url == "https://example.test/ai-huanlian/2/":
+                resp.text = "".join(cards) + '<link rel="next" href="/ai-manju/2/">'
+            elif url == "https://example.test/ai-manju/2/":
                 resp.text = self._card(3000)
             elif "/detail/" in url:
                 series_id = url.rstrip("/").rsplit("/", 1)[-1]
@@ -1590,7 +1326,7 @@ class HuangguoIncrementalEarlyStopTestCase(unittest.TestCase):
         cfg = self._cfg()
         with patch.object(app_module, "_requests_get", side_effect=fake_get):
             _episodes, pages, _series_count, _err = app_module._fetch_huangguo_short_drama_episodes(
-                {}, cfg, task_label="黄果AI换脸",
+                {}, cfg, task_label="黄果AI成人漫剧",
                 known_series_lookup=lambda series, category_url="": series.series_id != "9001",
             )
         self.assertEqual(pages, 2)
@@ -1646,15 +1382,15 @@ class HuangguoCompleteItemDetectionTestCase(unittest.TestCase):
             records = {
                 "https://example.test/video/601/": {
                     "path": str(local_file), "series_id": "601", "episode_number": 1,
-                    "title": "AI换脸 示例",
+                    "title": "AI漫剧 示例",
                 }
             }
             lookup = self._lookup(records, tmpdir=tmpdir)
-            clip = HuangguoSeries("601", "AI换脸 示例", "https://example.test/detail/601/", 0)
-            self.assertTrue(lookup(clip, "https://example.test/ai-huanlian/"))
+            clip = HuangguoSeries("601", "AI漫剧 示例", "https://example.test/detail/601/", 0)
+            self.assertTrue(lookup(clip, "https://example.test/ai-manju/"))
             self.assertFalse(lookup(
-                HuangguoSeries("602", "AI换脸 新片", "https://example.test/detail/602/", 0),
-                "https://example.test/ai-huanlian/",
+                HuangguoSeries("602", "AI漫剧 新片", "https://example.test/detail/602/", 0),
+                "https://example.test/ai-manju/",
             ))
 
     def test_emby_episodes_also_satisfy_the_advertised_count(self):

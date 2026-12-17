@@ -126,12 +126,10 @@
   },
   "huangguo_short_drama": {
     "enabled": false,
-    "category_url": "https://283.dsqqahhno.cc/ai-duanju/",
+    "category_url": "https://huangguoai.io/ai-duanju/",
     "category_urls": [
-      "https://283.dsqqahhno.cc/ai-duanju/",
-      "https://283.dsqqahhno.cc/ai-huanlian/",
-      "https://283.dsqqahhno.cc/ai-mogai/",
-      "https://283.dsqqahhno.cc/ai-manju/"
+      "https://huangguoai.io/ai-duanju/",
+      "https://huangguoai.io/ai-manju/"
     ],
     "interval_minutes": 360,
     "cron_expr": "",
@@ -141,8 +139,6 @@
     "save_path": "downloads/黄果短剧",
     "category_save_paths": {
       "duanju": "downloads/黄果短剧",
-      "huanlian": "downloads/黄果AI换脸",
-      "mogai": "downloads/黄果AI魔改",
       "manju": "downloads/黄果AI成人漫剧"
     },
     "quality_mode": "balanced_hd",

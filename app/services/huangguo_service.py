@@ -1235,13 +1235,7 @@ def run_huangguo_short_drama_once(
     config_key: str = "huangguo_short_drama",
 ) -> dict:
     raw_cfg = (config or {}).get(config_key)
-    cfg = (
-        app_mod._normalize_huangguo_ai_huanlian_config(raw_cfg)
-        if config_key == "huangguo_ai_huanlian"
-        else app_mod._normalize_huangguo_ai_mogai_config(raw_cfg)
-        if config_key == "huangguo_ai_mogai"
-        else app_mod._normalize_huangguo_short_drama_config(raw_cfg)
-    )
+    cfg = app_mod._normalize_huangguo_short_drama_config(raw_cfg)
     progress_started_at = app_mod._format_scheduler_ts(time.time())
     app_mod._set_huangguo_download_control(config_key, "running")
     stale_markers_removed = app_mod._cleanup_stale_huangguo_markers(cfg)
@@ -1553,42 +1547,10 @@ def _set_huangguo_download_control(config_key: str, value: str) -> str:
 
 def _set_huangguo_progress(config_key: str, **kwargs) -> None:
     """Publish live Huangguo progress for the unified status endpoint."""
-    state_lock = {
-        "huangguo_short_drama": _app()._HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK,
-        "huangguo_ai_huanlian": _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK,
-        "huangguo_ai_mogai": _app()._HUANGGUO_AI_MOGAI_SCHEDULER_LOCK,
-    }.get(config_key, _app()._HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK)
-    state_obj = {
-        "huangguo_short_drama": _app()._HUANGGUO_SHORT_DRAMA_STATE,
-        "huangguo_ai_huanlian": _app()._HUANGGUO_AI_HUANLIAN_STATE,
-        "huangguo_ai_mogai": _app()._HUANGGUO_AI_MOGAI_STATE,
-    }.get(config_key, _app()._HUANGGUO_SHORT_DRAMA_STATE)
-    with state_lock:
-        progress = state_obj.setdefault("progress", {})
+    with _app()._HUANGGUO_SHORT_DRAMA_SCHEDULER_LOCK:
+        progress = _app()._HUANGGUO_SHORT_DRAMA_STATE.setdefault("progress", {})
         progress.update(kwargs)
         progress["updated_at"] = _app()._format_scheduler_ts(_app().time.time())
-
-
-def _set_huangguo_ai_huanlian_state(**kwargs):
-    with _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK:
-        _app()._HUANGGUO_AI_HUANLIAN_STATE.update(kwargs)
-
-
-def get_huangguo_ai_huanlian_state() -> dict:
-    _app()._ensure_huangguo_ai_huanlian_scheduler_started()
-    with _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_LOCK:
-        return copy.deepcopy(_app()._HUANGGUO_AI_HUANLIAN_STATE)
-
-
-def _set_huangguo_ai_mogai_state(**kwargs):
-    with _app()._HUANGGUO_AI_MOGAI_SCHEDULER_LOCK:
-        _app()._HUANGGUO_AI_MOGAI_STATE.update(kwargs)
-
-
-def get_huangguo_ai_mogai_state() -> dict:
-    _app()._ensure_huangguo_ai_mogai_scheduler_started()
-    with _app()._HUANGGUO_AI_MOGAI_SCHEDULER_LOCK:
-        return copy.deepcopy(_app()._HUANGGUO_AI_MOGAI_STATE)
 
 
 def _append_huangguo_short_drama_log(level: str, message: str, file_path: str = None, **fields) -> None:
@@ -1696,18 +1658,13 @@ def _huangguo_record_category_key(record: dict, cfg: dict = None) -> str:
 
 def _clear_huangguo_download_records(category_key: str, config: dict = None) -> int:
     category_key = str(category_key or "").strip().lower()
-    valid_keys = {"duanju", "huanlian", "mogai", "manju", "all"}
+    valid_keys = {"duanju", "manju", "all"}
     if category_key not in valid_keys:
         raise ValueError("无效的黄果内容类别")
     cfg = _app()._normalize_huangguo_short_drama_config(
         (config or _app().load_config()).get("huangguo_short_drama")
     )
     targets = [(_app().HUANGGUO_SHORT_DRAMA_STATE_FILE, "")]
-    # Clear records left by releases that used per-category state files too.
-    if category_key in ("huanlian", "all"):
-        targets.append((_app().HUANGGUO_AI_HUANLIAN_STATE_FILE, "huanlian"))
-    if category_key in ("mogai", "all"):
-        targets.append((_app().HUANGGUO_AI_MOGAI_STATE_FILE, "mogai"))
     removed = 0
     for state_file, legacy_category in targets:
         # Keep the complete read/filter/generation/write transaction locked so
@@ -2530,10 +2487,6 @@ def _download_huangguo_series_cover(config: dict, episode, series_save_path: str
 
 def _huangguo_category_label(category_url: str, fallback: str = "黄果短剧") -> str:
     value = str(category_url or "").lower()
-    if "ai-huanlian" in value:
-        return "黄果AI换脸"
-    if "ai-mogai" in value:
-        return "黄果AI魔改"
     if "ai-manju" in value:
         return "黄果AI成人漫剧"
     return fallback
@@ -2588,36 +2541,6 @@ def _huangguo_category_selection_guard(config: dict, category_key: str, log_file
     }
 
 
-def _run_huangguo_ai_huanlian_once(config: dict) -> dict:
-    guarded = _huangguo_category_selection_guard(
-        config, "huanlian", _app().HUANGGUO_AI_HUANLIAN_LOG_FILE
-    )
-    if guarded:
-        return guarded
-    return _app()._run_huangguo_short_drama_once(
-        config,
-        state_file=_app().HUANGGUO_AI_HUANLIAN_STATE_FILE,
-        log_file=_app().HUANGGUO_AI_HUANLIAN_LOG_FILE,
-        task_label="黄果AI换脸",
-        config_key="huangguo_ai_huanlian",
-    )
-
-
-def _run_huangguo_ai_mogai_once(config: dict) -> dict:
-    guarded = _huangguo_category_selection_guard(
-        config, "mogai", _app().HUANGGUO_AI_MOGAI_LOG_FILE
-    )
-    if guarded:
-        return guarded
-    return _app()._run_huangguo_short_drama_once(
-        config,
-        state_file=_app().HUANGGUO_AI_MOGAI_STATE_FILE,
-        log_file=_app().HUANGGUO_AI_MOGAI_LOG_FILE,
-        task_label="黄果AI魔改",
-        config_key="huangguo_ai_mogai",
-    )
-
-
 def _run_huangguo_short_drama_now(config: dict) -> None:
     if not _app()._HUANGGUO_SHORT_DRAMA_RUN_LOCK.acquire(False):
         _app()._append_huangguo_short_drama_log("WARN", "已有黄果短剧任务运行，本次立即执行已跳过")
@@ -2641,56 +2564,6 @@ def _run_huangguo_short_drama_now(config: dict) -> None:
         _app()._append_huangguo_short_drama_log("ERROR", "黄果短剧立即执行异常", err=str(exc))
     finally:
         _app()._HUANGGUO_SHORT_DRAMA_RUN_LOCK.release()
-
-
-def _run_huangguo_ai_huanlian_now(config: dict) -> None:
-    if not _app()._HUANGGUO_AI_HUANLIAN_RUN_LOCK.acquire(False):
-        _app()._append_huangguo_short_drama_log("WARN", "已有黄果AI换脸任务运行，本次立即执行已跳过", file_path=_app().HUANGGUO_AI_HUANLIAN_LOG_FILE)
-        return
-    _app()._set_huangguo_ai_huanlian_state(running=True, last_status="running", last_message="立即执行中")
-    try:
-        result = _app()._run_huangguo_ai_huanlian_once(config)
-        _app()._set_huangguo_ai_huanlian_state(
-            running=False,
-            last_run_at=_app()._format_scheduler_ts(_app().time.time()),
-            last_status="success" if not result.get("failed") else "warning",
-            last_message=result.get("message", ""),
-            last_error="" if not result.get("failed") else result.get("message", ""),
-            last_summary=result,
-        )
-    except Exception as exc:
-        _app()._set_huangguo_ai_huanlian_state(
-            running=False, last_status="error", last_message=str(exc),
-            last_error=str(exc), last_run_at=_app()._format_scheduler_ts(_app().time.time()),
-        )
-        _app()._append_huangguo_short_drama_log("ERROR", "黄果AI换脸立即执行异常", file_path=_app().HUANGGUO_AI_HUANLIAN_LOG_FILE, err=str(exc))
-    finally:
-        _app()._HUANGGUO_AI_HUANLIAN_RUN_LOCK.release()
-
-
-def _run_huangguo_ai_mogai_now(config: dict) -> None:
-    if not _app()._HUANGGUO_AI_MOGAI_RUN_LOCK.acquire(False):
-        _app()._append_huangguo_short_drama_log("WARN", "已有黄果AI魔改任务运行，本次立即执行已跳过", file_path=_app().HUANGGUO_AI_MOGAI_LOG_FILE)
-        return
-    _app()._set_huangguo_ai_mogai_state(running=True, last_status="running", last_message="立即执行中")
-    try:
-        result = _app()._run_huangguo_ai_mogai_once(config)
-        _app()._set_huangguo_ai_mogai_state(
-            running=False,
-            last_run_at=_app()._format_scheduler_ts(_app().time.time()),
-            last_status="success" if not result.get("failed") else "warning",
-            last_message=result.get("message", ""),
-            last_error="" if not result.get("failed") else result.get("message", ""),
-            last_summary=result,
-        )
-    except Exception as exc:
-        _app()._set_huangguo_ai_mogai_state(
-            running=False, last_status="error", last_message=str(exc),
-            last_error=str(exc), last_run_at=_app()._format_scheduler_ts(_app().time.time()),
-        )
-        _app()._append_huangguo_short_drama_log("ERROR", "黄果AI魔改立即执行异常", file_path=_app().HUANGGUO_AI_MOGAI_LOG_FILE, err=str(exc))
-    finally:
-        _app()._HUANGGUO_AI_MOGAI_RUN_LOCK.release()
 
 
 def _huangguo_short_drama_scheduler_loop():
@@ -2746,111 +2619,3 @@ def _huangguo_short_drama_scheduler_loop():
             last_summary=result, schedule_mode="cron" if use_cron else "interval", next_run_at=_app()._format_scheduler_ts(next_run_ts),
         )
     _app()._set_huangguo_short_drama_state(running=False, next_run_at="已停止")
-
-
-def _huangguo_ai_huanlian_scheduler_loop():
-    next_run_ts = 0.0
-    signature = None
-    while not _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.is_set():
-        config = _app().load_config()
-        cfg = _app()._normalize_huangguo_ai_huanlian_config(config.get("huangguo_ai_huanlian"))
-        enabled = bool(cfg.get("enabled"))
-        cron_expr = _app()._normalize_cron_expr(cfg.get("cron_expr"))
-        sig = (
-            enabled, cfg.get("interval_minutes"), cron_expr, cfg.get("category_url"),
-            cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
-            cfg.get("incremental_stop_after"),
-            cfg.get("save_path"), cfg.get("quality_mode"), cfg.get("retry_count"),
-            cfg.get("incremental_only"),
-        )
-        if sig != signature:
-            signature = sig
-            next_run_ts = _app().time.time() + 5 if enabled else 0
-        if not enabled:
-            _app()._set_huangguo_ai_huanlian_state(enabled=False, running=False, next_run_at="未启用")
-            _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.wait(2)
-            continue
-        use_cron = bool(cron_expr)
-        if use_cron and not _app()._cron_expr_valid(cron_expr):
-            _app()._set_huangguo_ai_huanlian_state(enabled=True, last_status="error", last_message=f"Cron 表达式无效: {cron_expr}", next_run_at="Cron 表达式无效")
-            _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.wait(5)
-            continue
-        now = _app().time.time()
-        if now < next_run_ts:
-            _app()._set_huangguo_ai_huanlian_state(enabled=True, schedule_mode="cron" if use_cron else "interval", next_run_at=_app()._format_scheduler_ts(next_run_ts))
-            _app()._HUANGGUO_AI_HUANLIAN_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
-            continue
-        if not _app()._HUANGGUO_AI_HUANLIAN_RUN_LOCK.acquire(False):
-            next_run_ts = now + 30
-            continue
-        _app()._set_huangguo_ai_huanlian_state(enabled=True, running=True)
-        try:
-            result = _app()._run_huangguo_ai_huanlian_once(config)
-        except Exception as exc:
-            result = {"pages": 0, "series": 0, "discovered": 0, "candidates": 0, "downloaded": 0, "skipped": 0, "failed": 1, "message": str(exc)}
-            _app()._set_huangguo_progress("huangguo_ai_huanlian", phase="error", last_error=str(exc), current_title="")
-            _app()._append_huangguo_short_drama_log("ERROR", "黄果AI换脸定时任务异常", file_path=_app().HUANGGUO_AI_HUANLIAN_LOG_FILE, err=str(exc))
-        finally:
-            _app()._HUANGGUO_AI_HUANLIAN_RUN_LOCK.release()
-        next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time()) if use_cron else _app().time.time() + int(cfg.get("interval_minutes") or 360) * 60
-        _app()._set_huangguo_ai_huanlian_state(
-            enabled=True, running=False, last_run_at=_app()._format_scheduler_ts(_app().time.time()),
-            last_status="success" if not result.get("failed") else "warning",
-            last_message=result.get("message", ""), last_error="" if not result.get("failed") else result.get("message", ""),
-            last_summary=result, schedule_mode="cron" if use_cron else "interval", next_run_at=_app()._format_scheduler_ts(next_run_ts),
-        )
-    _app()._set_huangguo_ai_huanlian_state(running=False, next_run_at="已停止")
-
-
-def _huangguo_ai_mogai_scheduler_loop():
-    next_run_ts = 0.0
-    signature = None
-    while not _app()._HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.is_set():
-        config = _app().load_config()
-        cfg = _app()._normalize_huangguo_ai_mogai_config(config.get("huangguo_ai_mogai"))
-        enabled = bool(cfg.get("enabled"))
-        cron_expr = _app()._normalize_cron_expr(cfg.get("cron_expr"))
-        sig = (
-            enabled, cfg.get("interval_minutes"), cron_expr, cfg.get("category_url"),
-            cfg.get("max_pages"), cfg.get("max_series"), cfg.get("max_episodes"),
-            cfg.get("incremental_stop_after"),
-            cfg.get("save_path"), cfg.get("quality_mode"), cfg.get("retry_count"),
-            cfg.get("incremental_only"),
-        )
-        if sig != signature:
-            signature = sig
-            next_run_ts = _app().time.time() + 5 if enabled else 0
-        if not enabled:
-            _app()._set_huangguo_ai_mogai_state(enabled=False, running=False, next_run_at="未启用")
-            _app()._HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.wait(2)
-            continue
-        use_cron = bool(cron_expr)
-        if use_cron and not _app()._cron_expr_valid(cron_expr):
-            _app()._set_huangguo_ai_mogai_state(enabled=True, last_status="error", last_message=f"Cron 表达式无效: {cron_expr}", next_run_at="Cron 表达式无效")
-            _app()._HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.wait(5)
-            continue
-        now = _app().time.time()
-        if now < next_run_ts:
-            _app()._set_huangguo_ai_mogai_state(enabled=True, schedule_mode="cron" if use_cron else "interval", next_run_at=_app()._format_scheduler_ts(next_run_ts))
-            _app()._HUANGGUO_AI_MOGAI_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
-            continue
-        if not _app()._HUANGGUO_AI_MOGAI_RUN_LOCK.acquire(False):
-            next_run_ts = now + 30
-            continue
-        _app()._set_huangguo_ai_mogai_state(enabled=True, running=True)
-        try:
-            result = _app()._run_huangguo_ai_mogai_once(config)
-        except Exception as exc:
-            result = {"pages": 0, "series": 0, "discovered": 0, "candidates": 0, "downloaded": 0, "skipped": 0, "failed": 1, "message": str(exc)}
-            _app()._set_huangguo_progress("huangguo_ai_mogai", phase="error", last_error=str(exc), current_title="")
-            _app()._append_huangguo_short_drama_log("ERROR", "黄果AI魔改定时任务异常", file_path=_app().HUANGGUO_AI_MOGAI_LOG_FILE, err=str(exc))
-        finally:
-            _app()._HUANGGUO_AI_MOGAI_RUN_LOCK.release()
-        next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time()) if use_cron else _app().time.time() + int(cfg.get("interval_minutes") or 360) * 60
-        _app()._set_huangguo_ai_mogai_state(
-            enabled=True, running=False, last_run_at=_app()._format_scheduler_ts(_app().time.time()),
-            last_status="success" if not result.get("failed") else "warning",
-            last_message=result.get("message", ""), last_error="" if not result.get("failed") else result.get("message", ""),
-            last_summary=result, schedule_mode="cron" if use_cron else "interval", next_run_at=_app()._format_scheduler_ts(next_run_ts),
-        )
-    _app()._set_huangguo_ai_mogai_state(running=False, next_run_at="已停止")
