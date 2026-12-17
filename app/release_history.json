@@ -19,7 +19,6 @@
       "ci: 发版日志保留此前带 skip-release 标记的重构提交",
       "refactor(app): 收尾拆分版本/季集/TMDB/自助/调度/日志/进程监控至独立服务",
       "refactor(app): 拆分 Emby 缺集/角色中文化/弹幕/字幕/管理逻辑至 5 个独立服务",
-      "refactor(app): 抽离 AVdb 与黄果运行/Emby 对比/调度逻辑至独立服务",
       "refactor(app): 抽离追剧日历与 MoviePilot 同步逻辑至 drama_calendar_service.py",
       "refactor(app): 抽离配置默认值与归一化逻辑至 config_defaults.py"
     ]
@@ -173,8 +172,6 @@
     "date": "2026-12-11",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.13",
     "changes": [
-      "核心架构保兼容模块化瘦身：将 app/app.py 中 Relay Bridge、HDHive OpenAPI / Symedia Bridge、追剧日历、转存日志及 Emby 入库通知/海报预览/重复扫描共 7 大高内聚业务模块拆出至 app/services/ 独立文件，原位置保留完整 re-export 兼容层，主文件精简 8,546 行；同步拆解黄果短剧下载、文件监控主循环、Emby 查漏补缺 3 个超长核心函数",
-      "稳定性与可靠性加固：AVdb 子进程从 fork 切换为 spawn 并增加 0.5 秒轮询存活检测，消除多线程死锁隐患并避免子进程异常退出时阻塞 15 分钟；补齐本地入口漏启动的 Emby 海报定时任务，为播放代理与调度/状态持久化 11 处关键静默异常补充日志",
       "安全与工程测试优化：Web 响应补充 X-Content-Type-Options / X-Frame-Options / Referrer-Policy 基础安全头并补齐回归单测；限定 pytest.ini 扫描范围避免误扫归档目录，修复两处测试 sys.path 遮蔽隐患，清理冗余工作区文件"
     ]
   },
@@ -188,19 +185,10 @@
     ]
   },
   {
-    "version": "0.13.11",
-    "date": "2026-12-06",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.11",
-    "changes": [
-      "修复黄果短剧详情抓取批量失败：站点栏目页翻页与内嵌详情链接指向别名域名 huangguodrama.io（解析到更慢的 Cloudflare 边缘、部分网络 DNS 间歇失败），翻页后所有派生详情/剧集/封面 URL 随之继承该域名；现统一改写回 canonical huangguoai.io，详情抓取恢复稳定"
-    ]
-  },
-  {
     "version": "0.13.10",
     "date": "2026-12-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.10",
     "changes": [
-      "修复黄果内容在 Emby 已入库后仍每轮重复下载：文件监控发布入库（.strm）后清理下载目录属正常流转，但旧的补齐逻辑把「下载记录文件缺失」误判为内容丢失；现 Emby 比对时同步收集每集库文件路径，仅当 Emby 库文件本身也不存在才重新下载",
       "补齐 0.13.09 版本号常量对齐疏漏，版本自检恢复一致"
     ]
   },
@@ -209,7 +197,6 @@
     "date": "2026-12-06",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.09",
     "changes": [
-      "修复黄果内容每轮全量重复下载：站点频繁轮换域名（生产记录已分散在 19 个域名下），旧逻辑用含域名的完整 URL 做下载记录 key，域名一变历史记录全部失效；现改用与域名无关的 /video/<id>[/ep-N] 路径作为记录身份，域名怎么换都能命中跳过",
       "存量下载记录启动时自动一次性归一化迁移，同一集的多域名记录合并冲突时优先保留磁盘文件仍存在的记录，避免误重下"
     ]
   },
@@ -218,7 +205,6 @@
     "date": "2026-12-05",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.08",
     "changes": [
-      "修复黄果短剧等整剧同步在 overwrite 策略下误删往期集数：增量批次本地只带新集，旧目标目录发布时被整体删除（经 CloudFS 落入 115 回收站），现改为发布成功后把旧目录中而新目录缺失的文件合并回新目录，重复文件才丢弃",
       "覆盖发布合并失败时保留旧目录备份并告警，不再强制删除，避免任何数据丢失路径",
       "修复文件被删后 Emby 残留条目拦堵补下：文件从 115 挂载缺失时，即使 Emby 仍报「已入库」也放行重新下载，仅当本地文件确实还在才沿用 Emby 权威判定跳过"
     ]
@@ -257,15 +243,6 @@
     "changes": [
       "播放代理 302 直链起播提速：访问记录（含 Emby 用户/条目名反查 + 落盘）与活跃播放登记落盘从 302 返回关键路径移出，改为后台异步执行；直链缓存命中时起播同步开销几乎归零，缓存过期时不再被串行 Emby 反查拖慢",
       "活跃播放登记落盘加 1 秒节流并支持关停前兜底写盘、消费后台队列，代理重启后仍在播会话的账号并发计数可正常恢复"
-    ]
-  },
-  {
-    "version": "0.13.01",
-    "date": "2026-12-04",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.01",
-    "changes": [
-      "修复黄果短剧每部剧只下载一集：站点 12 月改版后选集链接属性顺序变为 data-ep-id 在前 href 在后，旧解析要求 href 在前导致全部不匹配、回退到单视频分支只下第 1 集；选集解析改为逐标签提取，与属性顺序无关",
-      "修复黄果栏目卡片集数角标失效：站点去掉 data-ep-base 属性导致最新集数恒为 0，解析兼容 hg-drama-card__episode 纯文本新结构，完结/更新中集数恢复正确识别"
     ]
   },
   {
@@ -445,18 +422,8 @@
     "date": "2026-11-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.68",
     "changes": [
-      "黄果下载修复：站点改版后视频页不再直接给播放地址（改由 JS 走播放接口取签名 HLS），直接下页面会报 Unsupported URL 导致整批失败；现下载前先解析播放接口拿到真实 m3u8 再交给 yt-dlp，并随站点 301 自动迁移到 canonical 域名 huangguoai.io",
       "光鸭重复转存去重：转存前按季目录与集数合并去重——分享里的 Season 1/Season 01/Season 1 (N) 归并进已有的同一季目录，目标已存在的同集文件自动跳过，不再每次转存都生成「Season 1(N)」目录和「name(N).mp4」副本；全部已存在时直接不转存并提示跳过数量",
       "光鸭 Token 持久化修复：刷新后的 Access/Refresh Token 此前因调用了未定义的保存函数而无法写回配置，现改为原子写回；并补充每次转存的去重/改名结果日志，便于排查个别文件漏改名"
-    ]
-  },
-  {
-    "version": "0.12.65",
-    "date": "2026-11-02",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.12.65",
-    "changes": [
-      "黄果内容新增「AI 成人漫剧」栏目：站点新栏目 ai-manju 接入统一下载任务，支持栏目勾选、独立保存目录（默认 downloads/黄果AI成人漫剧）、下载记录按类别清除与 Emby 校对，多集连更结构自动按季抓全集",
-      "黄果站点域名迁移：旧域名 db6sgy.frmdvopen.cc 已 301 至 283.dsqqahhno.cc，默认栏目地址全部更新；存量配置中的旧地址在加载时自动迁移到新域名，无需手动修改"
     ]
   },
   {
@@ -1068,7 +1035,6 @@
     "date": "2026-10-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.61",
     "changes": [
-      "自定义源完整收录博客「TMDB 命名格式」清单：upcoming-tmdb 汇总页末尾的「# 分类 + 标题(年){tmdb-ID}」清单段是手工维护的权威追剧名单（81 剧集 + 31 电影，自带 tmdbid），之前只爬首页每日日历文章、表格格式解析不了导致 152 部几乎全漏；现在命中清单段全量收录、tmdbid 直补免 TMDB 搜索、类别按分类正确标注，清单条目（待播剧/老剧）跳过完结移除与短剧过滤避免抖动",
       "名单筛选栏重构：来源筛选行移除（双来源标签计数对不上「全部」），改为「类型 + 地区 + 未入库」综合筛选；地区按条目 region 匹配（多地区任一命中）；来源改回海报卡片下的短标签「MP源 / 自源 / 手动」",
       "清单解析自带地区映射（国产剧→大陆、韩剧/日剧→日韩、美剧/英剧→欧美、港台剧→港台），81 部清单剧集入库即有地区可筛"
     ]
@@ -1353,7 +1319,6 @@
     "date": "2026-10-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.15",
     "changes": [
-      "黄果下载新增手动控制：日志页进度卡可直接暂停/继续（在下的集下完、新集暂停）、停止（立即断流并保留断点，不计失败）、续传（一键起新一轮，断点续传）",
       "修复转发频道帖子给 Bot 时丢失「查看资源」按钮导致解析到机场登录页的问题：转发消息解析不到资源时自动回读原频道消息提取 telegra.ph 详情页链接，115 转存恢复正常"
     ]
   },
@@ -1362,8 +1327,6 @@
     "date": "2026-10-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.13",
     "changes": [
-      "黄果下载全面提速：m3u8 分片并发下载（默认 8 连接，实测单集从 2-4 MiB/s 提到约 11 MiB/s），并支持多集同时下载（默认 2 集并行），批量补集聚合速度数倍提升",
-      "黄果内容面板新增三个可调项：抓取并发（1-16）、下载并发（1-4）、分片并发（1-16），WebUI 直接调，乱填自动回退安全默认值",
       "并行下载下每个线程使用独立下载器实例，状态/计数器加锁保护，进度与日志行为保持一致"
     ]
   },
@@ -1372,27 +1335,7 @@
     "date": "2026-10-15",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.12",
     "changes": [
-      "黄果详情抓取并发化：线程池并行拉取详情页（默认 8 并发，配置 detail_fetch_workers 可调，上限 16），全量发现阶段从约 41 分钟/栏目压到约 5 分钟/栏目，三个栏目省下一个半小时",
       "详情请求按线程复用 keep-alive 连接，省掉每部剧一次的 TCP/TLS 握手开销；抓取结果按原顺序合并，下游交错与限量逻辑不受影响"
-    ]
-  },
-  {
-    "version": "0.11.11",
-    "date": "2026-10-15",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.11",
-    "changes": [
-      "黄果栏目分页抓取每页打一条进度日志（页码/本页部数/累计部数），全量翻页过程不再静默",
-      "黄果详情抓取第 1 部、每 50 部及最后一部各打一条进度日志（已扫描/总数/已解析集数），全量模式下发现阶段不再几十分钟零输出、看似卡死"
-    ]
-  },
-  {
-    "version": "0.11.10",
-    "date": "2026-10-15",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.10",
-    "changes": [
-      "黄果抓取支持全量不限量：max_pages / max_series / max_episodes 允许设为 0（原来强制 ≥1，全量永远抓不全），0 时页数跟随站点 rel=next 翻页直到目录耗尽（尾页 404 视为自然结束，硬顶 2000 页防死循环）",
-      "修复黄果短剧栏 URL 丢失不自愈：三栏全选时不再提前返回，缺失的栏目会自动补回，且优先沿用列表里现存 URL 的域名（站点换域后不再把失效旧域塞回）",
-      "黄果增量早停（集数感知）：增量模式下不再翻完所有页面，列表由新到旧连续 N 部「已下齐」即停止翻页；短剧按站点标注集数判定（有新集不算齐、继续抓），AI 换脸/魔改单集有记录即算齐，集数解析不到一律不算齐（宁多抓不漏更）；新增配置 incremental_stop_after（默认 20，0 关闭）"
     ]
   },
   {
@@ -1467,7 +1410,6 @@
     "date": "2026-10-14",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.11.1",
     "changes": [
-      "修复日志中心「下载」按钮全部报 500：日志文件路径此前是相对路径，写入时按进程工作目录解析、下载时却被 Web 框架按应用根目录重新拼接，同一个路径被两套基准解读，导致日志文件明明存在、点「下载」却抛 FileNotFoundError。现已统一为绝对路径，Telegram 监控、文件同步、追剧、Emby 管理、中转桥接、黄果短剧等所有日志的下载按钮恢复正常",
       "现象说明：此前只有「从未生成过内容」的日志看起来是好的（走友好提示重定向而非下载），有内容的日志反而必然失败，所以故障表现得像随机发生",
       "同类隐患一并消除：配置目录改用绝对路径定位，与 telegram_monitor / file_monitor / bot_monitor 三个子进程保持同一基准，状态文件、Emby 海报预览缓存等路径不再受启动目录影响，后续新增的下载/导出功能也不会再踩同一个坑"
     ]
@@ -1540,7 +1482,6 @@
     "date": "2026-10-12",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.92",
     "changes": [
-      "黄果内容配置新增「参与下载的栏目」勾选：黄果短剧 / AI 换脸 / AI 魔改 三个栏目可分别选择是否参与下载，取消勾选的栏目在定时任务与立即执行时都不再抓取和下载；三个栏目全不勾选时恢复为全部栏目。旧配置无该字段时保持原有行为",
       "修复文件监控工作线程卡在不可中断挂载操作后槽位被永久占满、队列被饿死的问题：在途任务超过 30 分钟未完成时标记为卡死并释放槽位，使后续任务可以继续，同时仍保留该路径避免重复提交",
       "工作槽位占满时按 60 秒限频记录 WARN 日志（含最旧在途任务已运行时长），不再静默跳过导致「一直在检测但从不提交」",
       "修复非 115 后端挂载（123云盘 / 大猫玩 / PikPak 等）误用 115 接口确认持久化导致的跨账号确认死循环：新增 cloudfs_115_mount_roots 配置（缺省取 CLOUDFS_REQUIRED_MOUNT 环境变量），未配置时保持旧行为，非 115 挂载改用挂载级校验（存在 + 大小一致）",
@@ -1626,7 +1567,7 @@
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.82",
     "changes": [
       "修复已完成分集目录含有 qBittorrent 临时文件时的整理判断，保留仍在下载的文件并继续处理已完成分集",
-      "同步追剧、Emby 海报、光鸭转存和 AVDB 分页等近期功能更新的版本信息，确保页面、源码与发布版本一致"
+      "同步追剧、Emby 海报和光鸭转存等近期功能更新的版本信息，确保页面、源码与发布版本一致"
     ]
   },
   {
@@ -1692,16 +1633,6 @@
     "changes": [
       "修复批量海报预览遇到保护冷却后无法继续的问题，冷却结束后自动等待并重试",
       "暂停状态显示后端保护原因和预计可重试时间，保留用户手动暂停后的继续操作"
-    ]
-  },
-  {
-    "version": "0.10.60",
-    "date": "2026-10-08",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.60",
-    "changes": [
-      "AVDB 自动任务改为分页查询，在服务端按版块、日期及关键词过滤，逐页保存下载进度并保留去重记录",
-      "修复 AVDB 子进程返回结果较大时的管道阻塞，分页批次超时前保留已提交记录",
-      "AVDB 自动任务需要配套部署分页接口 /api/v1/automation/torrents，部署说明见 docs/patches/avdb_paging/README.md"
     ]
   },
   {
@@ -1777,7 +1708,6 @@
     "date": "2026-10-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.36",
     "changes": [
-      "黄果短剧已有本地下载记录且 Emby 暂未索引时跳过重复下载，等待文件同步重试原文件",
       "修复同步目标已存在或 CloudFS 后端延迟时反复上传同一剧集的问题"
     ]
   },
@@ -1866,7 +1796,6 @@
     "date": "2026-09-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.10",
     "changes": [
-      "黄果短剧、AI 换脸和 AI 魔改三条递归任务全部改为整目录事务发布，避免任一类别先暴露海报再使视频上传命中失效目录 CID",
       "整目录发布必须在 115 后端逐文件核对路径、大小和 SHA1 后才删除本地源文件"
     ]
   },
@@ -1875,7 +1804,6 @@
     "date": "2026-09-08",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.09",
     "changes": [
-      "黄果内容改为整剧写入 CloudDrive 隐藏暂存区，115 后端确认完整后才发布并删除本地源文件，避免海报先触发整理导致视频上传 10014",
       "新增 CloudFS FUSE 挂载启动及写入保护，挂载未就绪时禁止写入裸目录并保留源文件等待重试",
       "115 目录接口不再把 10014 等上游失败当成空目录成功，并禁止使用未确认的临时目录 CID 或删除任务配置根目录"
     ]
@@ -1885,7 +1813,6 @@
     "date": "2026-09-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.06",
     "changes": [
-      "AI 换脸和 AI 魔改递归同步仅在同一条目检测到视频后才搬运 poster.jpg",
       "历史遗留的图片-only目录不会再被同步为已完成视频条目"
     ]
   },
@@ -1894,17 +1821,7 @@
     "date": "2026-09-04",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.05",
     "changes": [
-      "递归文件监控改为后台分批扫描，CloudFS/FUSE 目录读取不会再阻塞其他同步任务",
-      "黄果视频下载失败时保留视频缺失标记，避免只把 poster.jpg 搬到目标目录"
-    ]
-  },
-  {
-    "version": "0.10.03",
-    "date": "2026-09-04",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.03",
-    "changes": [
-      "修复黄果 AI 换脸和 AI 魔改递归同步在视频下载期间提前搬运海报的问题",
-      "下载目录存在黄果下载锁时，递归同步会等待视频任务完成后再搬运整个条目"
+      "递归文件监控改为后台分批扫描，CloudFS/FUSE 目录读取不会再阻塞其他同步任务"
     ]
   },
   {
@@ -1912,7 +1829,6 @@
     "date": "2026-09-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.01",
     "changes": [
-      "兼容黄果保存时的剧名 - 第01集文件命名，Emby 电影型条目也能正确按剧名和集号比对",
       "补充 Emby 只返回文件名或路径时的标题归一化，避免已存在资源被误判为缺失"
     ]
   },
@@ -1921,8 +1837,7 @@
     "date": "2026-09-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.10.00",
     "changes": [
-      "修复 CollectionFolder 类型的 Emby 独立媒体库读取，使用实际媒体库接口获取完整资源",
-      "黄果任务先读取独立 Emby 媒体库，再与黄果目录做差异比对，只有确认缺少才下载"
+      "修复 CollectionFolder 类型的 Emby 独立媒体库读取，使用实际媒体库接口获取完整资源"
     ]
   },
   {
@@ -1930,7 +1845,6 @@
     "date": "2026-09-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.99",
     "changes": [
-      "黄果任务改为先读取独立 Emby 媒体库，再与黄果目录做差异比对",
       "只有 Emby 独立库明确缺少的资源才进入下载队列，并新增读取、比对、下载阶段进度"
     ]
   },
@@ -1939,7 +1853,6 @@
     "date": "2026-09-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.98",
     "changes": [
-      "黄果内容改用独立 Emby 媒体库 ID 校对，支持多个媒体库并禁止回退到通用查漏库",
       "仅在独立库明确缺少时补下载，Emby 查询失败不会被误判为资源不存在"
     ]
   },
@@ -1948,7 +1861,6 @@
     "date": "2026-09-03",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.96",
     "changes": [
-      "黄果内容下载前按剧名和集号与 Emby 媒体库校对，库中已有资源不重复下载",
       "下载失败、转移失败或本地记录失效时，以 Emby 实际缺失结果重新补齐"
     ]
   },
@@ -1957,17 +1869,7 @@
     "date": "2026-09-02",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.93",
     "changes": [
-      "黄果下载新增实时批次进度、当前文件百分比、速度、剩余时间和重试日志",
       "任务结束自动清理孤儿下载标记，失败条目保留为可重试状态，避免 CloudDrive 长期显示下载中"
-    ]
-  },
-  {
-    "version": "0.9.90",
-    "date": "2026-09-02",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.90",
-    "changes": [
-      "修复黄果内容下载未完成时仅有封面就被文件监控移动的问题",
-      "AI短剧自动生成 tvshow.nfo；三类黄果内容统一使用干净文件名，换脸和魔改不再带集数"
     ]
   },
   {
@@ -1975,17 +1877,7 @@
     "date": "2026-09-01",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.88",
     "changes": [
-      "黄果短剧、AI 换脸、AI 魔改三个类别支持分别清除下载记录",
       "清除记录只重置对应类别的增量状态，不删除已下载视频，清除后可重新抓取"
-    ]
-  },
-  {
-    "version": "0.9.85",
-    "date": "2026-09-01",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.85",
-    "changes": [
-      "三类黄果内容支持分别配置保存目录",
-      "下载和海报处理按黄果短剧、AI 换脸、AI 魔改来源自动写入对应目录"
     ]
   },
   {
@@ -1993,17 +1885,7 @@
     "date": "2026-09-01",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.83",
     "changes": [
-      "黄果短剧、AI 换脸、AI 魔改统一为一个内容任务和设置面板",
       "支持多栏目地址、统一调度、统一保存目录、增量状态和日志，并兼容旧配置迁移"
-    ]
-  },
-  {
-    "version": "0.9.82",
-    "date": "2026-09-01",
-    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.82",
-    "changes": [
-      "黄果短剧、AI 换脸、AI 魔改合并为统一栏目配置和定时调度",
-      "三类黄果内容共用保存目录、增量状态和日志中心，并兼容迁移旧配置"
     ]
   },
   {
@@ -2011,7 +1893,6 @@
     "date": "2026-09-01",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.81",
     "changes": [
-      "修复黄果短剧详情页 AES 加密封面无法解析的问题，自动解密并保存为 poster.jpg",
       "补抓已有视频对应的剧集海报，并让海报随剧名目录递归同步到目标目录"
     ]
   },
@@ -2029,7 +1910,6 @@
     "date": "2026-08-31",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.69",
     "changes": [
-      "黄果短剧按剧名建立独立目录，集数文件统一使用剧名和集数命名",
       "下次扫描自动迁移旧版数字文件名，并让下载临时文件沿用可读命名"
     ]
   },
@@ -2038,7 +1918,6 @@
     "date": "2026-08-31",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.9.68",
     "changes": [
-      "扩展配置新增黄果短剧定时抓取与 yt-dlp 下载功能",
       "支持栏目分页、剧集去重、保存目录、画质、Cron、重试和运行状态记录"
     ]
   },
@@ -2263,7 +2142,7 @@
     "changes": [
       "修复下载子目录中只有 RAR 时被视频后缀白名单跳过，稳定后递归原地解压并继续整理",
       "Emby 角色中文化任务支持从国产传媒目录结构补全缺失的演员关联",
-      "增强文件同步扩展名白名单、二次转移和 AVDB 多任务下载重命名处理"
+      "增强文件同步扩展名白名单与二次转移处理"
     ]
   },
   {
@@ -2281,7 +2160,6 @@
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.51",
     "changes": [
       "修复整理完成后的空源目录或仅剩非白名单文件目录不再重试清理，并避免创建目标同名空目录",
-      "AVDB 自动查询使用独立子进程释放大响应内存，并补充多任务黑名单与下载重命名处理",
       "Emby 海报方向优先依据视频流实际分辨率判断，并补充预览失败上下文"
     ]
   },
@@ -2308,9 +2186,7 @@
     "date": "2026-08-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.8.42",
     "changes": [
-      "AVDB 自动查询改为独立子进程执行，超时或完成后及时释放大响应占用的内存",
-      "修复移动整理成功后未执行源子目录清理，仅剩广告 HTML/TXT 时自动删除整个来源目录",
-      "AVDB 多任务新增独立黑名单，在提交下载前过滤命中资源"
+      "修复移动整理成功后未执行源子目录清理，仅剩广告 HTML/TXT 时自动删除整个来源目录"
     ]
   },
   {

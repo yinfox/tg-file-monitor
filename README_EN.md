@@ -468,7 +468,7 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 ### v0.10.82 (2026-10-12) - Current Release
 
 - Process completed episodes even when their directory contains qBittorrent temporary files, while preserving downloads still in progress.
-- Synchronize release metadata for recent subscription, Emby poster, Guangya transfer, and AVDB pagination updates so the application displays the correct release history.
+- Synchronize release metadata for recent subscription, Emby poster, and Guangya transfer updates so the application displays the correct release history.
 
 ### v0.10.80 (2026-10-10)
 
@@ -500,12 +500,6 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 - 光鸭分享转存支持按消息模板中的片名和年份创建或复用文件夹，去除画质、集数等发布说明
 - 替换分享中的乱码外层目录，保留分季目录和文件名；无标题消息沿用原命名
 - 光鸭分享列表支持完整分页读取，防止超过 100 个文件时漏转存
-
-### v0.10.60 (2026-10-08)
-
-- AVDB automation now pages through server-filtered results and checkpoints accepted downloads while preserving deduplication state
-- Fix blocked child-process result delivery for large AVDB batches and preserve submitted downloads across timeouts
-- AVDB automation requires the companion /api/v1/automation/torrents endpoint; see docs/patches/avdb_paging/README.md for deployment
 
 ### v0.10.59 (2026-10-07)
 
@@ -614,7 +608,6 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 
 ### v0.8.51 (2026-08-20)
 - ✅ Retry cleanup for organized source directories that are empty or contain only filtered files, without creating matching empty destination directories
-- ✅ Run AVDB automation in a child process to release large responses, with per-task blacklists and download rename handling
 - ✅ Prefer actual video-stream dimensions for Emby poster orientation and retain preview failure context
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.51` and updated `latest`
 
@@ -674,13 +667,6 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 - ✅ Fixed HDHive continuation messages from channel monitoring being misread by the Bot as Cookies files or video-download requests while preserving the ed2k/magnet handoff to 115 offline tasks
 - ✅ Fixed movie resource cards being silently ignored when their buttons contain implicit Guangya share links, allowing valid links to continue through automatic transfer
 - ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.13` and updated `latest`
-
-### v0.8.11 (2026-07-20)
-- ✅ Upgraded AVDB automation to independent multi-task configurations for separate keywords, sections, and save paths, including an empty task list
-- ✅ Changed AVDB success history to ten entries per page, retained only successful submissions, and moved full runtime output into the unified log center
-- ✅ Locked the saved AVDB API address by default and required an explicit Edit action before changes to prevent accidental overwrites
-- ✅ Reduced AVDB status polling, paused it in background tabs, and suppressed noisy polling access logs in Flask and Gunicorn
-- ✅ Published Docker image `y1nf0x/tg-file-monitor:0.8.11` and updated `latest`
 <!-- AUTO-GEN:VERSION_HISTORY:END -->
 
 ### v0.5.30 (2026-03-19)
