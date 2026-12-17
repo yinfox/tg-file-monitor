@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.50",
+    "date": "2026-12-18",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.50",
+    "changes": [
+      "perf(play_proxy): 修复 SenPlayer 起播预热未触发，新增 115 目录负缓存与 upload_key 30 分钟缓存"
+    ]
+  },
+  {
     "version": "0.13.39",
     "date": "2026-12-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.39",
