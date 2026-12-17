@@ -4,9 +4,9 @@
 
 **功能完善的 Telegram 消息和文件监控管理系统**
 
-[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.10.81-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.13.38-orange.svg)](https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.38)
 
 </div>
 
@@ -30,11 +30,15 @@
 - ✅ **智能验证** - 中途检查保证传输完整性
 - 🧹 **115 定时清理** - 按间隔自动删除指定 115 目录下文件（可选包含子目录）
 
-### 🌐 Web 管理界面
-- 💎 **现代化 UI** - 渐变配色，响应式设计
-- ⚙️ **可视化配置** - 无需编辑配置文件
-- 📊 **实时日志** - 彩色日志，方便调试
-- 🔐 **安全认证** - 用户登录保护
+### 🌐 Web 管理界面与日志系统
+- 💎 **现代化 UI** - 渐变配色，响应式设计，支持亮/暗双主题
+- ⚙️ **可视化配置** - 无需编辑配置文件，模块化路由与服务清晰解耦
+- 📊 **统一日志中心** - 彩色结构化实时日志、按尾增量刷新、跨进程加锁原子 50MB 截尾、15 天自动清扫及展示/导出自动脱敏（API Key / Token / 代理密码 / Cookie 掩码）
+- 🔐 **安全认证与反代兼容** - 用户登录保护与 CSRF 同源校验，原生兼容 Nginx / Caddy / Lucky / Cloudflare 等反向代理部署（支持 `Sec-Fetch-Site`、`X-Forwarded-Host/Port` 及可选 `CSRF_TRUSTED_ORIGINS`）
+
+### 🎬 Emby 302 播放代理（Play Proxy）
+- ⚡ **多网盘直链出链** - 支持 115 / 123 / 光鸭原生直链、多账号随机分流、并发优先级链与跨号秒传兜底，详见 [播放代理完整使用指南](docs/play_proxy_guide.md)
+- 🚀 **高并发优化** - Emby 会话查询单飞防惊群、路径映射与主机解析 LRU 缓存、状态查询锁外快照与滚动日志安全清空
 
 ### 📺 追剧日历与正则同步
 - 🧩 **多数据源抓取** - 支持追剧日历、猫眼票房、网播热度与 `all` 合并
@@ -80,7 +84,9 @@ python app/app.py
 docker compose up -d
 ```
 
-当前最新镜像：`y1nf0x/tg-file-monitor:0.10.81`
+当前最新镜像：
+- Docker Hub：`y1nf0x/tg-file-monitor:0.13.38`（同步更新 `:latest`）
+- GHCR：`ghcr.io/yinfox/tg-file-monitor:0.13.38`（同步更新 `:latest`）
 
 升级示例：
 
@@ -92,7 +98,7 @@ docker compose up -d
 如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
 
 ```
-y1nf0x/tg-file-monitor:0.9.88
+y1nf0x/tg-file-monitor:0.13.38
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -264,22 +270,49 @@ docker compose up -d --build
 → 回传 GIF 文件，可直接下载
 ```
 
-## 📁 项目结构
+## 📁 项目结构（模块化架构）
 
 ```
 tg-file-monitor/
 ├── app/
-│   ├── app.py                 # Flask 主程序
-│   ├── bot_monitor.py         # Bot 监控
-│   ├── downloader_module.py   # 文件下载器
-│   ├── api_115.py             # 115网盘集成
-│   └── templates/             # HTML 模板
-├── config/
-│   ├── config.json            # 配置文件
-│   └── .env                   # API 凭据
-├── telegram_monitor.py        # Telegram 监控
-├── file_monitor.py            # 文件监控
-└── requirements.txt           # 依赖列表
+│   ├── app.py                        # Flask 主入口（应用引导、鉴权/CSRF、路由注册与兼容导出）
+│   ├── log_utils.py                  # 统一日志工具（跨进程 flock 原子截尾、纳秒缓存键、凭证脱敏）
+│   ├── play_proxy.py                 # Emby 302 播放代理调度核心
+│   ├── bot_monitor.py                # Telegram Bot 入口、命令路由与原子配置保存
+│   ├── downloader_module.py          # 多平台视频下载与 FFmpeg 兼容转码（含超时保护）
+│   ├── api_115.py                    # 115 网盘 API 客户端（连接池复用与并发会话锁）
+│   ├── api_guangya.py                # 光鸭网盘 API 客户端（连接池、有效端点缓存、Token 刷新去重）
+│   ├── routes/                       # Web 路由层（按业务域拆分：logs、extension、play_proxy、emby 等）
+│   ├── services/                     # 核心业务服务层（职责独立、单测覆盖）
+│   │   ├── config_defaults.py        # 配置默认值生成与参数归一化
+│   │   ├── config_loader.py          # 配置加载、迁移与环境变量覆盖
+│   │   ├── play_proxy_accounts.py    # 播放代理账号客户端与缓存层（115/123/光鸭）
+│   │   ├── play_proxy_http.py        # 播放代理 HTTP 反代与流式回源层
+│   │   ├── file_monitor_cloudfs.py   # CloudFS 暂存与原子发布
+│   │   ├── file_monitor_scanner.py   # 目录扫描、白名单过滤与单趟 scandir 统计
+│   │   ├── file_monitor_second_transfer.py # 文件名整理与目录秒传
+│   │   ├── telegram_hdhive_service.py# HDHive 链接解析桥接与重试队列
+│   │   ├── telegram_filter_service.py# 关键词热路径匹配与文件名清洗
+│   │   ├── bot_message_service.py    # Bot 私聊消息分发与交互会话
+│   │   ├── bot_emoji_service.py      # Telegram 贴纸 / 自定义表情 / GIF 转换服务
+│   │   ├── bot_transfer_service.py   # 115 / 光鸭分享转存、进程隔离、延迟复检与离线双号故障转移
+│   │   ├── drama_calendar_service.py # 追剧日历抓取、MoviePilot 同步与 TMDB 匹配
+│   │   ├── emby_*_service.py         # Emby 查漏、海报、弹幕、字幕、角色中文化与媒体管理
+│   │   ├── tmdb_service.py           # TMDB 检索、季集缓存与剧集对齐
+│   │   ├── dashboard_log_service.py  # 日志中心着色渲染、统计趋势与洞察
+│   │   ├── process_monitor_service.py# 子进程生命周期托管与日志缓冲
+│   │   ├── self_service_service.py   # 自助观影申请与外部解析桥接
+│   │   └── scheduler_loops_service.py# 后台定时调度循环
+│   ├── templates/                    # Jinja2 HTML 模板
+│   └── static/                       # 前端静态资源与主题样式
+├── docs/                             # 使用指南与 OpenAPI 集成文档
+├── scripts/                          # 自动化脚本（追剧正则写入、UI 样式检查、自动发版）
+├── .github/workflows/                # GitHub Actions CI 自动测试与自动发版（GHCR + Docker Hub）
+├── config/                           # 运行期配置与日志目录（挂载持久化）
+├── tests/                            # 1,950+ 项单元与回归测试套件
+├── telegram_monitor.py               # Telegram 频道监控入口
+├── file_monitor.py                   # 本地文件监控与同步入口
+└── requirements.txt                  # Python 依赖列表
 ```
 
 ## 🔧 高级配置
@@ -468,7 +501,27 @@ Web 界面 → 配置 → 代理配置
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.10.82 (2026-10-12) - 当前版本
+### v0.13.38 (2026-12-17) - 当前版本
+
+- 修复反向代理（Nginx / Caddy / Cloudflare 等）下登录与表单提交触发 CSRF 403 的问题：优先采信浏览器 `Sec-Fetch-Site: same-origin` 并兼容 `X-Forwarded-Host/Port`、`Forwarded` 与外部端口差异
+- 全面加固日志系统：新增统一日志工具 `app/log_utils.py`，实现跨进程 `flock` 原子截尾、纳秒级缓存键、播放代理安全清空滚动备份、渲染正则预编译及展示/下载敏感凭证自动脱敏
+- 清理已下线的失效栏目与旧文档说明
+
+### v0.13.36 (2026-12-17)
+
+- 全仓五大核心模块单点性能优化与内部拆分收官：播放代理三层拆分与会话单飞、文件监控单趟 `scandir` 与 CloudFS 原子发布、TG 监控关键词热路径与原子落盘、115/光鸭连接池扩容与 Token 刷新去重、下载器 `ffmpeg/ffprobe` 超时保护与 Bot 表情/转存服务拆分
+- 首次全自动通过 GitHub Actions 完成全量 CI 测试、Release 发布及 Docker Hub + GHCR 双仓库镜像推送
+
+### v0.13.35 (2026-12-17)
+
+- 完成 `app/app.py` 渐进式模块化重构（从 23,500+ 行精简至 3,700 行，拆出配置默认值、追剧日历、Emby 五大服务、TMDB、自助服务、调度与进程监控等独立服务模块，全量测试零回归）
+
+### v0.13.33 (2026-12-17)
+
+- 修复推荐榜新电影误配同名老片导致 MoviePilot 反复订阅又退订的问题（感谢 PR #3 @ALight777）
+- 新增 GitHub Actions 云端自动测试、自动发版与自动 PR 贡献者致谢流程
+
+### v0.10.82 (2026-10-12)
 
 - 修复已完成分集目录含有 qBittorrent 临时文件时的整理判断，保留仍在下载的文件并继续处理已完成分集
 - 同步追剧、Emby 海报和光鸭转存等近期功能更新的版本信息，确保页面、源码与发布版本一致

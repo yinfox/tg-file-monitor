@@ -4,9 +4,9 @@
 
 **功能完善的 Telegram 消息和文件监控管理系统**
 
-[![Python](https://img.shields.io/badge/Python-3.8+-blue.svg)](https://www.python.org/)
+[![Python](https://img.shields.io/badge/Python-3.12+-blue.svg)](https://www.python.org/)
 [![License](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
-[![Version](https://img.shields.io/badge/Version-0.10.80-orange.svg)](.)
+[![Version](https://img.shields.io/badge/Version-0.13.38-orange.svg)](https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.38)
 
 </div>
 
@@ -29,11 +29,15 @@
 - 🔁 **文件同步** - 支持复制/移动模式
 - ✅ **智能验证** - 中途检查保证传输完整性
 
-### 🌐 Web 管理界面
-- 💎 **现代化 UI** - 渐变配色，响应式设计
-- ⚙️ **可视化配置** - 无需编辑配置文件
-- 📊 **实时日志** - 彩色日志，方便调试
-- 🔐 **安全认证** - 用户登录保护
+### 🌐 Web Management & Unified Logging
+- 💎 **Modern UI** - Responsive dark/light theme with modular route & service architecture
+- ⚙️ **Visual Configuration** - Full web-based configuration with zero manual file editing
+- 📊 **Unified Log Center** - Real-time colorized tail streaming, cross-process locked atomic 50MB trimming (`app/log_utils.py`), 15-day retention sweep, and automatic credential redaction in both Web UI and log downloads
+- 🔐 **Auth & Reverse-Proxy Ready CSRF** - Login protection and browser same-origin guard (`Sec-Fetch-Site` + `X-Forwarded-Host/Port` + optional `CSRF_TRUSTED_ORIGINS`) compatible with Nginx, Caddy, Lucky, and Cloudflare
+
+### 🎬 Emby 302 Play Proxy
+- ⚡ **Multi-Cloud Direct Streaming** - 115 / 123 / Guangya direct 302 links, multi-account routing, priority concurrency fallback, and cross-account rapid transfer (see [Play Proxy Guide](docs/play_proxy_guide.md))
+- 🚀 **High-Concurrency Optimizations** - Singleflight Emby session lookups, LRU path-mapping cache, lock-free status snapshots, and safe rotated log clearing
 
 ### 📺 追剧日历与正则同步
 - 🧩 **多数据源抓取** - 支持追剧日历、猫眼票房、网播热度与 `all` 合并
@@ -78,19 +82,21 @@ python app/app.py
 docker compose up -d
 ```
 
-Current image: `y1nf0x/tg-file-monitor:0.10.80`
+Current image:
+- Docker Hub: `y1nf0x/tg-file-monitor:0.13.38` (`:latest` updated automatically)
+- GHCR: `ghcr.io/yinfox/tg-file-monitor:0.13.38` (`:latest` updated automatically)
 
-升级示例：
+Upgrade example:
 
 ```bash
 docker compose pull
 docker compose up -d
 ```
 
-如需固定版本，建议在 `docker-compose.yml` 中将 `image` 改为：
+To pin a specific release in `docker-compose.yml`:
 
 ```
-y1nf0x/tg-file-monitor:0.9.88
+y1nf0x/tg-file-monitor:0.13.38
 ```
 
 ### ☁️ 115 分享链接转存（Bot）
@@ -261,22 +267,49 @@ Use the pause/play button beside a channel in the Telegram configuration center 
 → 回传 GIF 文件，可直接下载
 ```
 
-## 📁 项目结构
+## 📁 Project Structure (Modular Architecture)
 
 ```
 tg-file-monitor/
 ├── app/
-│   ├── app.py                 # Flask 主程序
-│   ├── bot_monitor.py         # Bot 监控
-│   ├── downloader_module.py   # 文件下载器
-│   ├── api_115.py             # 115网盘集成
-│   └── templates/             # HTML 模板
-├── config/
-│   ├── config.json            # 配置文件
-│   └── .env                   # API 凭据
-├── telegram_monitor.py        # Telegram 监控
-├── file_monitor.py            # 文件监控
-└── requirements.txt           # 依赖列表
+│   ├── app.py                        # Flask entry point (bootstrap, auth/CSRF, route registration, re-exports)
+│   ├── log_utils.py                  # Shared log utilities (cross-process locked atomic trim, ns cache keys, redaction)
+│   ├── play_proxy.py                 # Emby 302 playback proxy coordinator
+│   ├── bot_monitor.py                # Telegram Bot entry point, command routing, atomic config persistence
+│   ├── downloader_module.py          # Multi-platform video downloader & FFmpeg transcoding with timeout guards
+│   ├── api_115.py                    # 115 Cloud API client (pooled HTTPAdapter + session lock)
+│   ├── api_guangya.py                # Guangya Cloud API client (pooled connections, endpoint cache, refresh lock)
+│   ├── routes/                       # Domain-split Flask route modules
+│   ├── services/                     # Cohesive domain service modules
+│   │   ├── config_defaults.py        # Configuration defaults & normalizers
+│   │   ├── config_loader.py          # Configuration loading, migration, and env overrides
+│   │   ├── play_proxy_accounts.py    # Play proxy account clients & caches (115/123/Guangya)
+│   │   ├── play_proxy_http.py        # Play proxy HTTP reverse-proxy & streaming layer
+│   │   ├── file_monitor_cloudfs.py   # CloudFS staging & atomic publishing
+│   │   ├── file_monitor_scanner.py   # Directory scanning, whitelist filters, single-pass scandir stats
+│   │   ├── file_monitor_second_transfer.py # Filename normalization & directory rapid transfer
+│   │   ├── telegram_hdhive_service.py# HDHive link resolution bridge & retry queue
+│   │   ├── telegram_filter_service.py# Keyword hot-path matching & filename sanitization
+│   │   ├── bot_message_service.py    # Bot private-message dispatch & interactive flows
+│   │   ├── bot_emoji_service.py      # Telegram sticker / custom emoji / GIF conversion service
+│   │   ├── bot_transfer_service.py   # 115 / Guangya share transfer, process isolation, recheck & offline failover
+│   │   ├── drama_calendar_service.py # Drama calendar scraping, MoviePilot sync & TMDB matching
+│   │   ├── emby_*_service.py         # Emby gap-fill, posters, danmu, subtitles, role localization & management
+│   │   ├── tmdb_service.py           # TMDB search/detail caching & season matching
+│   │   ├── dashboard_log_service.py  # Log colorization, trends & insights
+│   │   ├── process_monitor_service.py# Subprocess lifecycle management & log caching
+│   │   ├── self_service_service.py   # Self-service media requests & resolution bridge
+│   │   └── scheduler_loops_service.py# Background scheduler loops
+│   ├── templates/                    # Jinja2 HTML templates
+│   └── static/                       # Static assets & themes
+├── docs/                             # User guides & OpenAPI integration docs
+├── scripts/                          # Automation scripts (env sync, UI style guard, auto release bump)
+├── .github/workflows/                # GitHub Actions CI & automated release (GHCR + Docker Hub)
+├── config/                           # Runtime config & logs directory
+├── tests/                            # 1,950+ unit & regression tests
+├── telegram_monitor.py               # Telegram channel monitor entry point
+├── file_monitor.py                   # Local file monitor & sync entry point
+└── requirements.txt                  # Python dependencies
 ```
 
 ## 🔧 高级配置
@@ -465,7 +498,27 @@ The proxy address accepts `http://`, `socks5://`, or `socks4://`. Without a sche
 （自动生成：`python scripts/update_version_history.py`）
 
 <!-- AUTO-GEN:VERSION_HISTORY:START -->
-### v0.10.82 (2026-10-12) - Current Release
+### v0.13.38 (2026-12-17) - Current Release
+
+- Fixed reverse-proxy login/form 403 (`Forbidden: cross-origin request rejected`) by trusting browser-enforced `Sec-Fetch-Site: same-origin` and handling `X-Forwarded-Host/Port`, `Forwarded`, and external port mismatches
+- Hardened the unified logging system via `app/log_utils.py`: cross-process locked atomic 50MB tail trimming, nanosecond+inode cache keys, safe rotated log clearing, precompiled rendering regexes, and automatic credential redaction in views and downloads
+- Cleaned up retired categories and synchronized documentation with the modular architecture
+
+### v0.13.36 (2026-12-17)
+
+- Completed single-module performance optimizations & internal splits across all 5 core modules: Play Proxy (3-layer split + session singleflight), File Monitor (single-pass `scandir` + CloudFS/scanner/transfer split), TG Monitor (keyword hot-path + HDHive/filter split), Cloud APIs (expanded connection pools, endpoint cache, token-refresh lock), and Downloader/Bot (`ffmpeg/ffprobe` timeouts, atomic disk writes, emoji/transfer service split)
+- First fully automated GitHub Actions release publishing to GitHub Release, GHCR, and Docker Hub
+
+### v0.13.35 (2026-12-17)
+
+- Completed progressive modularization of `app/app.py` (reduced from 23,500+ lines to ~3,700 lines across dedicated services under `app/services/` with full backwards compatibility)
+
+### v0.13.33 (2026-12-17)
+
+- Fixed new release movies mis-matching older same-titled films in MoviePilot sync (thanks PR #3 @ALight777)
+- Added GitHub Actions automated testing, auto-release bumping, and external PR contributor attribution
+
+### v0.10.82 (2026-10-12)
 
 - Process completed episodes even when their directory contains qBittorrent temporary files, while preserving downloads still in progress.
 - Synchronize release metadata for recent subscription, Emby poster, and Guangya transfer updates so the application displays the correct release history.
