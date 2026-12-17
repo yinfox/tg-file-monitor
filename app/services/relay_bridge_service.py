@@ -1039,19 +1039,11 @@ def _read_relay_bridge_log_lines(max_lines: int = 2000, max_bytes: int = _app().
 
 
 def _relay_bridge_log_cache_key(max_lines: int = _app().LOG_TAIL_LINES, max_bytes: int = _app().LOG_TAIL_MAX_BYTES) -> str:
-    try:
-        st = os.stat(_app().HDHIVE_RELAY_BRIDGE_LOG_FILE)
-        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
-    except Exception:
-        return f"missing:{max_lines}:{max_bytes}"
+    return _app()._file_log_cache_key(_app().HDHIVE_RELAY_BRIDGE_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
 
 
 def _transfer_log_cache_key(max_lines: int = _app().TRANSFER_LOG_QUERY_MAX_LINES, max_bytes: int = _app().TRANSFER_LOG_QUERY_MAX_BYTES) -> str:
-    try:
-        st = os.stat(_app().TRANSFER_LOG_FILE)
-        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
-    except Exception:
-        return f"missing:{max_lines}:{max_bytes}"
+    return _app()._file_log_cache_key(_app().TRANSFER_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
 
 
 _RELAY_BRIDGE_ACTION_LABELS = {

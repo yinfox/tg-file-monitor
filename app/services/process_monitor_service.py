@@ -73,63 +73,62 @@ class ProcessManager:
             return
         self._last_size_check = now
         try:
-            size = os.path.getsize(self.log_file_path)
-        except Exception:
-            return
-        if size <= _app().LOG_FILE_MAX_BYTES:
-            return
-
-        keep_bytes = min(_app().LOG_FILE_TRIM_BYTES, size)
-        try:
-            with open(self.log_file_path, 'rb') as f:
-                if keep_bytes < size:
-                    f.seek(-keep_bytes, os.SEEK_END)
-                data = f.read()
-            with open(self.log_file_path, 'wb') as f:
-                f.write(data)
+            from ..log_utils import trim_log_file_if_needed
+        except ImportError:
+            from log_utils import trim_log_file_if_needed
+        if trim_log_file_if_needed(
+            self.log_file_path,
+            max_bytes=_app().LOG_FILE_MAX_BYTES,
+            trim_bytes=_app().LOG_FILE_TRIM_BYTES,
+            check_interval=0.0,
+            force=True,
+        ):
             self._log_cache_mtime = None
             self._log_cache_size = None
             self._log_cache_lines = None
-        except Exception:
-            pass
+            self._render_cache_key = None
+            self._render_cache_output = None
 
     def _current_log_cache_key(self):
         try:
-            if os.path.exists(self.log_file_path):
-                mtime = os.path.getmtime(self.log_file_path)
-                size = os.path.getsize(self.log_file_path)
-                return ("file", int(mtime * 1000), size)
-        except Exception:
-            pass
-        return ("buffer", len(self.log_buffer))
+            st = os.stat(self.log_file_path)
+            return ("file", st.st_mtime_ns, st.st_size, st.st_ino)
+        except OSError:
+            return ("buffer", len(self.log_buffer))
 
     def get_log_cache_key(self, max_lines: int = _app().LOG_TAIL_LINES, max_bytes: int = _app().LOG_TAIL_MAX_BYTES) -> str:
         key = self._current_log_cache_key()
-        return f"{key[0]}:{key[1]}:{key[2] if len(key) > 2 else ''}:{max_lines}:{max_bytes}"
+        if key[0] == "file":
+            return f"file:{key[1]}:{key[2]}:{key[3]}:{max_lines}:{max_bytes}"
+        return f"{key[0]}:{key[1]}::{max_lines}:{max_bytes}"
 
     def get_full_log_lines(self, max_lines: int = _app().LOG_TAIL_LINES, max_bytes: int = _app().LOG_TAIL_MAX_BYTES):
         """读取日志，进度行只保留最新一条"""
         lines = []
         try:
-            if os.path.exists(self.log_file_path):
-                mtime = os.path.getmtime(self.log_file_path)
-                size = os.path.getsize(self.log_file_path)
-                if (
-                    self._log_cache_lines is not None
-                    and self._log_cache_mtime == mtime
-                    and self._log_cache_size == size
-                    and self._log_cache_max_lines == max_lines
-                    and self._log_cache_max_bytes == max_bytes
-                ):
-                    lines = list(self._log_cache_lines)
-                else:
-                    self._trim_log_file_if_needed()
-                    lines = _app()._tail_file_lines(self.log_file_path, max_lines=max_lines, max_bytes=max_bytes)
-                    self._log_cache_mtime = mtime
-                    self._log_cache_size = size
-                    self._log_cache_lines = list(lines)
-                    self._log_cache_max_lines = max_lines
-                    self._log_cache_max_bytes = max_bytes
+            st = os.stat(self.log_file_path)
+            sig = (st.st_mtime_ns, st.st_size, st.st_ino)
+            if (
+                self._log_cache_lines is not None
+                and self._log_cache_mtime == sig
+                and self._log_cache_size == st.st_size
+                and self._log_cache_max_lines == max_lines
+                and self._log_cache_max_bytes == max_bytes
+            ):
+                lines = list(self._log_cache_lines)
+            else:
+                self._trim_log_file_if_needed()
+                lines = _app()._tail_file_lines(self.log_file_path, max_lines=max_lines, max_bytes=max_bytes)
+                try:
+                    st_after = os.stat(self.log_file_path)
+                    sig = (st_after.st_mtime_ns, st_after.st_size, st_after.st_ino)
+                    self._log_cache_size = st_after.st_size
+                except OSError:
+                    self._log_cache_size = st.st_size
+                self._log_cache_mtime = sig
+                self._log_cache_lines = list(lines)
+                self._log_cache_max_lines = max_lines
+                self._log_cache_max_bytes = max_bytes
         except Exception:
             pass
         if not lines:
@@ -164,13 +163,24 @@ class ProcessManager:
         return output
 
     def clear_logs(self):
-        self.log_buffer.clear()
-        try:
-            if os.path.exists(self.log_file_path):
-                with open(self.log_file_path, 'w', encoding='utf-8') as f:
-                    f.write('')
-        except Exception:
-            pass
+        with self._log_file_lock:
+            self.log_buffer.clear()
+            self._log_cache_mtime = None
+            self._log_cache_size = None
+            self._log_cache_lines = None
+            self._render_cache_key = None
+            self._render_cache_output = None
+            try:
+                if os.path.exists(self.log_file_path):
+                    with open(self.log_file_path, 'w', encoding='utf-8') as f:
+                        f.write('')
+            except Exception:
+                pass
+            try:
+                from ..log_utils import reset_trim_throttle
+                reset_trim_throttle(self.log_file_path)
+            except Exception:
+                pass
 
     def start(self):
         if self.process and self.process.poll() is None:

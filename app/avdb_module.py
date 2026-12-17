@@ -941,6 +941,11 @@ def append_avdb_log(path: str, lines: Iterable[str]) -> None:
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
         with open(path, "a", encoding="utf-8") as handle:
             handle.write("\n".join(clean_lines) + "\n")
+        try:
+            from .log_utils import trim_log_file_if_needed
+        except ImportError:
+            from log_utils import trim_log_file_if_needed
+        trim_log_file_if_needed(path)
     except OSError:
         pass
 

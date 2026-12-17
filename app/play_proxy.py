@@ -629,6 +629,39 @@ def apply_log_level():
         handler.setLevel(level)
 
 
+def clear_logs() -> None:
+    """安全清空播放代理日志及其历史滚动备份（持 RotatingFileHandler 锁并重开流）。"""
+    handler = getattr(logger, "_pp_file_handler", None)
+    os.makedirs(os.path.dirname(PLAY_PROXY_LOG_FILE), exist_ok=True)
+    if handler is not None:
+        handler.acquire()
+    try:
+        if handler is not None:
+            try:
+                handler.flush()
+            except Exception:
+                pass
+            if getattr(handler, "stream", None) is not None:
+                try:
+                    handler.stream.close()
+                except Exception:
+                    pass
+                handler.stream = None
+        with open(PLAY_PROXY_LOG_FILE, "w", encoding="utf-8") as f:
+            f.write("")
+        backup_count = int(getattr(handler, "backupCount", 3) or 3)
+        for idx in range(1, max(3, backup_count) + 1):
+            backup_path = f"{PLAY_PROXY_LOG_FILE}.{idx}"
+            if os.path.exists(backup_path):
+                try:
+                    os.remove(backup_path)
+                except OSError:
+                    pass
+    finally:
+        if handler is not None:
+            handler.release()
+
+
 apply_log_level()
 
 DEFAULT_PLAYBACK_PROXY_CONFIG = {

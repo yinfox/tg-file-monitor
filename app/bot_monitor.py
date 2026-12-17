@@ -420,10 +420,15 @@ def _transfer_log_title_from_message_text(text: str, *links) -> str:
 
 
 def _append_transfer_log_record(**fields) -> None:
+    try:
+        from .log_utils import trim_log_file_if_needed
+    except ImportError:
+        from log_utils import trim_log_file_if_needed
     _shared_append_transfer_log_record(
         log_file=TRANSFER_LOG_FILE,
         default_source="telegram_bot",
         default_source_label="Telegram Bot",
+        trim_fn=trim_log_file_if_needed,
         logger=logger,
         **fields,
     )

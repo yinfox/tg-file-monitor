@@ -459,12 +459,15 @@ def _tail_file_lines(path: str, max_lines: int = LOG_TAIL_LINES, max_bytes: int 
         return []
 
 
+from app.log_utils import (
+    file_log_cache_key as _shared_file_log_cache_key,
+    reset_trim_throttle as _shared_reset_trim_throttle,
+    trim_log_file_if_needed as _shared_trim_log_file_if_needed,
+)
+
+
 def _file_log_cache_key(path: str, max_lines: int = LOG_TAIL_LINES, max_bytes: int = LOG_TAIL_MAX_BYTES) -> str:
-    try:
-        st = os.stat(path)
-        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
-    except Exception:
-        return f"missing:{max_lines}:{max_bytes}"
+    return _shared_file_log_cache_key(path, max_lines=max_lines, max_bytes=max_bytes)
 
 
 SELF_SERVICE_RESULT_TTL_SECONDS = None
@@ -1172,35 +1175,13 @@ _BUSINESS_LOG_TRIM_LOCK = threading.Lock()
 
 
 def _trim_business_log_file_if_needed(path: str) -> None:
-    """业务日志按大小截尾：_sweep_old_log_files 只按 mtime 清理旧文件，
-    持续追加中的活跃日志 mtime 永远是新的、永远扫不掉，会无限增大。
-    这里在追加后顺路检查（每文件 15s 节流），超限则只保留末尾 N MB。"""
-    now = time.monotonic()
-    with _BUSINESS_LOG_TRIM_LOCK:
-        last = float(_BUSINESS_LOG_TRIM_STATE.get(path) or 0)
-        if now - last < 15:
-            return
-        _BUSINESS_LOG_TRIM_STATE[path] = now
-    try:
-        size = os.path.getsize(path)
-    except Exception:
-        return
-    if size <= BUSINESS_LOG_MAX_BYTES:
-        return
-    keep_bytes = min(BUSINESS_LOG_TRIM_BYTES, size)
-    try:
-        with open(path, 'rb') as f:
-            if keep_bytes < size:
-                f.seek(-keep_bytes, os.SEEK_END)
-            data = f.read()
-        # 对齐到换行，避免首行残缺
-        nl = data.find(b'\n')
-        if 0 <= nl < len(data) - 1:
-            data = data[nl + 1:]
-        with open(path, 'wb') as f:
-            f.write(data)
-    except Exception:
-        pass
+    """业务日志按大小原子截尾（带跨进程非阻塞 flock + 换行对齐）。"""
+    _shared_trim_log_file_if_needed(
+        path,
+        max_bytes=BUSINESS_LOG_MAX_BYTES,
+        trim_bytes=BUSINESS_LOG_TRIM_BYTES,
+        check_interval=LOG_FILE_SIZE_CHECK_INTERVAL,
+    )
 
 
 # Emby manage log rendering, download risk/queue stats, dashboard activity trends, log insights, and log colorization service.
@@ -2132,11 +2113,13 @@ def _sweep_old_log_files(force: bool = False) -> int:
     removed = 0
     try:
         for name in os.listdir(LOG_DIR):
-            if not (name.endswith(".log") or re.search(r"\.log\.\d+$", name)):
+            is_stale_tmp = name.endswith(".trim.tmp")
+            if not (is_stale_tmp or name.endswith(".log") or re.search(r"\.log\.\d+$", name)):
                 continue
             path = os.path.join(LOG_DIR, name)
             try:
-                if os.path.isfile(path) and os.path.getmtime(path) < cutoff:
+                threshold = (now - 3600) if is_stale_tmp else cutoff
+                if os.path.isfile(path) and os.path.getmtime(path) < threshold:
                     os.remove(path)
                     removed += 1
             except Exception:

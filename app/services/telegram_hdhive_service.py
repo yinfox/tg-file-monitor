@@ -82,6 +82,11 @@ def _append_hdhive_relay_bridge_client_log(
         os.makedirs(_tm().LOG_DIR, exist_ok=True)
         with open(_tm().HDHIVE_RELAY_BRIDGE_LOG_FILE, "a", encoding="utf-8") as f:
             f.write(" ".join(parts).rstrip() + "\n")
+        try:
+            from ..log_utils import trim_log_file_if_needed
+        except ImportError:
+            from log_utils import trim_log_file_if_needed
+        trim_log_file_if_needed(_tm().HDHIVE_RELAY_BRIDGE_LOG_FILE)
     except Exception:
         _tm().debug_log("Failed to append HDHive relay bridge client log")
 

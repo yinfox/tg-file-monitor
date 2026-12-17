@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import io
 import os
 import time
 
 from flask import flash, jsonify, redirect, render_template, request, send_file, url_for
+from app.log_utils import has_sensitive_log_content, reset_trim_throttle, sanitize_log_text
 
 
 _LOG_CENTER_CARDS = [
@@ -275,10 +277,14 @@ def _clear_file_and_redirect(app_mod, log_path: str, label: str, redirect_endpoi
         os.makedirs(app_mod.LOG_DIR, exist_ok=True)
         with open(log_path, "w", encoding="utf-8") as f:
             f.write("")
+        reset_trim_throttle(log_path)
         flash(f"{label}已清除。", "info")
     except Exception:
         flash(f"{label}清除失败。", "error")
     return redirect(url_for(redirect_endpoint))
+
+
+_MAX_SANITIZE_DOWNLOAD_BYTES = 64 * 1024 * 1024
 
 
 def _download_file_or_redirect(
@@ -293,10 +299,26 @@ def _download_file_or_redirect(
     if not os.path.exists(log_path):
         flash(f"暂无{label}可下载。", "warning")
         return redirect(url_for(redirect_endpoint))
+    download_name = f"{download_prefix}_{time.strftime('%Y%m%d_%H%M%S')}.{ext}"
+    try:
+        file_size = os.path.getsize(log_path)
+        if file_size <= _MAX_SANITIZE_DOWNLOAD_BYTES:
+            with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                raw_text = f.read()
+            if has_sensitive_log_content(raw_text):
+                redacted = sanitize_log_text(raw_text).encode("utf-8")
+                return send_file(
+                    io.BytesIO(redacted),
+                    as_attachment=True,
+                    download_name=download_name,
+                    mimetype=mimetype,
+                )
+    except Exception:
+        pass
     return send_file(
         log_path,
         as_attachment=True,
-        download_name=f"{download_prefix}_{time.strftime('%Y%m%d_%H%M%S')}.{ext}",
+        download_name=download_name,
         mimetype=mimetype,
     )
 
@@ -363,7 +385,12 @@ def register_logs_routes(flask_app, app_mod) -> None:
     def clear_play_proxy_log():
         from app import play_proxy
 
-        return _clear_file_and_redirect(app_mod, play_proxy.PLAY_PROXY_LOG_FILE, "播放代理日志", "play_proxy_log")
+        try:
+            play_proxy.clear_logs()
+            flash("播放代理日志已清除。", "info")
+        except Exception:
+            flash("播放代理日志清除失败。", "error")
+        return redirect(url_for("play_proxy_log"))
 
     @flask_app.route("/download_play_proxy_log")
     @login_required

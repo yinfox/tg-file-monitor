@@ -423,10 +423,10 @@ def read_recent_logs(lines: int = 200, max_bytes: int = 2 * 1024 * 1024, include
 
 
 def log_file_cache_key(max_lines: int = 200, max_bytes: int = 2 * 1024 * 1024, include_debug: bool = False) -> str:
-    """日志页增量刷新用的缓存键（mtime+size+参数）。"""
+    """日志页增量刷新用的高精度缓存键（mtime_ns + size + ino + 参数）。"""
     try:
         st = os.stat(_pp().PLAY_PROXY_LOG_FILE)
-        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}:{int(bool(include_debug))}"
+        return f"{st.st_mtime_ns}:{st.st_size}:{st.st_ino}:{max_lines}:{max_bytes}:{int(bool(include_debug))}"
     except Exception:
         return f"missing:{max_lines}:{max_bytes}:{int(bool(include_debug))}"
 

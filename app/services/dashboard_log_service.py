@@ -27,6 +27,34 @@ from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set,
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunsplit
 
 
+from app.log_utils import sanitize_log_text as _sanitize_log_text
+
+_WS_COMPACT_RE = re.compile(r"\s+")
+_EMBY_MANAGE_HEADER_RE = re.compile(
+    r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<level>[A-Z]+)\]\s+\[EMBY-MANAGE\]\s+(?P<body>.*)$"
+)
+_EMBY_MANAGE_FIELD_RE = re.compile(r"(^|\s)([A-Za-z_][A-Za-z0-9_]*)=")
+_PYTHON_LOG_LINE_RE = re.compile(
+    r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[,.]\d{1,6})?)"
+    r"\s+-\s+[^-]+?\s+-\s+([A-Z]+)\s+-\s+(.*)$"
+)
+_URL_HIGHLIGHT_RE = re.compile(r"(https?://[^\s<]+)", re.IGNORECASE)
+_ANSI_TO_HTML = {
+    "\033[0m": "</span>",
+    "\033[90m": '<span style="color: #888;">',
+    "\033[91m": '<span style="color: #dc3545;">',
+    "\033[92m": '<span style="color: #28a745;">',
+    "\033[93m": '<span style="color: #ffc107;">',
+    "\033[96m": '<span style="color: #17a2b8;">',
+}
+_UNSTRUCTURED_COLOR_MAP = {
+    "error": "#dc2626",
+    "warning": "#d97706",
+    "success": "#16a34a",
+    "info": "#2563eb",
+}
+
+
 def _app():
     mod = sys.modules.get("app.app")
     if mod is None:
@@ -47,7 +75,7 @@ def _append_emby_manage_log(lines) -> None:
 
 def _emby_manage_log_line(level: str, action: str, message: str, **fields) -> str:
     def _clean(value) -> str:
-        return re.sub(r"\s+", " ", str("" if value is None else value)).strip()
+        return _WS_COMPACT_RE.sub(" ", str("" if value is None else value)).strip()
 
     ts = _app()._format_scheduler_ts(_app().time.time())
     parts = [f"[{ts}]", f"[{str(level or 'INFO').upper()}]", "[EMBY-MANAGE]", _clean(action) or "-"]
@@ -71,21 +99,14 @@ def _read_emby_manage_log_lines(max_lines: int = 2000, max_bytes: int = _app().L
 
 
 def _emby_manage_log_cache_key(max_lines: int = _app().LOG_TAIL_LINES, max_bytes: int = _app().LOG_TAIL_MAX_BYTES) -> str:
-    try:
-        st = os.stat(_app().EMBY_MANAGE_LOG_FILE)
-        return f"{int(st.st_mtime)}:{st.st_size}:{max_lines}:{max_bytes}"
-    except Exception:
-        return f"missing:{max_lines}:{max_bytes}"
+    return _app()._file_log_cache_key(_app().EMBY_MANAGE_LOG_FILE, max_lines=max_lines, max_bytes=max_bytes)
 
 
 def _format_emby_manage_log_line_for_view(line: str) -> str:
     raw = str(line or "").rstrip("\n")
     if "[EMBY-MANAGE]" not in raw:
         return raw
-    match = re.match(
-        r"^\[(?P<ts>[^\]]+)\]\s+\[(?P<level>[A-Z]+)\]\s+\[EMBY-MANAGE\]\s+(?P<body>.*)$",
-        raw,
-    )
+    match = _EMBY_MANAGE_HEADER_RE.match(raw)
     if not match:
         return raw
     ts_raw = str(match.group("ts") or "").strip()
@@ -95,8 +116,7 @@ def _format_emby_manage_log_line_for_view(line: str) -> str:
         ts_display = ts_raw.split(" ", 1)[1] if " " in ts_raw else ts_raw
         return f"[{ts_display}] [{level}] ➜"
 
-    field_pattern = re.compile(r"(^|\s)([A-Za-z_][A-Za-z0-9_]*)=")
-    matches = list(field_pattern.finditer(body))
+    matches = list(_EMBY_MANAGE_FIELD_RE.finditer(body))
     message_part = body
     fields = []
     if matches:
@@ -394,11 +414,7 @@ def _parse_log_line(line: str) -> Tuple[str, str, str]:
         else:
             msg = rest
     else:
-        python_log = re.match(
-            r"^(\d{4}-\d{2}-\d{2}\s+\d{2}:\d{2}:\d{2}(?:[,.]\d{1,6})?)"
-            r"\s+-\s+[^-]+?\s+-\s+([A-Z]+)\s+-\s+(.*)$",
-            raw,
-        )
+        python_log = _PYTHON_LOG_LINE_RE.match(raw)
         if python_log:
             ts = python_log.group(1)
             level = python_log.group(2)
@@ -896,29 +912,19 @@ _LOG_LEVEL_CLASS = {
 
 
 def colorize_log_line(line):
-    """日志行着色 + 结构化排版（时间/等级徽章/模块标签分层）。
+    """日志行着色 + 结构化排版（时间/等级徽章/模块标签分层）+ 敏感凭证脱敏。
 
     - 带 ANSI 的行：转义为等价 HTML 颜色（旧路径）
     - 纯文本行：识别 `日期 时间 [等级] [模块] 消息` 结构，输出分层 HTML；
       关键词着色：直链/秒传/成功 → 绿；失败/异常 → 红；警告/回退 → 橙
     """
-    import uuid
-
-    ansi_to_html = {
-        '\033[0m': '</span>',
-        '\033[90m': '<span style="color: #888;">',
-        '\033[91m': '<span style="color: #dc3545;">',
-        '\033[92m': '<span style="color: #28a745;">',
-        '\033[93m': '<span style="color: #ffc107;">',
-        '\033[96m': '<span style="color: #17a2b8;">',
-    }
-
+    line = _sanitize_log_text(line)
     has_ansi = '\x1b[' in line
 
     # Step 1: ANSI 码先换占位符
     markers = {}
     if has_ansi:
-        for ansi_code, html_tag in ansi_to_html.items():
+        for ansi_code, html_tag in _ANSI_TO_HTML.items():
             if ansi_code in line:
                 marker = f"___ANSI_{uuid.uuid4().hex}___"
                 markers[marker] = html_tag
@@ -954,15 +960,11 @@ def colorize_log_line(line):
         msg = msg.replace(marker, html_tag)
 
     # Step 5: URL 高亮
-    try:
-        msg = re.sub(
-            r'(https?://[^\s<]+)',
-            r'<span class="log-url">\1</span>',
-            msg,
-            flags=re.IGNORECASE,
-        )
-    except Exception:
-        pass
+    if "http://" in msg or "https://" in msg or "HTTP://" in msg or "HTTPS://" in msg:
+        try:
+            msg = _URL_HIGHLIGHT_RE.sub(r'<span class="log-url">\1</span>', msg)
+        except Exception:
+            pass
 
     # Step 6: 关键词着色（仅无 ANSI；作用于消息段）
     level_cls = ""
@@ -986,12 +988,8 @@ def colorize_log_line(line):
 
     if not struct:
         # 非结构化行：保持整块着色（兼容旧行为）
-        color_map = {
-            "error": "#dc2626", "warning": "#d97706",
-            "success": "#16a34a", "info": "#2563eb",
-        }
-        if not has_ansi and msg_cls in color_map:
-            return f'<span style="color:{color_map[msg_cls]};font-weight:700;">{msg}</span>'
+        if not has_ansi and msg_cls in _UNSTRUCTURED_COLOR_MAP:
+            return f'<span style="color:{_UNSTRUCTURED_COLOR_MAP[msg_cls]};font-weight:700;">{msg}</span>'
         return msg
 
     # 结构化输出：时间(淡化) + 等级徽章 + 模块标签 + 消息
