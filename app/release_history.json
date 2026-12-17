@@ -1,5 +1,17 @@
 [
   {
+    "version": "0.13.36",
+    "date": "2026-12-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.36",
+    "changes": [
+      "perf(downloader,bot): 为 ffmpeg/ffprobe 补齐超时保护与局部清理、加固 Bot 原子写盘并拆分表情与转存服务",
+      "perf(cloud-api): 为 115 与光鸭客户端扩容连接池、缓存有效端点并加锁去重 Token 刷新",
+      "perf(tg-monitor): 优化关键词热路径/白名单短路/原子写盘，拆出 HDHive 与过滤两子模块",
+      "perf(file-monitor): 优化 FUSE 扫描 I/O 与秒传热路径，拆出 CloudFS/扫描/目录秒传三子模块",
+      "perf(play-proxy): 优化热路径/锁粒度/会话单飞并拆分为三层模块，补齐发版 PR 致谢"
+    ]
+  },
+  {
     "version": "0.13.35",
     "date": "2026-12-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.35",
