@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.33",
+    "date": "2026-12-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.33",
+    "changes": [
+      "ci: 新增 GitHub Actions 自动测试与自动发版工作流",
+      "fix: 避免推荐榜电影误配同名老片并反复增删 MoviePilot 订阅"
+    ]
+  },
+  {
     "version": "0.13.32",
     "date": "2026-12-16",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.32",
