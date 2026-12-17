@@ -1,0 +1,194 @@
+name: Auto Release
+
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+    inputs:
+      version:
+        description: "可选：手动指定版本号（如 0.13.33，留空自动递增且避开 4/7）"
+        required: false
+        default: ""
+      force:
+        description: "即使距上次 tag 无新功能提交也强制发版"
+        type: boolean
+        required: false
+        default: false
+
+concurrency:
+  group: release-main
+  cancel-in-progress: false
+
+permissions:
+  contents: write
+  packages: write
+
+jobs:
+  test:
+    name: Automated Tests
+    if: >-
+      github.event_name == 'workflow_dispatch' ||
+      (
+        github.actor != 'github-actions[bot]' &&
+        !startsWith(github.event.head_commit.message, 'chore(release):') &&
+        !startsWith(github.event.head_commit.message, 'release:') &&
+        !contains(github.event.head_commit.message, '[skip release]')
+      )
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          grep -Ev '^(imageio-ffmpeg|p115client|python-asynctools|p115cipher|p115oss|p115pickcode)' requirements.txt > /tmp/req-ci.txt
+          pip install -r /tmp/req-ci.txt pytest
+
+      - name: UI style guard check
+        run: python3 scripts/check_ui_style.py
+
+      - name: Run unit tests
+        run: pytest -q
+
+  release:
+    name: Bump Version & Publish GitHub Release
+    needs: test
+    runs-on: ubuntu-latest
+    outputs:
+      should_release: ${{ steps.bump.outputs.should_release }}
+      version: ${{ steps.bump.outputs.version }}
+      tag: ${{ steps.bump.outputs.tag }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          token: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Set up Python 3.12
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Prepare next version & release notes
+        id: bump
+        env:
+          INPUT_VERSION: ${{ inputs.version || '' }}
+          INPUT_FORCE: ${{ inputs.force || false }}
+        run: |
+          ARGS=(--notes-file /tmp/release_notes.md)
+          if [ -n "$INPUT_VERSION" ]; then
+            ARGS+=(--version "$INPUT_VERSION")
+          fi
+          if [ "$INPUT_FORCE" = "true" ]; then
+            ARGS+=(--force)
+          fi
+          python3 scripts/auto_release_bump.py "${ARGS[@]}"
+
+      - name: Verify bumped version & history tests
+        if: steps.bump.outputs.should_release == 'true'
+        run: |
+          python -m pip install --upgrade pip
+          grep -Ev '^(imageio-ffmpeg|p115client|python-asynctools|p115cipher|p115oss|p115pickcode)' requirements.txt > /tmp/req-ci.txt
+          pip install -r /tmp/req-ci.txt pytest
+          pytest -q tests/test_version_update_check.py tests/test_version_history_generation.py tests/test_auto_release_bump.py
+
+      - name: Commit version bump & push tag
+        if: steps.bump.outputs.should_release == 'true'
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add app/app.py app/release_history.json
+          git commit -m "chore(release): ${{ steps.bump.outputs.tag }}"
+          git tag -a "${{ steps.bump.outputs.tag }}" -m "Release ${{ steps.bump.outputs.tag }}"
+          git push origin main
+          git push origin "${{ steps.bump.outputs.tag }}"
+
+      - name: Create GitHub Release
+        if: steps.bump.outputs.should_release == 'true'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${{ steps.bump.outputs.tag }}" \
+            --title "${{ steps.bump.outputs.tag }}" \
+            --notes-file "${{ steps.bump.outputs.notes_file }}" \
+            --latest
+
+  docker:
+    name: Build & Push Docker Image
+    needs: release
+    if: needs.release.outputs.should_release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release.outputs.tag }}
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@v3
+
+      - name: Log in to GitHub Container Registry (GHCR)
+        uses: docker/login-action@v3
+        with:
+          registry: ghcr.io
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Check Docker Hub credentials
+        id: dockerhub
+        env:
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+          DH_TOKEN: ${{ secrets.DOCKERHUB_TOKEN }}
+        run: |
+          if [ -n "$DH_USER" ] && [ -n "$DH_TOKEN" ]; then
+            echo "enabled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "enabled=false" >> "$GITHUB_OUTPUT"
+            echo "::notice::未配置 DOCKERHUB_USERNAME / DOCKERHUB_TOKEN Secret，本次仅推送 GHCR 镜像；配置后将自动同步推送 Docker Hub。"
+          fi
+
+      - name: Log in to Docker Hub
+        if: steps.dockerhub.outputs.enabled == 'true'
+        uses: docker/login-action@v3
+        with:
+          username: ${{ secrets.DOCKERHUB_USERNAME }}
+          password: ${{ secrets.DOCKERHUB_TOKEN }}
+
+      - name: Build target image tags
+        id: tags
+        env:
+          VER: ${{ needs.release.outputs.version }}
+          DH_ENABLED: ${{ steps.dockerhub.outputs.enabled }}
+          DH_USER: ${{ secrets.DOCKERHUB_USERNAME }}
+        run: |
+          REPO_LOWER="$(echo "${GITHUB_REPOSITORY}" | tr '[:upper:]' '[:lower:]')"
+          {
+            echo "tags<<EOF"
+            echo "ghcr.io/${REPO_LOWER}:${VER}"
+            echo "ghcr.io/${REPO_LOWER}:latest"
+            if [ "$DH_ENABLED" = "true" ]; then
+              echo "${DH_USER}/tg-file-monitor:${VER}"
+              echo "${DH_USER}/tg-file-monitor:latest"
+            fi
+            echo "EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Build and push Docker image
+        uses: docker/build-push-action@v6
+        with:
+          context: .
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.tags.outputs.tags }}
+          build-args: |
+            DEBIAN_MIRROR=http://deb.debian.org/debian
+            DEBIAN_SECURITY_MIRROR=http://deb.debian.org/debian-security
+            PIP_INDEX_URL=https://pypi.org/simple
+          cache-from: type=gha
+          cache-to: type=gha,mode=max
