@@ -1,5 +1,16 @@
 [
   {
+    "version": "0.13.38",
+    "date": "2026-12-17",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.38",
+    "changes": [
+      "fix(web,huangguo): 兼容反向代理 CSRF 同源校验修复登录 403，并下线黄果 AI 换脸与 AI 魔改栏目",
+      "perf(logging): 统一原子加锁截尾、补齐业务日志大小兜底、安全清空与凭证脱敏及渲染热路径优化",
+      "docs: 清理 README 与版本历史中的黄果及 AVDB 描述",
+      "docs: 移除 README 中黄果相关功能与历史描述"
+    ]
+  },
+  {
     "version": "0.13.36",
     "date": "2026-12-17",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.36",
