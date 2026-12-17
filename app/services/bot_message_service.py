@@ -538,14 +538,18 @@ async def handle_guangya_share_flow(
     if result.get('need_select'):
         items = result.get('items') or []
         if items:
-            bm_mod.PENDING_GUANGYA_SHARE[sender_id] = {
-                'link': guangya_share_link,
-                'items': items,
-                'target_cid': target_cid,
-                'movie_title': message_title,
-                'folder_name': folder_name,
-                'guangya_use_message_title': title_naming_enabled,
-            }
+            bm_mod._store_pending_share(
+                bm_mod.PENDING_GUANGYA_SHARE,
+                sender_id,
+                {
+                    'link': guangya_share_link,
+                    'items': items,
+                    'target_cid': target_cid,
+                    'movie_title': message_title,
+                    'folder_name': folder_name,
+                    'guangya_use_message_title': title_naming_enabled,
+                },
+            )
             await event.reply(
                 "光鸭分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
                 + bm_mod._format_cloud_items(items)
@@ -678,16 +682,20 @@ async def handle_115_share_flow(
     if result.get('need_select'):
         items = result.get('items') or []
         if items:
-            bm_mod.PENDING_115_SHARE[sender_id] = {
-                'link': share_link,
-                'items': items,
-                'target_cid': target_cid,
-                'account': share_account,
-                'source': 'telegram_bot_115',
-                'source_label': 'Telegram Bot 115 转存',
-                'fallback_content': '115 分享转存',
-                'movie_title': message_title,
-            }
+            bm_mod._store_pending_share(
+                bm_mod.PENDING_115_SHARE,
+                sender_id,
+                {
+                    'link': share_link,
+                    'items': items,
+                    'target_cid': target_cid,
+                    'account': share_account,
+                    'source': 'telegram_bot_115',
+                    'source_label': 'Telegram Bot 115 转存',
+                    'fallback_content': '115 分享转存',
+                    'movie_title': message_title,
+                },
+            )
             await event.reply(
                 "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
                 + bm_mod._format_115_items(items)
@@ -786,17 +794,21 @@ async def handle_lsp115_message(
         if result.get('need_select'):
             items = result.get('items') or []
             if items:
-                bm_mod.PENDING_115_SHARE[sender_id] = {
-                    'link': lsp115_link,
-                    'items': items,
-                    'target_cid': target_cid,
-                    'account': lsp_account,
-                    'source': 'telegram_bot_lsp115',
-                    'source_label': 'Telegram Bot Lsp115 转存',
-                    'source_detail': lsp115_source_url,
-                    'fallback_content': 'Lsp115 资源转存',
-                    'movie_title': message_title,
-                }
+                bm_mod._store_pending_share(
+                    bm_mod.PENDING_115_SHARE,
+                    sender_id,
+                    {
+                        'link': lsp115_link,
+                        'items': items,
+                        'target_cid': target_cid,
+                        'account': lsp_account,
+                        'source': 'telegram_bot_lsp115',
+                        'source_label': 'Telegram Bot Lsp115 转存',
+                        'source_detail': lsp115_source_url,
+                        'fallback_content': 'Lsp115 资源转存',
+                        'movie_title': message_title,
+                    },
+                )
                 await event.reply(
                     "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
                     + bm_mod._format_115_items(items)
@@ -916,17 +928,21 @@ async def handle_hdhive_message(
     if link_type == '115' and result.get('need_select'):
         items = result.get('items') or []
         if items:
-            bm_mod.PENDING_115_SHARE[sender_id] = {
-                'link': reply_link,
-                'items': items,
-                'target_cid': target_cid,
-                'account': hdhive_account,
-                'source': 'telegram_bot_hdhive',
-                'source_label': 'Telegram Bot 影巢转存',
-                'source_detail': note_text,
-                'fallback_content': hdhive_link,
-                'movie_title': message_title,
-            }
+            bm_mod._store_pending_share(
+                bm_mod.PENDING_115_SHARE,
+                sender_id,
+                {
+                    'link': reply_link,
+                    'items': items,
+                    'target_cid': target_cid,
+                    'account': hdhive_account,
+                    'source': 'telegram_bot_hdhive',
+                    'source_label': 'Telegram Bot 影巢转存',
+                    'source_detail': note_text,
+                    'fallback_content': hdhive_link,
+                    'movie_title': message_title,
+                },
+            )
             await bm_mod._reply_and_delete_progress(
                 event,
                 "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"

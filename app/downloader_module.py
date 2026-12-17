@@ -44,6 +44,70 @@ _DEBUG_MODE_CHECK_INTERVAL = 2.0
 ANSI_ESCAPE_RE = re.compile(r'\x1B(?:[@-Z\\-_]|\[[0-?]*[ -/]*[@-~])')
 COOKIE_HTTPONLY_PREFIX = "#HttpOnly_"
 
+_WS_RE = re.compile(r'\s+')
+_FILENAME_BAD_CHARS_RE = re.compile(r'[\\/:*?"<>|]+')
+_CTRL_CHARS_RE = re.compile(r'[\x00-\x1f]+')
+_ZERO_WIDTH_RE = re.compile(r'[\u200b-\u200f\ufeff]+')
+_BILIBILI_VIDEO_RE = re.compile(
+    r'(?:https?://)?(?:(?:www|m)\.)?bilibili\.com/video/((?:[bB][vV][0-9A-Za-z]+)|(?:[aA][vV]\d+))'
+)
+_BILIBILI_BANGUMI_RE = re.compile(
+    r'(?:https?://)?(?:(?:www|m)\.)?bilibili\.com/bangumi/play/((?:ep|ss)\d+)',
+    re.IGNORECASE,
+)
+_THREADS_META_RES = (
+    re.compile(r'property=[\'"]og:title[\'"]\s+content=[\'"]([^\'"]+)[\'"]'),
+    re.compile(r'property=[\'"]og:description[\'"]\s+content=[\'"]([^\'"]+)[\'"]'),
+    re.compile(r'name=[\'"]description[\'"]\s+content=[\'"]([^\'"]+)[\'"]'),
+)
+_THREADS_MP4_RE = re.compile(r"https?://[^\"'\s]+\.mp4[^\"'\s]*")
+_THREADS_ESCAPED_MP4_RE = re.compile(r"https?:\\/\\/[^\"'\s]+\.mp4[^\"'\s]*")
+
+
+def _env_timeout_seconds(name: str, default: int, minimum: int = 10) -> int:
+    raw = os.environ.get(name)
+    if raw is None or not str(raw).strip():
+        return default
+    try:
+        return max(minimum, int(float(str(raw).strip())))
+    except Exception:
+        return default
+
+
+_FFPROBE_TIMEOUT_SECONDS = _env_timeout_seconds('FFPROBE_TIMEOUT_SECONDS', 60, minimum=10)
+_FFMPEG_REMUX_TIMEOUT_SECONDS = _env_timeout_seconds('FFMPEG_REMUX_TIMEOUT_SECONDS', 600, minimum=30)
+_FFMPEG_TRANSCODE_TIMEOUT_SECONDS = _env_timeout_seconds('FFMPEG_TRANSCODE_TIMEOUT_SECONDS', 1200, minimum=60)
+
+
+def _safe_remove_partial_file(path: str) -> None:
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception:
+        pass
+
+
+def _run_subprocess_with_timeout(cmd, *, timeout: int, check: bool = True, capture_output: bool = True, text: bool = True):
+    try:
+        return subprocess.run(
+            cmd,
+            check=check,
+            capture_output=capture_output,
+            text=text,
+            timeout=timeout,
+        )
+    except TypeError as exc:
+        if 'timeout' not in str(exc):
+            raise
+        return subprocess.run(
+            cmd,
+            check=check,
+            capture_output=capture_output,
+            text=text,
+        )
+
 
 def _is_netscape_cookie_data_line(line: str) -> bool:
     return _shared_is_netscape_cookie_data_line(line, httponly_prefix=COOKIE_HTTPONLY_PREFIX)
@@ -223,9 +287,9 @@ class Downloader:
         value = str(text or '').strip()
         if not value:
             return ''
-        value = re.sub(r'\s+', ' ', value)
-        value = re.sub(r'[\\/:*?"<>|]+', '_', value)
-        value = re.sub(r'[\x00-\x1f]+', '', value)
+        value = _WS_RE.sub(' ', value)
+        value = _FILENAME_BAD_CHARS_RE.sub('_', value)
+        value = _CTRL_CHARS_RE.sub('', value)
         value = value.strip(' ._')
         if max_len and len(value) > max_len:
             value = value[:max_len].rstrip(' ._')
@@ -325,13 +389,8 @@ class Downloader:
     def _extract_threads_title_from_html(self, text: str) -> str:
         if not text:
             return ''
-        patterns = [
-            r'property=[\'"]og:title[\'"]\s+content=[\'"]([^\'"]+)[\'"]',
-            r'property=[\'"]og:description[\'"]\s+content=[\'"]([^\'"]+)[\'"]',
-            r'name=[\'"]description[\'"]\s+content=[\'"]([^\'"]+)[\'"]',
-        ]
-        for pat in patterns:
-            match = re.search(pat, text)
+        for pat in _THREADS_META_RES:
+            match = pat.search(text)
             if match:
                 return html.unescape(match.group(1)).strip()
         return ''
@@ -363,9 +422,9 @@ class Downloader:
                 continue
             text = resp.text
             title = self._extract_threads_title_from_html(text)
-            matches = re.findall(r"https?://[^\"'\\s]+\\.mp4[^\"'\\s]*", text)
+            matches = _THREADS_MP4_RE.findall(text)
             if not matches:
-                matches = re.findall(r"https?:\\\\/\\\\/[^\"'\\s]+\\.mp4[^\"'\\s]*", text)
+                matches = _THREADS_ESCAPED_MP4_RE.findall(text)
             if matches:
                 raw = matches[0]
                 cleaned = raw.replace('\\/', '/').replace('\\u0026', '&')
@@ -686,21 +745,14 @@ class Downloader:
         raw = html.unescape(str(url or '').strip())
         if not raw:
             return ''
-        raw = re.sub(r'[\u200b-\u200f\ufeff]+', '', raw)
-        raw = re.sub(r'\s+', '', raw)
+        raw = _ZERO_WIDTH_RE.sub('', raw)
+        raw = _WS_RE.sub('', raw)
 
-        video_match = re.search(
-            r'(?:https?://)?(?:(?:www|m)\.)?bilibili\.com/video/((?:[bB][vV][0-9A-Za-z]+)|(?:[aA][vV]\d+))',
-            raw,
-        )
+        video_match = _BILIBILI_VIDEO_RE.search(raw)
         if video_match:
             return f"https://www.bilibili.com/video/{video_match.group(1)}"
 
-        bangumi_match = re.search(
-            r'(?:https?://)?(?:(?:www|m)\.)?bilibili\.com/bangumi/play/((?:ep|ss)\d+)',
-            raw,
-            re.IGNORECASE,
-        )
+        bangumi_match = _BILIBILI_BANGUMI_RE.search(raw)
         if bangumi_match:
             return f"https://www.bilibili.com/bangumi/play/{bangumi_match.group(1)}"
 
@@ -1386,7 +1438,13 @@ class Downloader:
             file_path,
         ]
         try:
-            result = subprocess.run(cmd, capture_output=True, text=True, check=True)
+            result = _run_subprocess_with_timeout(
+                cmd,
+                capture_output=True,
+                text=True,
+                check=True,
+                timeout=_FFPROBE_TIMEOUT_SECONDS,
+            )
             data = json.loads(result.stdout or '{}')
             streams = data.get('streams') or []
             format_info = data.get('format') or {}
@@ -1417,6 +1475,9 @@ class Downloader:
                 'acodec': (audio_stream or {}).get('codec_name'),
                 'format_name': format_info.get('format_name'),
             }
+        except subprocess.TimeoutExpired:
+            self.log(f"ffprobe 分析超时（>{_FFPROBE_TIMEOUT_SECONDS}s），跳过兼容性转码", "warning")
+            return None
         except Exception as e:
             self.log(f"ffprobe 分析失败，跳过兼容性转码: {e}", "warning")
             return None
@@ -1461,16 +1522,27 @@ class Downloader:
             target_path,
         ]
         try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            _run_subprocess_with_timeout(
+                cmd,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=_FFMPEG_REMUX_TIMEOUT_SECONDS,
+            )
             if os.path.exists(target_path) and os.path.getsize(target_path) > 0:
                 self.last_download_path = target_path
                 return target_path
+        except subprocess.TimeoutExpired:
+            _safe_remove_partial_file(target_path)
+            self.log(f"重封装 mp4 超时（>{_FFMPEG_REMUX_TIMEOUT_SECONDS}s），已取消", "warning")
         except subprocess.CalledProcessError as e:
+            _safe_remove_partial_file(target_path)
             err_text = (e.stderr or e.stdout or '').strip()
             if err_text:
                 tail = '\n'.join(err_text.splitlines()[-8:])
                 self.log(f"重封装 mp4 失败，ffmpeg 输出(末尾): {tail}", "warning")
         except Exception as e:
+            _safe_remove_partial_file(target_path)
             self.log(f"重封装 mp4 失败: {e}", "warning")
         return ""
 
@@ -1764,7 +1836,13 @@ class Downloader:
                 f"检测到视频兼容性风险(vcodec={vcodec or 'unknown'}, pix_fmt={pix_fmt or 'unknown'}, sar={sar or 'unknown'}, dar={dar or 'unknown'}, rotate={rotation_degrees}, target={target_desc})，开始转码为 Telegram 兼容格式...",
                 "warning"
             )
-            subprocess.run(cmd, check=True, capture_output=True, text=True)
+            _run_subprocess_with_timeout(
+                cmd,
+                check=True,
+                capture_output=True,
+                text=True,
+                timeout=_FFMPEG_TRANSCODE_TIMEOUT_SECONDS,
+            )
             if os.path.exists(fixed_path) and os.path.getsize(fixed_path) > 0:
                 fixed_probe = self._probe_media_streams(fixed_path)
                 if fixed_probe and source_display_ratio:
@@ -1791,25 +1869,47 @@ class Downloader:
                         )
 
                         try:
-                            subprocess.run(retry_cmd, check=True, capture_output=True, text=True)
+                            _run_subprocess_with_timeout(
+                                retry_cmd,
+                                check=True,
+                                capture_output=True,
+                                text=True,
+                                timeout=_FFMPEG_TRANSCODE_TIMEOUT_SECONDS,
+                            )
                             if os.path.exists(retry_path) and os.path.getsize(retry_path) > 0:
                                 self.log(f"二次比例锁定转码完成: {os.path.basename(retry_path)}", "success")
                                 return retry_path
                             self.log("二次比例锁定未产出有效文件，回退首轮转码结果。", "warning")
+                        except subprocess.TimeoutExpired:
+                            _safe_remove_partial_file(retry_path)
+                            self.log(
+                                f"二次比例锁定转码超时（>{_FFMPEG_TRANSCODE_TIMEOUT_SECONDS}s），回退首轮转码结果。",
+                                "warning",
+                            )
                         except subprocess.CalledProcessError as retry_error:
+                            _safe_remove_partial_file(retry_path)
                             retry_err = (retry_error.stderr or retry_error.stdout or '').strip()
                             if retry_err:
                                 tail = '\n'.join(retry_err.splitlines()[-8:])
                                 self.log(f"二次比例锁定转码失败，ffmpeg 输出(末尾): {tail}", "warning")
                             self.log(f"二次比例锁定转码失败，回退首轮转码结果: {retry_error}", "warning")
                         except Exception as retry_error:
+                            _safe_remove_partial_file(retry_path)
                             self.log(f"二次比例锁定转码失败，回退首轮转码结果: {retry_error}", "warning")
 
                 self.log(f"兼容性转码完成: {os.path.basename(fixed_path)}", "success")
                 return fixed_path
             self.log("兼容性转码未产出有效文件，继续使用原文件。", "warning")
             return file_path
+        except subprocess.TimeoutExpired:
+            _safe_remove_partial_file(fixed_path)
+            self.log(
+                f"兼容性转码超时（>{_FFMPEG_TRANSCODE_TIMEOUT_SECONDS}s），继续使用原文件。",
+                "warning",
+            )
+            return file_path
         except subprocess.CalledProcessError as e:
+            _safe_remove_partial_file(fixed_path)
             ffmpeg_err = (e.stderr or e.stdout or '').strip()
             if ffmpeg_err:
                 tail = '\n'.join(ffmpeg_err.splitlines()[-10:])
@@ -1841,21 +1941,36 @@ class Downloader:
                         f"兼容性转码开始保底重试: {label} ({cap_w}x{cap_h}, preset={preset}, crf={crf})",
                         "warning",
                     )
-                    subprocess.run(fallback_cmd, check=True, capture_output=True, text=True)
+                    _run_subprocess_with_timeout(
+                        fallback_cmd,
+                        check=True,
+                        capture_output=True,
+                        text=True,
+                        timeout=_FFMPEG_TRANSCODE_TIMEOUT_SECONDS,
+                    )
                     if os.path.exists(fallback_path) and os.path.getsize(fallback_path) > 0:
                         self.log(f"兼容性保底转码成功: {os.path.basename(fallback_path)}", "success")
                         return fallback_path
+                except subprocess.TimeoutExpired:
+                    _safe_remove_partial_file(fallback_path)
+                    self.log(
+                        f"兼容性保底转码超时({label}, >{_FFMPEG_TRANSCODE_TIMEOUT_SECONDS}s)，跳过该档位。",
+                        "warning",
+                    )
                 except subprocess.CalledProcessError as fallback_err:
+                    _safe_remove_partial_file(fallback_path)
                     fallback_text = (fallback_err.stderr or fallback_err.stdout or '').strip()
                     if fallback_text:
                         tail = '\n'.join(fallback_text.splitlines()[-8:])
                         self.log(f"兼容性保底转码失败({label})，ffmpeg 输出(末尾): {tail}", "warning")
                 except Exception as fallback_err:
+                    _safe_remove_partial_file(fallback_path)
                     self.log(f"兼容性保底转码失败({label}): {fallback_err}", "warning")
 
             self.log(f"兼容性转码失败，继续使用原文件: {e}", "warning")
             return file_path
         except Exception as e:
+            _safe_remove_partial_file(fixed_path)
             self.log(f"兼容性转码失败，继续使用原文件: {e}", "warning")
             return file_path
 

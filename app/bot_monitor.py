@@ -11,6 +11,7 @@ import multiprocessing
 import queue
 import shutil
 import subprocess
+import threading
 import uuid
 from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime
@@ -70,6 +71,115 @@ except ImportError:
     )
     from services import bot_message_service as _bot_message_service
 
+try:
+    from .services.bot_emoji_service import (
+        _collect_telegram_emoji_sources,
+        _convert_media_with_ffmpeg,
+        _convert_static_image_to_gif,
+        _convert_telegram_emoji_to_gif,
+        _convert_tgs_to_gif,
+        _document_has_attribute_name,
+        _extract_custom_emoji_document_ids,
+        _extract_document_filename,
+        _get_ffmpeg_path,
+        _guess_emoji_source_extension,
+        _guess_telegram_gif_source_extension,
+        _handle_emoji_to_gif_request,
+        _handle_telegram_gif_to_gif_file_request,
+        _is_sticker_or_custom_emoji_document,
+        _is_telegram_gif_document,
+    )
+    from .services.bot_transfer_service import (
+        _115_transfer_exception_is_retriable_connection,
+        _115_transfer_result_is_retriable_405,
+        _115_transfer_result_is_retriable_connection,
+        _115_transfer_result_is_timeout,
+        _clean_received_115_share_folders_sync,
+        _clear_115_offline_quota_exhausted,
+        _extract_share_item_ids,
+        _get_115_share_api_timeout,
+        _get_115_share_snap_max_attempts,
+        _get_115_transfer_timeout,
+        _get_guangya_recheck_delays,
+        _get_guangya_transfer_timeout,
+        _get_share_folder_clean_config,
+        _guangya_transfer_recheck_loop,
+        _is_115_offline_quota_exceeded,
+        _make_115_worker_result_safe,
+        _mark_115_offline_quota_exhausted,
+        _offline_quota_exhausted_today,
+        _pick_offline_start_client,
+        _post_clean_115_share_folders,
+        _receive_115_offline_link_with_timeout,
+        _receive_115_offline_with_account_failover,
+        _receive_115_share_link_auto_all,
+        _receive_115_share_link_process_isolated,
+        _receive_115_share_link_threaded,
+        _receive_115_share_link_with_timeout,
+        _receive_guangya_share_link_auto_all,
+        _receive_hdhive_resolved_link,
+        _receive_share_link_auto_all,
+        _run_115_share_transfer_worker,
+        _sanitize_115_transfer_connection_error,
+        _schedule_guangya_transfer_recheck,
+        _should_process_isolate_115_share,
+        _walk_guangya_share_file_ids,
+    )
+except ImportError:
+    from services.bot_emoji_service import (
+        _collect_telegram_emoji_sources,
+        _convert_media_with_ffmpeg,
+        _convert_static_image_to_gif,
+        _convert_telegram_emoji_to_gif,
+        _convert_tgs_to_gif,
+        _document_has_attribute_name,
+        _extract_custom_emoji_document_ids,
+        _extract_document_filename,
+        _get_ffmpeg_path,
+        _guess_emoji_source_extension,
+        _guess_telegram_gif_source_extension,
+        _handle_emoji_to_gif_request,
+        _handle_telegram_gif_to_gif_file_request,
+        _is_sticker_or_custom_emoji_document,
+        _is_telegram_gif_document,
+    )
+    from services.bot_transfer_service import (
+        _115_transfer_exception_is_retriable_connection,
+        _115_transfer_result_is_retriable_405,
+        _115_transfer_result_is_retriable_connection,
+        _115_transfer_result_is_timeout,
+        _clean_received_115_share_folders_sync,
+        _clear_115_offline_quota_exhausted,
+        _extract_share_item_ids,
+        _get_115_share_api_timeout,
+        _get_115_share_snap_max_attempts,
+        _get_115_transfer_timeout,
+        _get_guangya_recheck_delays,
+        _get_guangya_transfer_timeout,
+        _get_share_folder_clean_config,
+        _guangya_transfer_recheck_loop,
+        _is_115_offline_quota_exceeded,
+        _make_115_worker_result_safe,
+        _mark_115_offline_quota_exhausted,
+        _offline_quota_exhausted_today,
+        _pick_offline_start_client,
+        _post_clean_115_share_folders,
+        _receive_115_offline_link_with_timeout,
+        _receive_115_offline_with_account_failover,
+        _receive_115_share_link_auto_all,
+        _receive_115_share_link_process_isolated,
+        _receive_115_share_link_threaded,
+        _receive_115_share_link_with_timeout,
+        _receive_guangya_share_link_auto_all,
+        _receive_hdhive_resolved_link,
+        _receive_share_link_auto_all,
+        _run_115_share_transfer_worker,
+        _sanitize_115_transfer_connection_error,
+        _schedule_guangya_transfer_recheck,
+        _should_process_isolate_115_share,
+        _walk_guangya_share_file_ids,
+    )
+
 from downloader_module import downloader
 try:
     from api_115 import Client115
@@ -122,6 +232,59 @@ RECENT_URL_REQUESTS_TTL_SECONDS = 15
 PENDING_115_SHARE = {}
 PENDING_115_SHARE_SECONDARY = {}
 PENDING_GUANGYA_SHARE = {}
+PENDING_SHARE_TTL_SECONDS = 3600
+PENDING_SHARE_MAX_ENTRIES = 500
+
+
+def _atomic_write_text(path: str, text: str) -> None:
+    """Atomically write UTF-8 text to *path* using a unique temp file + os.replace."""
+    parent = os.path.dirname(os.path.abspath(path))
+    if parent:
+        os.makedirs(parent, exist_ok=True)
+    tmp_path = f"{path}.{os.getpid()}.{threading.get_ident()}.tmp"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            f.write(text)
+        os.replace(tmp_path, path)
+    except Exception:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except Exception:
+            pass
+        raise
+
+
+def _store_pending_share(
+    mapping: dict,
+    sender_id,
+    payload: dict,
+    *,
+    now: Optional[float] = None,
+    ttl_seconds: float = PENDING_SHARE_TTL_SECONDS,
+    max_entries: int = PENDING_SHARE_MAX_ENTRIES,
+) -> None:
+    """Store an interactive share selection while pruning expired/overflow entries."""
+    ts = time.time() if now is None else float(now)
+    if ttl_seconds and ttl_seconds > 0:
+        cutoff = ts - ttl_seconds
+        for k, v in list(mapping.items()):
+            if isinstance(v, dict):
+                created_at = v.get('_created_at')
+                if isinstance(created_at, (int, float)) and created_at < cutoff:
+                    mapping.pop(k, None)
+    entry = dict(payload)
+    entry['_created_at'] = ts
+    mapping[sender_id] = entry
+    if max_entries and max_entries > 0 and len(mapping) > max_entries:
+        overflow = len(mapping) - max_entries
+        ordered = sorted(
+            mapping.items(),
+            key=lambda kv: (kv[1].get('_created_at', 0.0) if isinstance(kv[1], dict) else 0.0),
+        )
+        for k, _ in ordered[:overflow]:
+            if k != sender_id:
+                mapping.pop(k, None)
 CLIENT_115 = None
 CLIENT_115_COOKIE = None
 CLIENT_115_SECONDARY = None
@@ -2095,375 +2258,6 @@ def _format_size(size) -> str:
     return f"{num:.2f}PB"
 
 
-def _get_ffmpeg_path() -> str:
-    ffmpeg_path = shutil.which('ffmpeg')
-    if ffmpeg_path:
-        return ffmpeg_path
-    try:
-        import imageio_ffmpeg
-        return imageio_ffmpeg.get_ffmpeg_exe() or ''
-    except Exception:
-        return ''
-
-
-def _is_sticker_or_custom_emoji_document(document) -> bool:
-    if not isinstance(document, types.Document):
-        return False
-    custom_attr_cls = getattr(types, 'DocumentAttributeCustomEmoji', None)
-    attr_types = (types.DocumentAttributeSticker,)
-    if custom_attr_cls is not None:
-        attr_types = attr_types + (custom_attr_cls,)
-    attrs = getattr(document, 'attributes', None) or []
-    if any(isinstance(attr, attr_types) for attr in attrs):
-        return True
-    mime_type = (getattr(document, 'mime_type', '') or '').lower()
-    return mime_type == 'application/x-tgsticker'
-
-
-def _document_has_attribute_name(document, attribute_name: str) -> bool:
-    wanted = str(attribute_name or "").strip()
-    if not wanted:
-        return False
-    for attr in (getattr(document, 'attributes', None) or []):
-        if attr.__class__.__name__ == wanted:
-            return True
-    return False
-
-
-def _extract_document_filename(document) -> str:
-    for attr in (getattr(document, 'attributes', None) or []):
-        file_name = getattr(attr, 'file_name', None)
-        if file_name:
-            return str(file_name)
-    return ""
-
-
-def _is_telegram_gif_document(document) -> bool:
-    if not document:
-        return False
-    if _is_sticker_or_custom_emoji_document(document):
-        return False
-
-    mime_type = (getattr(document, 'mime_type', '') or '').lower()
-    if mime_type == 'image/gif':
-        return True
-
-    filename = _extract_document_filename(document).lower()
-    if filename.endswith('.gif'):
-        return True
-
-    if _document_has_attribute_name(document, 'DocumentAttributeAnimated'):
-        return mime_type.startswith('video/') or mime_type in ('', 'application/octet-stream')
-    return False
-
-
-def _guess_telegram_gif_source_extension(media) -> str:
-    document = media if isinstance(media, types.Document) else getattr(media, 'document', None)
-    filename = _extract_document_filename(document)
-    if filename:
-        ext = os.path.splitext(filename)[1].lower()
-        if ext in ('.gif', '.mp4', '.webm', '.mov', '.mkv'):
-            return ext
-
-    mime_type = (getattr(document, 'mime_type', '') or '').lower()
-    if mime_type == 'image/gif':
-        return '.gif'
-    if mime_type == 'video/webm':
-        return '.webm'
-    if mime_type == 'video/quicktime':
-        return '.mov'
-    if mime_type.startswith('video/'):
-        return '.mp4'
-    return '.mp4'
-
-
-def _extract_custom_emoji_document_ids(msg) -> List[int]:
-    custom_emoji_ent_cls = getattr(types, 'MessageEntityCustomEmoji', None)
-    if custom_emoji_ent_cls is None:
-        return []
-    ids: List[int] = []
-    for ent in (getattr(msg, 'entities', None) or []):
-        if isinstance(ent, custom_emoji_ent_cls):
-            document_id = getattr(ent, 'document_id', None)
-            if document_id:
-                try:
-                    ids.append(int(document_id))
-                except Exception:
-                    pass
-    return ids
-
-
-def _guess_emoji_source_extension(media) -> str:
-    document = None
-    if isinstance(media, types.Document):
-        document = media
-    else:
-        document = getattr(media, 'document', None)
-
-    mime_type = (getattr(document, 'mime_type', '') or '').lower()
-    if mime_type == 'application/x-tgsticker':
-        return '.tgs'
-    if mime_type == 'video/webm':
-        return '.webm'
-    if mime_type == 'image/webp':
-        return '.webp'
-    if mime_type == 'image/png':
-        return '.png'
-    if mime_type == 'image/jpeg':
-        return '.jpg'
-    return '.sticker'
-
-
-def _convert_static_image_to_gif(input_path: str, output_path: str) -> None:
-    _convert_media_with_ffmpeg(input_path, output_path)
-
-
-def _convert_media_with_ffmpeg(input_path: str, output_path: str) -> None:
-    ffmpeg_path = _get_ffmpeg_path()
-    if not ffmpeg_path:
-        raise RuntimeError("缺少 FFmpeg，无法转换视频/动态表情。")
-
-    palette_path = output_path + '.palette.png'
-    vf = 'fps=15,scale=512:-1:flags=lanczos'
-    try:
-        subprocess.run(
-            [ffmpeg_path, '-y', '-i', input_path, '-vf', f'{vf},palettegen=reserve_transparent=1', palette_path],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-        subprocess.run(
-            [
-                ffmpeg_path, '-y',
-                '-i', input_path,
-                '-i', palette_path,
-                '-lavfi', f'{vf} [x]; [x][1:v] paletteuse=alpha_threshold=128',
-                '-loop', '0',
-                output_path,
-            ],
-            check=True,
-            capture_output=True,
-            text=True,
-            timeout=60,
-        )
-    except subprocess.CalledProcessError as e:
-        err_text = (e.stderr or e.stdout or '').strip()
-        tail = '\n'.join(err_text.splitlines()[-8:]) if err_text else str(e)
-        raise RuntimeError(f"FFmpeg 转换失败: {tail}") from e
-    finally:
-        try:
-            if os.path.exists(palette_path):
-                os.remove(palette_path)
-        except Exception:
-            pass
-
-
-def _convert_tgs_to_gif(input_path: str, output_path: str) -> None:
-    ffmpeg_error = ""
-    try:
-        _convert_media_with_ffmpeg(input_path, output_path)
-        if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-            return
-    except Exception as e:
-        ffmpeg_error = str(e)
-
-    converter = shutil.which('lottie_convert.py') or shutil.which('lottie_convert')
-    if not converter:
-        hint = "缺少 lottie 转换工具"
-        if ffmpeg_error:
-            hint = f"FFmpeg 也无法处理 .tgs（{ffmpeg_error}）"
-        raise RuntimeError(f"{hint}，无法转换 .tgs 动态表情。")
-
-    candidates = [
-        [converter, input_path, output_path],
-        [converter, '--gif', input_path, output_path],
-    ]
-    last_error = ''
-    for cmd in candidates:
-        try:
-            subprocess.run(cmd, check=True, capture_output=True, text=True, timeout=60)
-            if os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-                return
-        except subprocess.CalledProcessError as e:
-            last_error = (e.stderr or e.stdout or str(e)).strip()
-        except Exception as e:
-            last_error = str(e)
-    tail = '\n'.join((last_error or '未知错误').splitlines()[-8:])
-    if ffmpeg_error:
-        raise RuntimeError(f"TGS 转换失败。FFmpeg: {ffmpeg_error}；Lottie: {tail}")
-    raise RuntimeError(f"Lottie 转换失败: {tail}")
-
-
-def _convert_telegram_emoji_to_gif(input_path: str, output_path: str) -> None:
-    ext = os.path.splitext(input_path)[1].lower()
-    if ext == '.tgs':
-        _convert_tgs_to_gif(input_path, output_path)
-    elif ext in ('.webm', '.mp4', '.mov', '.mkv'):
-        _convert_media_with_ffmpeg(input_path, output_path)
-    elif ext in ('.webp', '.png', '.jpg', '.jpeg'):
-        _convert_static_image_to_gif(input_path, output_path)
-    else:
-        _convert_media_with_ffmpeg(input_path, output_path)
-
-
-async def _collect_telegram_emoji_sources(client, msg) -> List[Tuple[str, object, str]]:
-    sources: List[Tuple[str, object, str]] = []
-    media = getattr(msg, 'media', None)
-    document = getattr(media, 'document', None)
-    if _is_sticker_or_custom_emoji_document(document):
-        alt = ''
-        for attr in (getattr(document, 'attributes', None) or []):
-            alt = getattr(attr, 'alt', '') or alt
-        sources.append((alt or 'sticker', media, _guess_emoji_source_extension(media)))
-
-    custom_emoji_ids = _extract_custom_emoji_document_ids(msg)
-    if custom_emoji_ids:
-        try:
-            docs = await client(functions.messages.GetCustomEmojiDocumentsRequest(document_id=custom_emoji_ids))
-            for idx, doc in enumerate(docs or [], start=1):
-                if _is_sticker_or_custom_emoji_document(doc):
-                    sources.append((f'custom_emoji_{idx}', doc, _guess_emoji_source_extension(doc)))
-        except Exception as e:
-            downloader.log(f"获取自定义 emoji 文档失败: {e}", "warning")
-    return sources
-
-
-async def _handle_telegram_gif_to_gif_file_request(client, event) -> bool:
-    msg = event.message
-    media = getattr(msg, 'media', None)
-    document = getattr(media, 'document', None)
-    if not _is_telegram_gif_document(document) and not bool(getattr(msg, 'gif', False)):
-        return False
-
-    os.makedirs(BOT_EMOJI_GIF_DIR, exist_ok=True)
-    status_msg = await event.reply("检测到 Telegram GIF 动图，正在生成可下载的 GIF 文件...")
-    ts = int(time.time() * 1000)
-    ext = _guess_telegram_gif_source_extension(media)
-    raw_path = os.path.join(BOT_EMOJI_GIF_DIR, f'telegram_gif_{event.sender_id}_{ts}{ext}')
-    gif_path = os.path.join(BOT_EMOJI_GIF_DIR, f'telegram_gif_{event.sender_id}_{ts}.gif')
-
-    try:
-        downloaded = await client.download_media(media or msg, file=raw_path)
-        if downloaded and downloaded != raw_path:
-            raw_path = downloaded
-        if not raw_path or not os.path.exists(raw_path):
-            raise RuntimeError("下载 GIF 源文件失败")
-
-        if os.path.splitext(raw_path)[1].lower() == '.gif':
-            if os.path.abspath(raw_path) != os.path.abspath(gif_path):
-                shutil.copyfile(raw_path, gif_path)
-        else:
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                downloader.executor,
-                _convert_telegram_emoji_to_gif,
-                raw_path,
-                gif_path,
-            )
-        if not os.path.exists(gif_path) or os.path.getsize(gif_path) <= 0:
-            raise RuntimeError("GIF 文件为空或未生成")
-
-        await client.send_file(
-            event.chat_id,
-            gif_path,
-            caption="telegram_gif.gif",
-            force_document=True,
-        )
-        await status_msg.edit("✅ 已生成 GIF 动图文件，可直接下载。")
-    except Exception as e:
-        downloader.log(f"Telegram GIF 转文件失败 sender={event.sender_id}, err={e}", "warning")
-        await status_msg.edit(f"❌ GIF 动图转文件失败。\n原因: `{e}`")
-    finally:
-        for p in (raw_path, gif_path):
-            try:
-                if p and os.path.exists(p):
-                    os.remove(p)
-            except Exception:
-                pass
-    return True
-
-
-async def _handle_emoji_to_gif_request(client, event) -> bool:
-    sources = await _collect_telegram_emoji_sources(client, event.message)
-    if not sources:
-        return False
-
-    dedup_sources: List[Tuple[str, object, str]] = []
-    seen_doc_ids: Set[int] = set()
-    for label, media, ext in sources:
-        doc = media if isinstance(media, types.Document) else getattr(media, 'document', None)
-        doc_id = int(getattr(doc, 'id', 0) or 0) if doc else 0
-        if doc_id and doc_id in seen_doc_ids:
-            continue
-        if doc_id:
-            seen_doc_ids.add(doc_id)
-        dedup_sources.append((label, media, ext))
-
-    if not dedup_sources:
-        return False
-
-    os.makedirs(BOT_EMOJI_GIF_DIR, exist_ok=True)
-    status_msg = await event.reply("检测到 TG 表情，正在生成 GIF...")
-    success_count = 0
-    failed: List[str] = []
-    total = len(dedup_sources)
-
-    for idx, (label, media, ext) in enumerate(dedup_sources, start=1):
-        ts = int(time.time() * 1000)
-        raw_path = os.path.join(BOT_EMOJI_GIF_DIR, f'emoji_{event.sender_id}_{ts}_{idx}{ext}')
-        gif_path = os.path.join(BOT_EMOJI_GIF_DIR, f'emoji_{event.sender_id}_{ts}_{idx}.gif')
-        try:
-            downloaded = await client.download_media(media, file=raw_path)
-            if downloaded and downloaded != raw_path:
-                raw_path = downloaded
-            if not raw_path or not os.path.exists(raw_path):
-                raise RuntimeError("下载表情文件失败")
-
-            loop = asyncio.get_running_loop()
-            await loop.run_in_executor(
-                downloader.executor,
-                _convert_telegram_emoji_to_gif,
-                raw_path,
-                gif_path,
-            )
-            if not os.path.exists(gif_path) or os.path.getsize(gif_path) <= 0:
-                raise RuntimeError("GIF 文件为空或未生成")
-
-            caption = f"emoji_{idx}_of_{total}.gif"
-            if label and label not in ('sticker', f'custom_emoji_{idx}'):
-                caption += f" | {label}"
-            await client.send_file(
-                event.chat_id,
-                gif_path,
-                caption=caption,
-                force_document=True,
-            )
-            success_count += 1
-        except Exception as e:
-            failed.append(f"{idx}:{label or 'emoji'}:{e}")
-            downloader.log(f"表情转 GIF 失败 idx={idx}, label={label}, err={e}", "warning")
-        finally:
-            for p in (raw_path, gif_path):
-                try:
-                    if p and os.path.exists(p):
-                        os.remove(p)
-                except Exception:
-                    pass
-
-    if success_count and not failed:
-        await status_msg.edit(f"✅ 已生成 {success_count} 个 GIF，可直接下载。")
-    elif success_count and failed:
-        first = failed[0]
-        await status_msg.edit(
-            f"⚠️ 已生成 {success_count} 个 GIF，另有 {len(failed)} 个失败。\n首个失败: `{first}`"
-        )
-    else:
-        first = failed[0] if failed else "未知错误"
-        await status_msg.edit(f"❌ 表情转 GIF 失败。\n原因: `{first}`")
-    return True
-
-
 def _format_115_items(items: list, max_items: int = 12) -> str:
     lines = []
     for idx, item in enumerate(items[:max_items], start=1):
@@ -2567,245 +2361,6 @@ def _reset_115_client_cache(client=None) -> None:
         CLIENT_115_SECONDARY_COOKIE = None
 
 
-def _115_transfer_result_is_timeout(result: dict) -> bool:
-    if not isinstance(result, dict):
-        return False
-    error = str(result.get("error") or "").upper()
-    message = str(result.get("message") or "").lower()
-    timeout_errors = {
-        "TRANSFER_TIMEOUT",
-        "SHARE_RECEIVE_TIMEOUT",
-        "SHARE_SNAP_TIMEOUT",
-        "OFFLINE_TIMEOUT",
-    }
-    return error in timeout_errors or "timeout" in message or "timed out" in message or "超时" in message
-
-
-def _115_transfer_result_is_retriable_405(result: dict) -> bool:
-    if not isinstance(result, dict) or result.get("success"):
-        return False
-    error = str(result.get("error") or "").upper()
-    message = str(result.get("message") or "").lower()
-    if "405" not in message and "method not allowed" not in message:
-        return False
-    retriable_errors = {
-        "SHARE_SNAP_FAILED",
-        "SHARE_RECEIVE_FAILED",
-        "SHARE_RECEIVE_EXCEPTION",
-        "TRANSFER_EXCEPTION",
-    }
-    return (
-        error in retriable_errors
-        or "webapi.115.com/share/" in message
-        or "method not allowed" in message
-    )
-
-
-def _115_transfer_result_is_retriable_connection(result: dict) -> bool:
-    """Identify a stale/broken transport that is safe to retry with a new client.
-
-    p115client can return transport exceptions as a normal failure dictionary
-    (rather than raising them), so checking only the outer async exception is
-    not enough.  A fresh client gets a new requests/p115 session and avoids
-    reusing the socket that produced ``BrokenPipeError``.
-    """
-    if not isinstance(result, dict) or result.get("success"):
-        return False
-    error = str(result.get("error") or "").upper()
-    message = str(result.get("message") or "").lower()
-    if error not in {
-        "SHARE_SNAP_FAILED",
-        "SHARE_RECEIVE_FAILED",
-        "SHARE_RECEIVE_EXCEPTION",
-        "TRANSFER_EXCEPTION",
-    } and not message:
-        return False
-    return any(
-        marker in message
-        for marker in (
-            "broken pipe",
-            "connection reset",
-            "connection aborted",
-            "remote end closed",
-            "unexpected eof",
-            "unexpected_eof",
-            "eof occurred",
-            "connection closed",
-        )
-    )
-
-
-def _115_transfer_exception_is_retriable_connection(exc: Exception) -> bool:
-    text = f"{type(exc).__name__}: {exc}".lower()
-    return any(
-        marker in text
-        for marker in (
-            "broken pipe",
-            "connection reset",
-            "connection aborted",
-            "remote end closed",
-            "unexpected eof",
-            "unexpected_eof",
-            "eof occurred",
-            "connection closed",
-        )
-    )
-
-
-def _sanitize_115_transfer_connection_error(result: dict) -> dict:
-    """Keep low-level socket details out of Telegram-facing error messages."""
-    if not _115_transfer_result_is_retriable_connection(result):
-        return result
-    sanitized = dict(result)
-    sanitized["message"] = "115 网络连接暂时中断，自动重试仍失败，请稍后重试或手动转存。"
-    sanitized.setdefault("error", "TRANSFER_CONNECTION_FAILED")
-    return sanitized
-
-
-def _should_process_isolate_115_share(client_115, config: dict) -> bool:
-    if not Client115 or not _get_115_cookie(config):
-        return False
-    disabled = str((config or {}).get("115_transfer_process_isolation") or "").strip().lower()
-    if disabled in ("0", "false", "no", "off"):
-        return False
-    try:
-        if not isinstance(client_115, Client115):
-            return False
-    except TypeError:
-        return False
-    return "fork" in multiprocessing.get_all_start_methods()
-
-
-def _make_115_worker_result_safe(result):
-    if isinstance(result, dict):
-        try:
-            json.dumps(result, ensure_ascii=False)
-            return result
-        except Exception:
-            return {
-                "success": bool(result.get("success")),
-                "message": str(result.get("message") or "115 转存结果包含不可序列化内容"),
-                "error": str(result.get("error") or "TRANSFER_RESULT_SERIALIZE_FAILED"),
-            }
-    return {
-        "success": False,
-        "message": str(result or "115 转存返回异常"),
-        "error": "TRANSFER_RESULT_INVALID",
-    }
-
-
-def _run_115_share_transfer_worker(cookie: str, link: str, kwargs: dict, result_queue) -> None:
-    result = None
-    try:
-        if not Client115:
-            result = {
-                "success": False,
-                "message": "115 组件未安装（p115client 不可用）",
-                "error": "P115CLIENT_NOT_AVAILABLE",
-            }
-        else:
-            client = Client115(cookie=cookie)
-            result = client.receive_share_link(link, **dict(kwargs or {}))
-    except Exception as e:
-        result = {
-            "success": False,
-            "message": f"115 转存异常: {type(e).__name__}: {e}",
-            "error": "TRANSFER_EXCEPTION",
-        }
-    try:
-        result_queue.put(_make_115_worker_result_safe(result), block=False)
-    except Exception:
-        pass
-
-
-async def _receive_115_share_link_process_isolated(config: dict, link: str, timeout_seconds: int, **kwargs) -> dict:
-    cookie = _get_115_cookie(config)
-    if not cookie:
-        return {
-            "success": False,
-            "message": "未配置 115 Cookie，请先在网页配置中保存",
-            "error": "COOKIE_MISSING",
-        }
-
-    ctx = multiprocessing.get_context("fork")
-    result_queue = ctx.Queue(maxsize=1)
-    proc = ctx.Process(
-        target=_run_115_share_transfer_worker,
-        args=(cookie, link, dict(kwargs or {}), result_queue),
-        daemon=True,
-    )
-    proc.start()
-
-    result = None
-    deadline = time.monotonic() + max(1, int(timeout_seconds or 90))
-    try:
-        while time.monotonic() < deadline:
-            try:
-                result = result_queue.get_nowait()
-                break
-            except queue.Empty:
-                pass
-
-            if not proc.is_alive():
-                proc.join(timeout=0.2)
-                try:
-                    result = result_queue.get_nowait()
-                except queue.Empty:
-                    result = {
-                        "success": False,
-                        "message": f"115 转存子进程异常退出（exit={proc.exitcode}）",
-                        "error": "TRANSFER_PROCESS_EXITED",
-                    }
-                break
-
-            await asyncio.sleep(min(0.2, max(0.05, deadline - time.monotonic())))
-
-        if result is None:
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=3)
-            if proc.is_alive():
-                proc.kill()
-                proc.join(timeout=1)
-            return {
-                "success": False,
-                "message": f"115 转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
-                "error": "TRANSFER_TIMEOUT",
-            }
-
-        if proc.is_alive():
-            proc.join(timeout=1)
-            if proc.is_alive():
-                proc.terminate()
-                proc.join(timeout=3)
-            if proc.is_alive():
-                proc.kill()
-                proc.join(timeout=1)
-        return _make_115_worker_result_safe(result)
-    finally:
-        if proc.is_alive() and result is None:
-            try:
-                proc.terminate()
-                proc.join(timeout=1)
-            except Exception:
-                pass
-        try:
-            result_queue.close()
-            result_queue.join_thread()
-        except Exception:
-            pass
-
-
-async def _receive_115_share_link_threaded(client_115, link: str, timeout_seconds: int, **kwargs) -> dict:
-    loop = asyncio.get_running_loop()
-    executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="p115-share")
-    future = loop.run_in_executor(executor, lambda: client_115.receive_share_link(link, **kwargs))
-    try:
-        return await asyncio.wait_for(future, timeout=timeout_seconds)
-    finally:
-        executor.shutdown(wait=False, cancel_futures=True)
-
-
 def get_guangya_client(config: dict):
     global CLIENT_GUANGYA, CLIENT_GUANGYA_TOKEN, CLIENT_GUANGYA_REFRESH_TOKEN
     if not ClientGuangya:
@@ -2835,13 +2390,10 @@ def get_guangya_client(config: dict):
 def _save_config_to_disk(config: dict) -> None:
     """原子写回 config.json 并使 load_config 的 mtime 缓存失效。
 
-    只用于后台任务对配置的零散修补（如光鸭刷新后的 token 持久化）；
+    只用于后台任务对配置的零散修补（如光鸭刷新后的 token 持久化、/movie 申请）；
     Web 配置页仍走 app.py 自己的保存路径。
     """
-    tmp_path = CONFIG_FILE + ".tmp"
-    with open(tmp_path, "w", encoding="utf-8") as f:
-        json.dump(config, f, ensure_ascii=False, indent=2)
-    os.replace(tmp_path, CONFIG_FILE)
+    _atomic_write_text(CONFIG_FILE, json.dumps(config, ensure_ascii=False, indent=2))
     _LOAD_CONFIG_CACHE["signature"] = None
     _LOAD_CONFIG_CACHE["config"] = None
 
@@ -2908,434 +2460,8 @@ async def _guangya_token_refresh_loop():
             logger.warning("光鸭周期续期任务异常: %s", exc)
 
 
-def _get_115_transfer_timeout(config: dict) -> int:
-    for key in ("115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
-        try:
-            value = int((config or {}).get(key) or 0)
-        except Exception:
-            value = 0
-        if value > 0:
-            return max(20, min(300, value))
-    return 90
-
-
-def _get_115_share_api_timeout(config: dict, transfer_timeout_seconds: int) -> int:
-    for key in ("115_share_api_timeout_seconds", "share_115_api_timeout_seconds"):
-        try:
-            value = int((config or {}).get(key) or 0)
-        except Exception:
-            value = 0
-        if value > 0:
-            return max(10, min(600, value))
-    try:
-        return max(10, min(30, int(transfer_timeout_seconds) - 10))
-    except Exception:
-        return 30
-
-
-def _get_guangya_transfer_timeout(config: dict) -> int:
-    for key in ("guangya_transfer_timeout_seconds", "115_transfer_timeout_seconds", "transfer_115_timeout_seconds"):
-        try:
-            value = int((config or {}).get(key) or 0)
-        except Exception:
-            value = 0
-        if value > 0:
-            return max(20, min(300, value))
-    return 90
-
-
-def _get_guangya_recheck_delays(config: dict) -> list:
-    """光鸭转存成功后的延迟复查秒数列表。
-
-    分享方经常「先发更新公告、后把文件放进分享」，首次转存可能只拿到旧文件。
-    默认 180 秒后按原链接复查一次；逗号分隔可配多次（如 "180,600"）；
-    配 0 或留空字符串显式关闭。单次延迟限制在 30~3600 秒。
-    """
-    raw = str((config or {}).get("guangya_transfer_recheck_delays", "180") or "").strip()
-    if not raw or raw == "0":
-        return []
-    delays = []
-    for part in raw.split(","):
-        part = part.strip()
-        if not part:
-            continue
-        try:
-            seconds = int(float(part))
-        except (TypeError, ValueError):
-            continue
-        if seconds > 0:
-            delays.append(max(30, min(3600, seconds)))
-    return delays
-
-
-def _walk_guangya_share_file_ids(client_guangya, link: str, max_depth: int = 3) -> tuple:
-    """遍历分享内全部叶子文件，返回 (file_id 集合, 错误信息)。同步阻塞，须放进线程调用。"""
-    try:
-        share_id, code = client_guangya.parse_share_link(link)
-        if not share_id:
-            return set(), "未识别到有效的光鸭分享 ID"
-        token, err = client_guangya._share_access_token(share_id, code)
-        if err:
-            return set(), err
-        collected = set()
-
-        def _walk(parent_id: str, depth: int) -> str:
-            if depth > max_depth:
-                return ""
-            items, walk_err = client_guangya._share_files_list(token, parent_id=parent_id)
-            if walk_err:
-                return walk_err
-            for item in items:
-                if item.get("is_dir"):
-                    sub_err = _walk(item.get("id"), depth + 1)
-                    if sub_err:
-                        return sub_err
-                else:
-                    file_id = str(item.get("id") or "").strip()
-                    if file_id:
-                        collected.add(file_id)
-            return ""
-
-        err = _walk("", 0)
-        if err:
-            return set(), err
-        return collected, ""
-    except Exception as exc:  # 防御：分享接口任何异常都不应炸掉主流程
-        return set(), str(exc)
-
-
 # 同一链接只允许一个进行中的复查任务，避免并发复查把同一文件恢复出 "name (1).mp4" 副本
 _GUANGYA_RECHECK_TASKS: dict = {}
-
-
-async def _guangya_transfer_recheck_loop(client_guangya, config: dict, link: str,
-                                         folder_name: str, base_cid: str,
-                                         snapshot_ids: set, delays: list) -> None:
-    """按 delays 依次复查分享，只恢复快照之后新出现的文件。
-
-    不能用整链重转：symedia 归档后会搬走并删除目标文件夹，整链重转会把旧集
-    全部拉回待归档，造成权重守卫重复拦截、不归档目录堆积。这里改为「分享
-    快照差集」——首轮转存后记录分享内全部文件 ID，复查时只恢复差集，
-    无新增则零动作，天然幂等。
-    """
-    known = set(snapshot_ids)
-    try:
-        for delay in delays:
-            await asyncio.sleep(delay)
-            try:
-                current_ids, err = await asyncio.to_thread(
-                    _walk_guangya_share_file_ids, client_guangya, link)
-                if err:
-                    logger.warning("Guangya recheck list failed link=%s err=%s", link, err)
-                    continue
-                new_ids = sorted(current_ids - known)
-                if not new_ids:
-                    logger.info("Guangya recheck: no new files link=%s (share has %d files)",
-                                link, len(current_ids))
-                    continue
-                logger.info("Guangya recheck: %d new file(s) in share link=%s, restoring",
-                            len(new_ids), link)
-
-                def _restore_new_files():
-                    folder_id = str(base_cid or "").strip()
-                    if folder_name:
-                        # symedia 归档后会删掉空标题文件夹，这里幂等重建
-                        folder_id, ferr = client_guangya.ensure_folder_path(
-                            folder_name, parent_id=base_cid)
-                        if ferr or not folder_id:
-                            return {"success": False, "message": ferr or "重建标题文件夹失败"}
-                    res = client_guangya.receive_share_link(
-                        link, target_cid=folder_id, file_ids=new_ids, accept_all=True)
-                    if isinstance(res, dict) and res.get("success") and folder_name:
-                        try:
-                            res["rename"] = client_guangya.rename_files_with_title(
-                                folder_id, folder_name)
-                        except Exception as exc:
-                            res["rename"] = {"renamed": 0, "error": str(exc)}
-                    return res
-
-                result = await asyncio.to_thread(_restore_new_files)
-                if isinstance(result, dict) and result.get("success"):
-                    known.update(new_ids)
-                    rename = result.get("rename") or {}
-                    logger.info(
-                        "Guangya recheck restore done link=%s folder=%r files=%d "
-                        "rename(renamed=%s skipped=%s conflicts=%s failed=%s)",
-                        link, folder_name, len(new_ids),
-                        rename.get("renamed", "-"), rename.get("skipped", "-"),
-                        rename.get("conflicts", "-"), rename.get("failed", "-"),
-                    )
-                else:
-                    logger.warning(
-                        "Guangya recheck restore failed link=%s message=%s",
-                        link, (result or {}).get("message") if isinstance(result, dict) else result)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception("Guangya recheck error link=%s", link)
-    finally:
-        _GUANGYA_RECHECK_TASKS.pop(link, None)
-
-
-def _schedule_guangya_transfer_recheck(client_guangya, config: dict, link: str,
-                                       kwargs: dict, result: dict) -> None:
-    """光鸭转存成功后调度延迟复查（分享方文件晚到的竞态自愈）。"""
-    delays = _get_guangya_recheck_delays(config)
-    if not delays:
-        return
-    folder_name = str((result or {}).get("folder_name") or kwargs.get("folder_name") or "").strip()
-    base_cid = str(kwargs.get("target_cid") or "").strip()
-    if not folder_name or not base_cid:
-        # 仅「按消息标题建文件夹」模式支持复查（该模式才有去重与文件夹重建保障）
-        return
-    existing = _GUANGYA_RECHECK_TASKS.get(link)
-    if existing is not None and not existing.done():
-        logger.info("Guangya recheck already running link=%s, skip scheduling", link)
-        return
-    try:
-        loop = asyncio.get_running_loop()
-    except RuntimeError:
-        return
-
-    async def _prepare_and_run():
-        snapshot, err = await asyncio.to_thread(
-            _walk_guangya_share_file_ids, client_guangya, link)
-        if err:
-            logger.warning("Guangya recheck snapshot failed link=%s err=%s; recheck skipped",
-                           link, err)
-            return
-        logger.info("Guangya recheck scheduled link=%s snapshot=%d files delays=%s",
-                    link, len(snapshot), delays)
-        await _guangya_transfer_recheck_loop(
-            client_guangya, config, link, folder_name, base_cid, snapshot, delays)
-
-    task = loop.create_task(_prepare_and_run())
-    _GUANGYA_RECHECK_TASKS[link] = task
-
-
-def _get_115_share_snap_max_attempts(config: dict) -> int:
-    """分享列表读取的最大尝试次数（含首次），超时/连接抖动才重试，默认 2（重试 1 次）。"""
-    try:
-        value = int((config or {}).get("115_share_snap_max_attempts") or 0)
-    except Exception:
-        value = 0
-    if value > 0:
-        return max(1, min(4, value))
-    return 2
-
-
-def _get_share_folder_clean_config(config: dict) -> dict:
-    raw = config.get('share_folder_clean') if isinstance(config, dict) and isinstance(config.get('share_folder_clean'), dict) else {}
-    def _flag(value, default=True):
-        if value is None:
-            return default
-        if isinstance(value, bool):
-            return value
-        return str(value).strip().lower() in ('true', '1', 'on', 'yes')
-    return {
-        "enabled": _flag(raw.get('enabled'), True),
-        "append_year": _flag(raw.get('append_year'), True),
-    }
-
-
-def _clean_received_115_share_folders_sync(config: dict, target_cid: str, items: list, clean_override: str = '') -> list:
-    """115 分享转存成功后，清洗目标目录下刚收到的顶层文件夹名。
-
-    clean_override: 'on' 强制开 / 'off' 强制关 / '' 跟随全局配置。
-    返回 [(old_name, new_name), ...]。任何失败只记日志，绝不抛异常影响转存结果。
-    """
-    renames = []
-    try:
-        if share_folder_cleaner is None:
-            return renames
-        override = str(clean_override or '').strip().lower()
-        if override == 'off':
-            return renames
-        clean_cfg = _get_share_folder_clean_config(config)
-        if override != 'on' and not clean_cfg.get("enabled"):
-            return renames
-        cid = str(target_cid or "").strip()
-        if not cid:
-            return renames
-        dir_names = []
-        for item in items or []:
-            if isinstance(item, dict) and item.get('is_dir'):
-                name = str(item.get('name') or '').strip()
-                if name and name not in dir_names:
-                    dir_names.append(name)
-        if not dir_names:
-            return renames
-        client, err = get_115_client(config)
-        if client is None:
-            logger.warning("share folder clean skipped: %s", err)
-            return renames
-        listed = client.list_folder_items(cid, limit=1150)
-        if not listed.get('success'):
-            logger.warning("share folder clean list failed cid=%s: %s", cid, listed.get('message'))
-            return renames
-        existing = [it for it in (listed.get('items') or []) if isinstance(it, dict)]
-        existing_names = {str(it.get('name') or '') for it in existing}
-        tmdb_key = share_folder_cleaner.resolve_tmdb_api_key(config if isinstance(config, dict) else {})
-        for name in dir_names:
-            entry = next(
-                (it for it in existing if it.get('is_dir') and str(it.get('name') or '') == name),
-                None,
-            )
-            if not entry:
-                continue
-            try:
-                new_name = share_folder_cleaner.build_clean_folder_name(
-                    name,
-                    tmdb_api_key=tmdb_key,
-                    append_year=clean_cfg.get("append_year"),
-                )
-            except Exception:
-                logger.exception("share folder clean build name failed: %s", name)
-                continue
-            if not new_name or new_name == name or new_name in existing_names:
-                continue
-            result = client.rename_item(entry.get('id'), new_name)
-            if isinstance(result, dict) and result.get('success'):
-                logger.info("share folder renamed: %s -> %s (cid=%s)", name, new_name, cid)
-                renames.append((name, new_name))
-                existing_names.discard(name)
-                existing_names.add(new_name)
-            else:
-                logger.warning(
-                    "share folder rename failed: %s -> %s: %s",
-                    name, new_name, (result or {}).get('message') if isinstance(result, dict) else result,
-                )
-    except Exception:
-        logger.exception("share folder clean failed")
-    return renames
-
-
-async def _post_clean_115_share_folders(config: dict, kwargs: dict, result: dict, clean_override: str = '') -> dict:
-    if not isinstance(result, dict) or not result.get('success'):
-        return result
-    try:
-        renames = await asyncio.to_thread(
-            _clean_received_115_share_folders_sync,
-            config,
-            (kwargs or {}).get('target_cid'),
-            result.get('items'),
-            clean_override,
-        )
-    except Exception:
-        logger.exception("share folder clean hook failed")
-        return result
-    if renames:
-        result = dict(result)
-        suffix = "；目录已改名: " + ", ".join(f"{old}→{new}" for old, new in renames)
-        result['message'] = str(result.get('message') or '').rstrip('；。') + suffix
-        result['folder_renames'] = [{"old": old, "new": new} for old, new in renames]
-    return result
-
-
-async def _receive_115_share_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
-    timeout_seconds = _get_115_transfer_timeout(config)
-    kwargs.setdefault("api_timeout_seconds", _get_115_share_api_timeout(config, timeout_seconds))
-    kwargs.setdefault("share_snap_max_attempts", _get_115_share_snap_max_attempts(config))
-    # 目录名清洗的频道级覆盖（'on'/'off'/'')，内部消费，不能传给 115 接口
-    clean_override = str(kwargs.pop('share_folder_clean_override', '') or '').strip().lower()
-    if clean_override not in ('on', 'off'):
-        clean_override = ''
-
-    async def _receive_once(active_client):
-        if _should_process_isolate_115_share(active_client, config):
-            return await _receive_115_share_link_process_isolated(
-                config,
-                link,
-                timeout_seconds,
-                **kwargs,
-            )
-        return await _receive_115_share_link_threaded(
-            active_client,
-            link,
-            timeout_seconds,
-            **kwargs,
-        )
-
-    try:
-        result = await _receive_once(client_115)
-        if _115_transfer_result_is_timeout(result):
-            _reset_115_client_cache(client_115)
-            logger.warning(
-                "115 share receive returned timeout result error=%s link=%s",
-                result.get("error") if isinstance(result, dict) else "",
-                link,
-            )
-        elif _115_transfer_result_is_retriable_405(result):
-            _reset_115_client_cache(client_115)
-            logger.warning(
-                "115 share receive returned HTTP 405; resetting cached client and retrying once error=%s link=%s",
-                result.get("error") if isinstance(result, dict) else "",
-                link,
-            )
-            retry_client, retry_error = get_115_client(config)
-            if retry_client is not None:
-                result = await _receive_once(retry_client)
-                if _115_transfer_result_is_timeout(result) or _115_transfer_result_is_retriable_405(result):
-                    _reset_115_client_cache(retry_client)
-            elif retry_error:
-                logger.warning("115 share receive retry skipped: %s", retry_error)
-        elif _115_transfer_result_is_retriable_connection(result):
-            _reset_115_client_cache(client_115)
-            logger.warning(
-                "115 share receive returned a broken connection; resetting cached client and retrying once error=%s link=%s",
-                result.get("error") if isinstance(result, dict) else "",
-                link,
-            )
-            retry_client, retry_error = get_115_client(config)
-            if retry_client is not None:
-                result = await _receive_once(retry_client)
-                if (
-                    _115_transfer_result_is_timeout(result)
-                    or _115_transfer_result_is_retriable_405(result)
-                    or _115_transfer_result_is_retriable_connection(result)
-                ):
-                    _reset_115_client_cache(retry_client)
-            elif retry_error:
-                logger.warning("115 share receive connection retry skipped: %s", retry_error)
-        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(result), clean_override)
-    except asyncio.TimeoutError:
-        _reset_115_client_cache(client_115)
-        logger.warning("115 share receive timed out after %ss link=%s", timeout_seconds, link)
-        return {
-            "success": False,
-            "message": f"115 转存超时（{timeout_seconds}秒），链接已解析，请稍后重试或手动转存。",
-            "error": "TRANSFER_TIMEOUT",
-        }
-    except Exception as exc:
-        if _115_transfer_exception_is_retriable_connection(exc):
-            _reset_115_client_cache(client_115)
-            logger.warning(
-                "115 share receive raised a broken connection; resetting cached client and retrying once link=%s",
-                link,
-            )
-            retry_client, retry_error = get_115_client(config)
-            if retry_client is not None:
-                try:
-                    retry_result = await _receive_once(retry_client)
-                    if isinstance(retry_result, dict):
-                        if (
-                            _115_transfer_result_is_timeout(retry_result)
-                            or _115_transfer_result_is_retriable_405(retry_result)
-                            or _115_transfer_result_is_retriable_connection(retry_result)
-                        ):
-                            _reset_115_client_cache(retry_client)
-                        return await _post_clean_115_share_folders(config, kwargs, _sanitize_115_transfer_connection_error(retry_result), clean_override)
-                except Exception as retry_exc:
-                    logger.warning("115 share receive connection retry failed link=%s: %s", link, retry_exc)
-            elif retry_error:
-                logger.warning("115 share receive connection retry skipped: %s", retry_error)
-        _reset_115_client_cache(client_115)
-        logger.exception("115 share receive failed link=%s", link)
-        return {
-            "success": False,
-            "message": "115 转存异常，请稍后重试或手动转存。",
-            "error": "TRANSFER_EXCEPTION",
-        }
 
 
 async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict, link: str, **kwargs) -> dict:
@@ -3410,125 +2536,6 @@ async def _receive_guangya_share_link_with_timeout(client_guangya, config: dict,
         }
 
 
-def _extract_share_item_ids(items: list) -> List[str]:
-    item_ids: List[str] = []
-    seen: Set[str] = set()
-    for item in items or []:
-        raw_id = None
-        if isinstance(item, dict):
-            raw_id = (
-                item.get('id')
-                or item.get('file_id')
-                or item.get('fid')
-                or item.get('fileid')
-                or item.get('cid')
-            )
-        else:
-            raw_id = (
-                getattr(item, 'id', None)
-                or getattr(item, 'file_id', None)
-                or getattr(item, 'fid', None)
-                or getattr(item, 'fileid', None)
-                or getattr(item, 'cid', None)
-            )
-        file_id = str(raw_id or '').strip()
-        if file_id and file_id not in seen:
-            item_ids.append(file_id)
-            seen.add(file_id)
-    return item_ids
-
-
-async def _receive_share_link_auto_all(receiver, client, config: dict, link: str, **kwargs) -> dict:
-    receive_kwargs = dict(kwargs)
-    receive_kwargs['accept_all'] = True
-    result = await receiver(client, config, link, **receive_kwargs)
-    if not result.get('need_select'):
-        return result
-
-    item_ids = _extract_share_item_ids(result.get('items') or [])
-    if not item_ids:
-        return result
-
-    retry_kwargs = dict(kwargs)
-    retry_kwargs['file_ids'] = item_ids
-    retry_kwargs['accept_all'] = False
-    logger.info("Share link returned selectable items; retrying transfer for all %s items link=%s", len(item_ids), link)
-    retry_result = await receiver(client, config, link, **retry_kwargs)
-    if retry_result.get('success') and result.get('items') and not retry_result.get('items'):
-        retry_result['items'] = result.get('items')
-    return retry_result
-
-
-async def _receive_115_share_link_auto_all(client_115, config: dict, link: str, **kwargs) -> dict:
-    return await _receive_share_link_auto_all(
-        _receive_115_share_link_with_timeout,
-        client_115,
-        config,
-        link,
-        **kwargs,
-    )
-
-
-async def _receive_guangya_share_link_auto_all(client_guangya, config: dict, link: str, **kwargs) -> dict:
-    return await _receive_share_link_auto_all(
-        _receive_guangya_share_link_with_timeout,
-        client_guangya,
-        config,
-        link,
-        **kwargs,
-    )
-
-
-async def _receive_115_offline_link_with_timeout(client_115, config: dict, link: str, **kwargs) -> dict:
-    timeout_seconds = _get_115_transfer_timeout(config)
-    method = getattr(client_115, 'receive_offline_link', None)
-    if method is None:
-        return {
-            "success": False,
-            "message": "当前 115 组件不支持离线任务接口，请更新后重试。",
-            "error": "OFFLINE_NOT_AVAILABLE",
-        }
-    try:
-        task = asyncio.to_thread(method, link, **kwargs)
-    except AttributeError:
-        loop = asyncio.get_running_loop()
-        task = loop.run_in_executor(None, lambda: method(link, **kwargs))
-    try:
-        result = await asyncio.wait_for(task, timeout=timeout_seconds)
-        if isinstance(result, dict) and result.get('error') in ('OFFLINE_TIMEOUT', 'OFFLINE_EXCEPTION', 'OFFLINE_ADD_EXCEPTION'):
-            _reset_115_client_cache(client_115)
-        return result
-    except asyncio.TimeoutError:
-        _reset_115_client_cache(client_115)
-        logger.warning("115 offline add timed out after %ss link=%s", timeout_seconds, link)
-        return {
-            "success": False,
-            "message": f"115 离线任务添加超时（{timeout_seconds}秒），请稍后重试或手动添加。",
-            "error": "OFFLINE_TIMEOUT",
-        }
-    except Exception:
-        logger.exception("115 offline add failed link=%s", link)
-        return {
-            "success": False,
-            "message": "115 离线任务添加异常，请稍后重试或手动添加。",
-            "error": "OFFLINE_EXCEPTION",
-        }
-
-
-def _is_115_offline_quota_exceeded(result: dict) -> bool:
-    """Detect 115 cloud-download quota exhaustion from an offline-add result."""
-    if not isinstance(result, dict) or result.get('success'):
-        return False
-    parts = [str(result.get('message') or '')]
-    response = result.get('response')
-    if isinstance(response, dict):
-        data = response.get('data') if isinstance(response.get('data'), dict) else {}
-        parts.append(str(data.get('error_msg') or data.get('message') or ''))
-        parts.append(str(response.get('error_msg') or response.get('message') or ''))
-    blob = ' '.join(parts).lower()
-    return any(marker in blob for marker in ('配额', '额度', 'quota', '云下载次数', '次数已用完'))
-
-
 _115_OFFLINE_QUOTA_STATE_FILE = os.path.join(CONFIG_DIR, '115_offline_quota_state.json')
 _115_OFFLINE_QUOTA_STATE_CACHE = None
 
@@ -3554,211 +2561,12 @@ def _save_115_offline_quota_state(state: dict) -> None:
     global _115_OFFLINE_QUOTA_STATE_CACHE
     _115_OFFLINE_QUOTA_STATE_CACHE = dict(state)
     try:
-        with open(_115_OFFLINE_QUOTA_STATE_FILE, 'w', encoding='utf-8') as f:
-            json.dump(_115_OFFLINE_QUOTA_STATE_CACHE, f, ensure_ascii=False)
+        _atomic_write_text(
+            _115_OFFLINE_QUOTA_STATE_FILE,
+            json.dumps(_115_OFFLINE_QUOTA_STATE_CACHE, ensure_ascii=False),
+        )
     except Exception:
         logger.warning("failed to persist 115 offline quota state", exc_info=True)
-
-
-def _mark_115_offline_quota_exhausted(account: str) -> None:
-    state = _load_115_offline_quota_state()
-    today = time.strftime('%Y-%m-%d')
-    if state.get(account) != today:
-        state[account] = today
-        _save_115_offline_quota_state(state)
-        logger.warning("115 offline quota marked exhausted today account=%s", account)
-
-
-def _clear_115_offline_quota_exhausted(account: str) -> None:
-    state = _load_115_offline_quota_state()
-    if account in state:
-        state.pop(account, None)
-        _save_115_offline_quota_state(state)
-        logger.info("115 offline quota exhaustion mark cleared account=%s", account)
-
-
-def _offline_quota_exhausted_today(account: str) -> bool:
-    return _load_115_offline_quota_state().get(account) == time.strftime('%Y-%m-%d')
-
-
-def _pick_offline_start_client(config: dict, preferred: str = 'primary'):
-    """Pick the starting 115 client for offline adds.
-
-    Skips an account whose quota was already exhausted today (once per day the
-    preferred account is probed again, so a monthly quota reset self-heals).
-    Returns (client, account_label, err_msg).
-    """
-    other = 'primary' if preferred == 'secondary' else 'secondary'
-    if _offline_quota_exhausted_today(preferred):
-        cookie = _get_115_secondary_cookie(config) if other == 'secondary' else _get_115_cookie(config)
-        if cookie:
-            client, err_msg = (get_115_secondary_client(config) if other == 'secondary' else get_115_client(config))
-            if client:
-                logger.info("115 offline: %s quota was exhausted today, starting directly on %s", preferred, other)
-                return client, other, ''
-    if preferred == 'secondary':
-        client, err_msg = get_115_secondary_client(config)
-    else:
-        client, err_msg = get_115_client(config)
-    return client, preferred, err_msg
-
-
-async def _receive_115_offline_with_account_failover(client_115, account_label: str, config: dict, link: str, alt_target_cid: str = '', **kwargs):
-    """Add an offline task; on quota exhaustion retry once with the alternate 115 account.
-
-    `alt_target_cid`, when non-empty, replaces target_cid for the failover attempt
-    (secondary account may have its own directory tree).
-    Returns (result, account_label, failed_over, client_used).
-    """
-    result = await _receive_115_offline_link_with_timeout(client_115, config, link, **kwargs)
-    if not _is_115_offline_quota_exceeded(result):
-        if isinstance(result, dict) and result.get('success'):
-            _clear_115_offline_quota_exhausted(account_label)
-        return result, account_label, False, client_115
-    _mark_115_offline_quota_exhausted(account_label)
-    if account_label == 'secondary':
-        alt_client, alt_err = get_115_client(config)
-        alt_label = 'primary'
-    else:
-        alt_client, alt_err = get_115_secondary_client(config)
-        alt_label = 'secondary'
-    if not alt_client:
-        logger.info("115 offline quota exhausted on %s account; no alternate account available (%s)", account_label, alt_err)
-        return result, account_label, False, client_115
-    logger.warning("115 offline quota exhausted on %s account, failing over to %s", account_label, alt_label)
-    alt_kwargs = dict(kwargs)
-    if alt_target_cid:
-        alt_kwargs['target_cid'] = alt_target_cid
-    alt_result = await _receive_115_offline_link_with_timeout(alt_client, config, link, **alt_kwargs)
-    if isinstance(alt_result, dict) and alt_result.get('success'):
-        _clear_115_offline_quota_exhausted(alt_label)
-    elif _is_115_offline_quota_exceeded(alt_result):
-        _mark_115_offline_quota_exhausted(alt_label)
-    return alt_result, alt_label, True, alt_client
-
-
-async def _receive_hdhive_resolved_link(client_115, config: dict, link: str, **kwargs) -> dict:
-    """Route a resolved HDHive link to 115 share receive or 115 offline add."""
-    link_type = _resource_link_type(link)
-    alt_target_cid = kwargs.pop('alt_target_cid', '')
-    explicit_cid = kwargs.pop('explicit_cid', '')
-    cid_token = (kwargs.pop('cid_token', '') or '').strip()
-    # 目录名清洗的频道级覆盖只在分享转存分支有效，不能漏进离线接口
-    clean_override = kwargs.pop('share_folder_clean_override', '')
-    if link_type in ('ed2k', 'magnet'):
-        start_preferred = _route_token_preferred_account(cid_token, config, 'primary')
-        start_client, start_account, _err = _pick_offline_start_client(config, start_preferred)
-        if start_client:
-            client_115 = start_client
-        else:
-            start_account = start_preferred
-        if cid_token:
-            resolved = _resolve_115_cid_token(cid_token, config, start_account)
-            if resolved:
-                kwargs['target_cid'] = resolved
-            elif not _normalize_115_cid(cid_token).isdigit():
-                # 别名在该账号无映射：落该账号默认目录，配合秒传回流
-                kwargs['target_cid'] = _offline_account_default_cid(config, start_account) or (kwargs.get('target_cid') or '')
-            alt_target_cid = _route_alt_target_cid(config, start_account, cid_token, kwargs.get('target_cid') or '')
-        elif start_account != 'primary' and not explicit_cid:
-            kwargs['target_cid'] = _offline_account_default_cid(config, start_account) or (kwargs.get('target_cid') or '')
-            alt_target_cid = _offline_alt_target_cid(config, start_account, kwargs['target_cid'], '')
-        # 影巢解析结果常把一整季 ed2k 拼成一段多行文本；115 单链接接口只认第一条，
-        # 必须拆开后逐条提交，每集一个云下载任务。
-        resources = _extract_direct_resource_links_from_text(link)
-        resources = [r for r in resources if _resource_link_type(r) in ('ed2k', 'magnet')]
-        if len(resources) <= 1:
-            result, account_label, failed_over, _client = await _receive_115_offline_with_account_failover(
-                client_115,
-                start_account,
-                config,
-                link,
-                alt_target_cid=alt_target_cid,
-                **kwargs,
-            )
-            if isinstance(result, dict):
-                result['offline_account'] = account_label
-            if failed_over and isinstance(result, dict) and account_label == 'secondary':
-                note = str(result.get('message') or '')
-                if result.get('success'):
-                    result['message'] = (note + '（主账号配额不足，已切换副账号）').strip()
-            return result
-        added = 0
-        duplicated = 0
-        failures = []
-        failover_count = 0
-        cur_client = client_115
-        cur_account = start_account
-        for one_link in resources:
-            one_result, account_label, failed_over, result_client = await _receive_115_offline_with_account_failover(
-                cur_client,
-                cur_account,
-                config,
-                one_link,
-                alt_target_cid=alt_target_cid,
-                **kwargs,
-            )
-            if failed_over:
-                failover_count += 1
-                cur_client = result_client or cur_client
-                cur_account = account_label
-            if one_result.get('success'):
-                added += 1
-            elif _is_115_offline_duplicate(one_result):
-                duplicated += 1
-            else:
-                failures.append((_offline_link_display_name(one_link), _friendly_115_offline_error(one_result)))
-        total = len(resources)
-        summary = {
-            'total': total,
-            'added': added,
-            'duplicated': duplicated,
-            'failed': len(failures),
-            'failover_count': failover_count,
-            'account': cur_account,
-            'failures': failures[:5],
-        }
-        if not failures:
-            message = f'✅ 离线任务已添加：{added} 条'
-            if duplicated:
-                message += f'，已存在 {duplicated} 条'
-            return {
-                'success': True,
-                'message': message,
-                'offline_multi': summary,
-                'offline_account': cur_account,
-            }
-        reason_counts = {}
-        for _name, reason in failures:
-            reason_counts[reason] = reason_counts.get(reason, 0) + 1
-        top_reasons = '；'.join(
-            f'{reason}（{count} 条）' if count > 1 else reason
-            for reason, count in list(reason_counts.items())[:3]
-        )
-        message = f'新增 {added} 条'
-        if duplicated:
-            message += f'，已存在 {duplicated} 条'
-        message += f'，失败 {len(failures)} 条：{top_reasons}'
-        return {
-            'success': False,
-            'message': message,
-            'error': 'OFFLINE_MULTI_PARTIAL' if (added or duplicated) else 'OFFLINE_ADD_FAILED',
-            'offline_multi': summary,
-            'offline_account': cur_account,
-        }
-    if link_type == '115':
-        return await _receive_115_share_link_auto_all(
-            client_115,
-            config,
-            link,
-            share_folder_clean_override=clean_override,
-            **kwargs,
-        )
-    return {
-        "success": False,
-        "message": "影巢解析结果不是可转存的 115、ed2k 或 magnet 链接。",
-        "error": "HDHIVE_RESOLVED_LINK_UNSUPPORTED",
-    }
 
 
 def _extract_bot_id_from_token(bot_token: str) -> Optional[int]:
@@ -3928,15 +2736,16 @@ def merge_cookies_logic(existing_path, new_path):
             try: os.remove(validated_existing_path)
             except Exception: pass
 
-    # 3. Write Merged Result
+    # 3. Write Merged Result atomically so concurrent yt-dlp runs never see a partial cookies.txt
     try:
-        with open(existing_path, 'w', encoding='utf-8') as f:
-            f.write("# Netscape HTTP Cookie File\n")
-            f.write(f"# Updated by bot_monitor.py at {time.strftime('%Y-%m-%d %H:%M:%S')}\n\n")
-            for line in existing_cookies_lines:
-                f.write(line + "\n")
-            for line in new_cookies_lines:
-                f.write(line + "\n")
+        merged_lines = [
+            "# Netscape HTTP Cookie File",
+            f"# Updated by bot_monitor.py at {time.strftime('%Y-%m-%d %H:%M:%S')}",
+            "",
+            *existing_cookies_lines,
+            *new_cookies_lines,
+        ]
+        _atomic_write_text(existing_path, "\n".join(merged_lines) + "\n")
         
         # Cleanup temp new
         if validated_new_path != new_path and os.path.exists(validated_new_path):
@@ -4130,12 +2939,16 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
             if result.get('need_select'):
                 items = result.get('items') or []
                 if items:
-                    PENDING_115_SHARE_SECONDARY[sender_id] = {
-                        'link': share_link,
-                        'items': items,
-                        'target_cid': target_cid,
-                        'movie_title': message_title,
-                    }
+                    _store_pending_share(
+                        PENDING_115_SHARE_SECONDARY,
+                        sender_id,
+                        {
+                            'link': share_link,
+                            'items': items,
+                            'target_cid': target_cid,
+                            'movie_title': message_title,
+                        },
+                    )
                     await event.reply(
                         "分享链接包含多个项目，请回复序号或发送 “all/全部”\n\n"
                         + _format_115_items(items)
@@ -4386,8 +3199,7 @@ async def main():
         })
         cfg["resource_requests"] = resource_requests
         try:
-            with open(CONFIG_FILE, "w", encoding="utf-8") as f:
-                json.dump(cfg, f, indent=4, ensure_ascii=False)
+            _save_config_to_disk(cfg)
             await event.reply(f"🎬 **影视资源申请已提交**\n名称: {title}\n状态: 排队中...\n\n系统搜索完成后将给您发送结果。")
             logger.info(f"Bot: Added resource request '{title}' via /movie command.")
         except Exception as e:
