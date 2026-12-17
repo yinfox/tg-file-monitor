@@ -142,9 +142,8 @@ def collect_changes_since(ref: str, cwd: Path = ROOT_DIR) -> List[str]:
         low = subj.lower()
         if any(low.startswith(prefix) for prefix in _SKIP_RELEASE_PREFIXES):
             continue
-        if "[skip release]" in low:
-            continue
-        if subj in seen:
+        subj = re.sub(r"\s*\[skip release\]\s*", " ", subj, flags=re.IGNORECASE).strip()
+        if not subj or subj in seen:
             continue
         seen.add(subj)
         changes.append(subj)
