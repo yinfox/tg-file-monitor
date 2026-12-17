@@ -305,11 +305,13 @@ class PlayAccount115:
                 _pp().logger.debug("[PlayProxy:%s] 清理目录 cid 缓存失败(%s): %s", self.name, key, exc)
 
     def _peek_dir_cid(self, rel_dir: str):
-        """仅查询缓存（内存或磁盘），不触发列目录；无缓存返回 None。"""
+        """仅查询缓存（内存或磁盘），不触发列目录；无缓存或为不存在负缓存返回 None。"""
         key = rel_dir.strip("/").lower()
         hit = self._dir_cid_cache.get(key)
-        if hit is not None:
+        if hit:
             return hit
+        if hit == "":
+            return None
         if self._dir_store:
             try:
                 ent = self._dir_store.get(self.name, key)
@@ -386,8 +388,17 @@ class PlayAccount115:
             return "0"
         cache_key = rel_dir.lower()
         cached = self._dir_cid_cache.get(cache_key)
+        if cached == "":
+            return None
         if cached is not None:
             return cached
+        parts = rel_dir.split("/")
+        # 若任一祖先目录在内存中已有「不存在」负缓存（如无媒体库的播放小号没有「电影/电视剧」顶层目录），
+        # 直接 0 API 毫秒返回 None，避免每次换片都重复列根目录并触发节流等待
+        for idx in range(1, len(parts)):
+            anc_key = "/".join(parts[:idx]).lower()
+            if self._dir_cid_cache.get(anc_key) == "":
+                return None
         # 内存 miss 回查磁盘：容器重启后冷启动免逐级列目录
         if self._dir_store:
             try:
@@ -399,7 +410,6 @@ class PlayAccount115:
                 self._dir_cid_cache.set(cache_key, cid, max(60, int(remain)))
                 return cid
 
-        parts = rel_dir.split("/")
         # 从最深父前缀往上找已有缓存，同库换剧直接从父目录续查、免从根目录 "0" 重列
         cid = "0"
         start_idx = 0
@@ -415,13 +425,18 @@ class PlayAccount115:
         for idx in range(start_idx, len(parts)):
             part = parts[idx]
             parent_rel = "/".join(parts[:idx])
-            item = self._find_child(cid, part, want_dir=True, parent_rel=parent_rel, cache_ttl=ttl)
+            state = {}
+            item = self._find_child(cid, part, want_dir=True, _state=state, parent_rel=parent_rel, cache_ttl=ttl)
             if not item:
                 # 若从已缓存的中间前缀续查失败（中间目录可能被删/重建），回退从根目录重查一次
                 if start_idx > 0 and idx == start_idx:
                     stale_prefix = "/".join(parts[:start_idx])
                     self._invalidate_dir_cid(stale_prefix)
                     return self.resolve_dir_cid(rel_dir, ttl=ttl)
+                # 仅在 API 正常返回（非 405/网络报错）时写入 300s 内存负缓存，不落盘
+                if not state.get("dir_invalid"):
+                    missing_key = "/".join(parts[:idx + 1]).lower()
+                    self._dir_cid_cache.set(missing_key, "", 300)
                 return None
             cid = str(item["id"])
             prefix_key = "/".join(parts[:idx + 1]).lower()

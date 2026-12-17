@@ -305,11 +305,15 @@ class Client115:
         # fs_files（读目录）接口被 115 风控后进入冷却；冷却期内避免再调用，
         # 否则持续刷会延长风控。monotonic 时间戳，0 表示未风控。
         self._fs_files_405_until = 0.0
-    
+        # 115 上传凭证（user_id, user_key）内存缓存（30 分钟），避免每次跨号秒传重复打 upload_key
+        self._upload_cred_lock = threading.Lock()
+        self._upload_cred_cache = None
+
     def set_cookie(self, cookie: str):
         """设置Cookie"""
         self.cookie = cookie
         self._reset_requests_session()
+        self._invalidate_upload_credentials_cache()
         
         # 更新p115client的cookie
         self.p115_client_init_error = ""
@@ -475,11 +479,34 @@ class Client115:
                 f"（{_P115_API_CALL_TIMEOUT_SECONDS}秒）: {exc}"
             ) from exc
 
-    def _resolve_upload_credentials(self, *, verbose: bool = False) -> Dict[str, Any]:
+    def _invalidate_upload_credentials_cache(self):
+        lock = getattr(self, '_upload_cred_lock', None)
+        if lock is not None:
+            with lock:
+                self._upload_cred_cache = None
+        else:
+            self._upload_cred_cache = None
+
+    def _resolve_upload_credentials(self, *, verbose: bool = False, force_refresh: bool = False) -> Dict[str, Any]:
         """
-        获取上传凭证（先 upload_key，再 upload_info 回退）。
+        获取上传凭证（先 upload_key，再 upload_info 回退），成功后缓存 30 分钟。
         upload_key/upload_info 抛异常时也会转成错误结果，避免直接中断流程。
         """
+        if not force_refresh:
+            cached = getattr(self, '_upload_cred_cache', None)
+            if cached and len(cached) == 4:
+                c_uid, c_key, c_src, c_exp = cached
+                if c_key and time.monotonic() < c_exp:
+                    return {
+                        'user_id': c_uid,
+                        'user_key': c_key,
+                        'credential_source': c_src,
+                        'last_credential_error': None,
+                        'key_result': None,
+                        'info_result': None,
+                        'from_cache': True,
+                    }
+
         credential_source = 'upload_key'
         key_result = self._call_upload_credential_api('upload_key', app='android')
         if verbose:
@@ -504,6 +531,15 @@ class Client115:
             else:
                 last_credential_error = info_result
 
+        if user_key:
+            entry = (user_id, user_key, credential_source, time.monotonic() + 1800.0)
+            lock = getattr(self, '_upload_cred_lock', None)
+            if lock is not None:
+                with lock:
+                    self._upload_cred_cache = entry
+            else:
+                self._upload_cred_cache = entry
+
         return {
             'user_id': user_id,
             'user_key': user_key,
@@ -511,6 +547,7 @@ class Client115:
             'last_credential_error': last_credential_error,
             'key_result': key_result,
             'info_result': info_result,
+            'from_cache': False,
         }
 
     def _build_upload_init_payload(
@@ -784,6 +821,32 @@ class Client115:
                 user_key=user_key,
                 range_reader=range_reader,
             )
+
+            # 若使用了缓存的上传凭证且初始化失败（未复用且未进入正常状态 1/2），自动刷新凭证重试一次
+            if (
+                credential_result.get('from_cache')
+                and (
+                    not isinstance(init_result, dict)
+                    or (not init_result.get('reuse') and init_result.get('status') not in (1, 2))
+                )
+            ):
+                self._invalidate_upload_credentials_cache()
+                refreshed = self._resolve_upload_credentials(verbose=True, force_refresh=True)
+                new_uid = refreshed.get('user_id', '')
+                new_key = refreshed.get('user_key', '')
+                if new_key:
+                    user_id = new_uid
+                    user_key = new_key
+                    init_result = self._run_upload_init_with_credentials(
+                        file_name=file_name,
+                        file_size=file_size,
+                        file_sha1=file_sha1,
+                        target=target,
+                        file_path=file_path,
+                        user_id=user_id,
+                        user_key=user_key,
+                        range_reader=range_reader,
+                    )
 
             print(f"[初始化结果] {json.dumps(init_result, ensure_ascii=False, indent=2)}")
 

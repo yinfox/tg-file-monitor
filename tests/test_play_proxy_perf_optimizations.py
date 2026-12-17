@@ -357,3 +357,115 @@ def test_probe_guangya_speed_uses_pooled_http_get_with_connect_timeout():
 
     assert kbps is not None and kbps > 0
     assert seen_kwargs["timeout"] == (5, 15)
+
+
+def test_playback_info_senplayer_isplayback_false_with_mediasourceid_triggers_prewarm():
+    """SenPlayer 点播发 IsPlayback=false&MediaSourceId=mediasource_xxx 时必须触发异步预热。"""
+    import json
+
+    mgr = pp.PlayProxyManager.__new__(pp.PlayProxyManager)
+    mgr._item_path_cache = pp._TTLCache()
+    mgr._playback_info_prewarm_cache = pp._TTLCache()
+    mgr._playback_info_prewarm_sem = threading.BoundedSemaphore(4)
+    mgr._stop_event = threading.Event()
+    mgr.config = {"prewarm_playback_info": True}
+
+    called = threading.Event()
+    recorded = []
+
+    def fake_resolve(server_conf, item_id, user_agent="", meta=None, media_source_id="", client_ip=""):
+        recorded.append((item_id, user_agent, media_source_id))
+        called.set()
+        return "https://cdn.example/video.mkv"
+
+    mgr.resolve_play_url = fake_resolve
+
+    payload = json.dumps({
+        "MediaSources": [{"Id": "mediasource_1207229", "Path": "/CloudNAS/115open/电视剧/火场追凶/S01E01.mkv"}]
+    }).encode("utf-8")
+    server_conf = {
+        "name": "emby小号",
+        "switch": True,
+        "host": "http://192.168.5.7:8096",
+        "api_key": "k",
+        "filepath_mapping": "/CloudNAS/115open => 小号@5 > 大猫丸@5 > 主号",
+    }
+    resp = MagicMock(status_code=200)
+    resp.headers = {"Content-Type": "application/json", "Content-Length": str(len(payload))}
+    resp.content = payload
+
+    with patch.object(pp, "_http_request", return_value=resp):
+        res = pp.handle_emby_request(
+            mgr, server_conf, "POST",
+            "/emby/Items/1207229/PlaybackInfo?UserId=u1&IsPlayback=false&AutoOpenLiveStream=false&MediaSourceId=mediasource_1207229",
+            {"User-Agent": "SenPlayer/6.4.99"},
+            client_ip="223.64.140.252",
+        )
+    assert b"".join(res["response"].iter_content()) == payload
+    assert called.wait(timeout=2.0)
+    assert recorded == [("1207229", "SenPlayer/6.4.99", "mediasource_1207229")]
+
+
+def test_115_resolve_dir_cid_negative_caches_missing_ancestor_dir():
+    """无媒体库小号查不到顶层目录后应写负缓存，后续同库换片 0 次列目录；API 异常不写负缓存。"""
+    acct = pp.PlayAccount115.__new__(pp.PlayAccount115)
+    acct.name = "小号"
+    acct._dir_cid_cache = pp._TTLCache()
+    acct._dir_store = None
+    acct._pace_lock = None
+    acct.client = MagicMock()
+    acct.client.list_folder_items.return_value = {
+        "success": True,
+        "items": [{"id": "99", "name": "RediaPlay", "is_dir": True}],
+    }
+
+    assert acct.resolve_dir_cid("电影/国产电影/功夫女足") is None
+    assert acct.client.list_folder_items.call_count == 1
+    # 祖先目录「电影」已负缓存，后续查同顶层下其他影片 0 次 API 调用
+    assert acct.resolve_dir_cid("电影/国产电影/特立独行") is None
+    assert acct.resolve_dir_cid("电影/欧美电影/黑客帝国") is None
+    assert acct.client.list_folder_items.call_count == 1
+
+    # API 异常（success=False）不得写负缓存，下次可正常重试
+    acct.client.list_folder_items.side_effect = [
+        {"success": False, "message": "405"},
+        {"success": True, "items": [{"id": "77", "name": "电视剧", "is_dir": True}]},
+    ]
+    assert acct.resolve_dir_cid("电视剧") is None
+    assert acct.resolve_dir_cid("电视剧") == "77"
+
+
+def test_client115_upload_credentials_cached_and_refreshed_on_init_failure():
+    """Client115 缓存 upload_key 30 分钟；若缓存凭证触发初始化失败则自动清缓存刷新重试一次。"""
+    from app.api_115 import Client115
+
+    c = Client115.__new__(Client115)
+    c.cookie = "UID=1; CID=2; SEID=3"
+    c.p115_client = MagicMock()
+    c._upload_cred_lock = threading.Lock()
+    c._upload_cred_cache = None
+
+    c.p115_client.upload_key.side_effect = [
+        {"state": True, "data": {"userid": "u1", "userkey": "KEY_OLD"}},
+        {"state": True, "data": {"userid": "u1", "userkey": "KEY_NEW"}},
+    ]
+    c.p115_client.upload_init.side_effect = [
+        {"status": 2, "pickcode": "pc1", "fileid": 11},
+        {"status": 2, "pickcode": "pc2", "fileid": 22},
+        {"status": 0, "errno": 99, "statusmsg": "key expired"},
+        {"status": 2, "pickcode": "pc3", "fileid": 33},
+    ]
+
+    r1 = c.check_file_exists("A" * 40, 1024, "a.mkv", target="U_1_999")
+    assert r1["success"] and r1["can_transfer"] and r1["pickcode"] == "pc1"
+    assert c.p115_client.upload_key.call_count == 1
+
+    # 第二次直接命中 upload_key 缓存，不再调 upload_key
+    r2 = c.check_file_exists("B" * 40, 2048, "b.mkv", target="U_1_999")
+    assert r2["success"] and r2["can_transfer"] and r2["pickcode"] == "pc2"
+    assert c.p115_client.upload_key.call_count == 1
+
+    # 第三次模拟旧 key 失效 -> 自动清缓存重拉 upload_key 并重试 upload_init 成功
+    r3 = c.check_file_exists("C" * 40, 4096, "c.mkv", target="U_1_999")
+    assert r3["success"] and r3["can_transfer"] and r3["pickcode"] == "pc3"
+    assert c.p115_client.upload_key.call_count == 2

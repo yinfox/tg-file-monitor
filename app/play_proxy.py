@@ -1075,6 +1075,8 @@ class PlayProxyManager:
         # PlaybackInfo 拦截预热去重缓存与并发上限护栏（最多 4 个并发后台预热，避免线程膨胀）
         self._playback_info_prewarm_cache = _TTLCache()
         self._playback_info_prewarm_sem = threading.BoundedSemaphore(4)
+        # 优先级链「有文件源账号」提示缓存：(候选元组, 顶层目录) -> 上次命中的账号名
+        self._priority_holder_hint = _TTLCache()
         # 客户端异常高频刷流检测（5 分钟不同影片数告警，仅日志不拦截正常观影）
         self._client_burst_lock = threading.Lock()
         self._client_cold_items = {}   # actor_key -> [(ts, item_id)...]
@@ -1503,14 +1505,17 @@ class PlayProxyManager:
                                        media_source_id: str = "", is_playback: bool = True) -> bool:
         """拦截 /PlaybackInfo 响应：立即预填 item 路径缓存，并在真实点播意图下异步预热云盘定位与直链。
 
-        - IsPlayback=false（仅浏览详情页拉音轨/字幕列表）只填 _item_path_cache，不触发云盘 API，防止误刷风控；
-        - 真实点播意图下，若命中云盘路径映射，则在受并发护栏保护的后台线程提前跑 resolve_play_url，
-          播放器随后发起 /stream 时直接命中 _url_cache 或合并进同一 Singleflight，显著压低冷启 302 耗时。
+        - 仅浏览详情页且未指定具体版本（IsPlayback=false 且无 MediaSourceId）时只填 _item_path_cache；
+        - 真实点播意图（IsPlayback!=false，或像 SenPlayer 一样带明确 MediaSourceId=...）且命中云盘映射时，
+          在受并发护栏保护的后台线程提前跑 resolve_play_url，播放器随后发起 /stream 时直接命中 _url_cache
+          或合并进同一 Singleflight，显著压低冷启 302 耗时。
         """
         target_ms_id, target_path = self.prime_item_paths_from_playback_info(
             server_conf, item_id, payload_bytes, preferred_ms_id=media_source_id,
         )
-        if not is_playback or not target_path:
+        # 兼容 SenPlayer 等客户端：点播放时发 IsPlayback=false&MediaSourceId=mediasource_xxx
+        has_explicit_ms = bool(str(media_source_id or "").strip())
+        if (not is_playback and not has_explicit_ms) or not target_path:
             return False
         cfg = getattr(self, "config", None) or {}
         if not cfg.get("prewarm_playback_info", _PREWARM_PLAYBACK_INFO_DEFAULT):
@@ -1541,17 +1546,25 @@ class PlayProxyManager:
         if sem is not None and not sem.acquire(blocking=False):
             return False
 
+        logger.info("[PlayProxy] PlaybackInfo 异步预热触发: item=%s msid=%s", item_id, target_ms_id or "-")
+
         def _worker():
+            t0 = time.monotonic()
             try:
                 stop_ev = getattr(self, "_stop_event", None)
                 if stop_ev is not None and stop_ev.is_set():
                     return
-                self.resolve_play_url(
+                url = self.resolve_play_url(
                     server_conf, item_id, user_agent=user_agent,
                     meta={"_is_prewarm": True},
                     media_source_id=target_ms_id,
                     client_ip=norm_ip,
                 )
+                if url:
+                    logger.info(
+                        "[PlayProxy] PlaybackInfo 异步预热完成: item=%s 耗时=%.0fms",
+                        item_id, (time.monotonic() - t0) * 1000.0,
+                    )
             except Exception as exc:
                 logger.debug("[PlayProxy] PlaybackInfo 异步预热跳过(item=%s): %s", item_id, exc)
             finally:
@@ -1938,14 +1951,25 @@ class PlayProxyManager:
                 return None
             return self._emit_115_url(src, [], meta, rel_path, user_agent, out_meta, client_ip=client_ip)
 
-        # 找一个有文件的账号作为秒传源
+        # 找一个有文件的账号作为秒传源：优先查上次在该顶层目录下命中的账号，避免每次先空扫无库小号
+        top_dir = str(rel_path or "").strip("/").split("/", 1)[0].lower()
+        hint_cache = getattr(self, "_priority_holder_hint", None)
+        hint_key = (tuple(c.name for c in candidates), top_dir)
+        hinted_name = hint_cache.get(hint_key) if hint_cache is not None else None
+        if hinted_name:
+            holder_probe_order = sorted(candidates, key=lambda c: 0 if c.name == hinted_name else 1)
+        else:
+            holder_probe_order = candidates
+
         holder = holder_meta = None
-        for src in candidates:
+        for src in holder_probe_order:
             if not src.available:
                 continue
             meta = src.locate_file(rel_path)
             if meta:
                 holder, holder_meta = src, meta
+                if hint_cache is not None:
+                    hint_cache.set(hint_key, src.name, 1800)
                 break
         if holder is None:
             logger.warning("[PlayProxy] 所有账号均未找到文件: %s", rel_path)
@@ -2005,14 +2029,25 @@ class PlayProxyManager:
 
         counts = self._account_concurrency(server_conf)
 
-        # 找一个有文件的账号作为秒传源
+        # 找一个有文件的账号作为秒传源：优先查上次在该顶层目录下命中的账号，避免每次先空扫无库小号
+        top_dir = str(rel_path or "").strip("/").split("/", 1)[0].lower()
+        hint_cache = getattr(self, "_priority_holder_hint", None)
+        hint_key = (tuple(c.name for c in candidates), top_dir)
+        hinted_name = hint_cache.get(hint_key) if hint_cache is not None else None
+        if hinted_name:
+            holder_probe_order = sorted(candidates, key=lambda c: 0 if c.name == hinted_name else 1)
+        else:
+            holder_probe_order = candidates
+
         holder = holder_meta = None
-        for src in candidates:
+        for src in holder_probe_order:
             if not src.available:
                 continue
             meta = src.locate_file(rel_path)
             if meta:
                 holder, holder_meta = src, meta
+                if hint_cache is not None:
+                    hint_cache.set(hint_key, src.name, 1800)
                 break
         if holder is None:
             logger.warning("[PlayProxy] 所有账号均未找到文件: %s", rel_path)
