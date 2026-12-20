@@ -2826,6 +2826,8 @@ from app.services.emby_poster_service import (
     _emby_poster_source_is_playable,
     _emby_select_series_poster_source,
     _emby_select_folder_poster_source,
+    _emby_poster_folder_local_directory,
+    _emby_prune_empty_poster_folder,
     _emby_poster_read_strm_target,
     _emby_poster_stream_urls,
     _emby_poster_media_inputs,

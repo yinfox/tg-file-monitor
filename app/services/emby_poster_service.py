@@ -678,6 +678,82 @@ def _emby_select_folder_poster_source(
     return picked, detail_err
 
 
+_EMBY_EMPTY_FOLDER_VIDEO_EXTS = {
+    ".strm", ".mp4", ".mkv", ".avi", ".mov", ".wmv", ".ts", ".m2ts", ".m4v",
+    ".rmvb", ".rm", ".flv", ".webm", ".mpg", ".mpeg", ".vob", ".iso", ".3gp",
+    ".f4v", ".mts", ".divx", ".asf", ".dat",
+}
+_EMBY_EMPTY_FOLDER_RESIDUAL_EXTS = {
+    ".jpg", ".jpeg", ".png", ".webp", ".gif", ".bmp", ".tbn",
+    ".nfo", ".bif", ".srt", ".ass", ".ssa", ".vtt", ".sub",
+}
+
+
+def _emby_poster_folder_local_directory(target_item: dict, emby_cfg: Optional[dict]) -> Tuple[str, str]:
+    media_path = _emby_poster_storage_path(target_item)
+    if not media_path:
+        return "", "Emby 未返回文件夹路径"
+    for candidate in _app()._emby_poster_sidecar_candidates(media_path, emby_cfg):
+        directory = os.path.normpath(str(candidate.get("path") or "").strip())
+        if directory and os.path.isdir(directory):
+            return directory, ""
+    return "", "本机未找到该文件夹目录"
+
+
+def _emby_prune_empty_poster_folder(target_item: dict, emby_cfg: Optional[dict] = None) -> Tuple[bool, str]:
+    """删除无任何视频/strm 的空壳文件夹（仅剩封面图、nfo 等残留）。
+
+    只处理 Emby 已确认无可播视频的混合库 Folder，删除前在本机重新核对：
+    目录内不能有视频文件、符号链接、未知后缀文件，且不能是挂载点或过浅路径。
+    返回 (是否已删除, 说明)。
+    """
+    if str((target_item or {}).get("Type") or "").strip() != "Folder":
+        return False, "目标不是文件夹"
+    directory, err = _app()._emby_poster_folder_local_directory(target_item, emby_cfg)
+    if not directory:
+        return False, err or "本机未找到该文件夹目录"
+    try:
+        if os.path.islink(directory) or os.path.ismount(directory):
+            return False, "目录是符号链接或挂载点，拒绝删除"
+    except OSError as exc:
+        return False, f"检查目录失败：{exc}"
+    parts = [part for part in os.path.abspath(directory).split(os.sep) if part]
+    if len(parts) < 3:
+        return False, "目录层级过浅，拒绝删除"
+
+    files = []
+    subdirs = []
+    try:
+        for root, dirnames, filenames in os.walk(directory, followlinks=False):
+            for name in dirnames:
+                full = os.path.join(root, name)
+                if os.path.islink(full):
+                    return False, "目录内含符号链接，拒绝删除"
+                subdirs.append(full)
+            for name in filenames:
+                full = os.path.join(root, name)
+                if os.path.islink(full):
+                    return False, "目录内含符号链接，拒绝删除"
+                ext = os.path.splitext(name)[1].lower()
+                if ext in _EMBY_EMPTY_FOLDER_VIDEO_EXTS:
+                    return False, "目录内仍有视频文件，未删除"
+                if ext not in _EMBY_EMPTY_FOLDER_RESIDUAL_EXTS:
+                    return False, f"目录内存在未知文件（{name[:40]}），未删除"
+                files.append(full)
+    except OSError as exc:
+        return False, f"读取目录失败：{exc}"
+
+    try:
+        for path in files:
+            os.remove(path)
+        for path in sorted(subdirs, key=len, reverse=True):
+            os.rmdir(path)
+        os.rmdir(directory)
+    except OSError as exc:
+        return False, f"删除空目录失败：{exc}"
+    return True, f"已删除无视频空目录：{directory}"
+
+
 def _emby_poster_read_strm_target(path: str) -> str:
     file_path = str(path or "").strip()
     if not file_path or not file_path.lower().endswith(".strm") or not os.path.isfile(file_path):

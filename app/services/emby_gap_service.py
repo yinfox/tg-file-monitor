@@ -2432,11 +2432,29 @@ def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
     if not preview:
         preview_err = preview_err or '截帧失败'
         terminal = _app()._is_terminal_poster_candidate_error(preview_err)
+        item_type = str(item.get('Type') or '').strip()
+        # 混合库 Folder 没有任何可播视频时属于空壳残留（目录空或只剩图片、nfo），
+        # 不是需要人工处理的故障：静默跳过不写 WARN；开启“移除失效媒体”时顺手清掉空目录。
+        if item_type == 'Folder' and '没有可用于截帧' in preview_err:
+            guard.finish_item(candidate.get('id'), preview_err, terminal=True)
+            candidate['_terminal_failure'] = True
+            removed = False
+            note = preview_err
+            if cfg.get('poster_scheduler_remove_dead_items'):
+                removed, note = _app()._emby_prune_empty_poster_folder(
+                    item, runtime.get('emby_cfg') or {})
+                if removed:
+                    candidate['_removed'] = True
+            _app()._append_emby_manage_log([_app()._emby_manage_log_line(
+                'INFO', 'poster_scheduler',
+                '已跳过并删除无视频空文件夹' if removed else '已跳过无视频文件夹',
+                item_id=item.get('Id'), title=item.get('Name'), err=note)])
+            return False
         # 自动移除仅针对“媒体文件本身已不存在/损坏”的错误，且只删电影条目。
         # 剧集/文件夹的失败往往只是某一分集坏了，删整个条目会误伤整季内容。
         if (cfg.get('poster_scheduler_remove_dead_items') and terminal
                 and _app()._emby_dead_media_error(preview_err)
-                and str(item.get('Type') or '').strip() == 'Movie'):
+                and item_type == 'Movie'):
             deleted, delete_err = _app()._emby_delete_item(
                 runtime['base_url'], runtime['api_key'], str(item.get('Id') or ''),
                 user_id=runtime.get('user_id') or '',
