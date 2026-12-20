@@ -65,6 +65,25 @@
 {% if not file_attention and file_monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
 {% if not bot_attention and bot_monitor_status == '运行中' %}{% set healthy.total = healthy.total + 1 %}{% endif %}
 {% if scheduler.get('enabled') and not scheduler_attention %}{% set healthy.total = healthy.total + 1 %}{% endif %}
+{% set pp = play_proxy_summary or {} %}
+{% set pp_enabled = pp.get('enabled', False) %}
+{% set pp_state_label = pp.get('state_label', '未启用') %}
+{% set pp_state_tone = pp.get('state_tone', 'warning') %}
+{% set pp_servers = pp.get('servers') or [] %}
+{% set pp_servers_ok = pp.get('servers_ok', 0) %}
+{% set pp_servers_total = pp.get('servers_total', 0) %}
+{% set pp_accounts = pp.get('accounts') or [] %}
+{% set pp_accounts_ok = pp.get('accounts_ok', 0) %}
+{% set pp_accounts_total = pp.get('accounts_total', 0) %}
+{% set pp_active_plays = pp.get('active_plays', 0) %}
+{% set pp_cache_alive = pp.get('cache_alive', 0) %}
+{% set pp_cache_entries = pp.get('cache_entries', 0) %}
+{% set pp_copies_count = pp.get('play_copies_count', 0) %}
+{% set pp_redirect_24h = pp.get('redirect_24h', 0) %}
+{% set pp_blocked_24h = pp.get('blocked_24h', 0) %}
+{% set pp_last = pp.get('last_access') %}
+{% set pp_state_cls = 'is-danger' if pp_state_tone == 'danger' else ('is-warning' if pp_state_tone != 'ok' else '') %}
+{% set pp_note_cls = 'is-danger' if pp_state_tone == 'danger' else ('is-warning' if (not pp_enabled or pp_state_tone != 'ok') else '') %}
 
 <div class="home-dashboard">
     <header class="home-topbar">
@@ -106,6 +125,11 @@
                 <div class="hero-metric-label">监控任务</div>
                 <div class="hero-metric-value">{{ task_count }}</div>
             </div>
+            <a href="{{ url_for('playback_proxy_page') }}" class="hero-metric hero-metric-link" id="heroProxyMetric" title="302 播放代理：{{ pp_state_label }} · 入口 {{ pp_servers_ok }}/{{ pp_servers_total }} · 账号 {{ pp_accounts_ok }}/{{ pp_accounts_total }}">
+                <div class="hero-metric-label">302 播放代理</div>
+                <div class="hero-metric-value{% if not pp_enabled %} is-text-val{% endif %}" id="heroProxyValue">{% if pp_enabled %}{{ pp_servers_ok }}<small>/{{ pp_servers_total }}</small>{% else %}未启用{% endif %}</div>
+                <div class="hero-metric-note{% if pp_note_cls %} {{ pp_note_cls }}{% endif %}" id="heroProxyNote">{% if not pp_enabled %}前往配置{% elif pp_active_plays > 0 %}在播 {{ pp_active_plays }} 路{% elif pp_state_tone != 'ok' %}{{ pp_state_label }}{% else %}24h {{ pp_redirect_24h }} 次{% endif %}</div>
+            </a>
         </div>
 
         <div class="hero-trend {% if not hero_trend.get('has_data') %}is-empty{% endif %}" aria-label="{{ activity_window_label }}服务日志活动趋势，共 {{ hero_trend.get('total', 0) }} 条">
@@ -117,9 +141,16 @@
                         <stop offset="1" stop-color="#ad99ff" stop-opacity="0"/>
                     </linearGradient>
                 </defs>
+                {% if hero_trend.get('smooth_path') %}
+                {% if hero_trend.get('has_data') %}<path class="hero-trend-area" d="{{ hero_trend.get('smooth_area_path', '') }}"/>{% endif %}
+                <path class="hero-trend-line" d="{{ hero_trend.get('smooth_path', '') }}"/>
+                {% if hero_trend.get('has_data') and hero_trend.get('peak_x') %}<circle class="hero-trend-dot" cx="{{ hero_trend.get('peak_x') }}" cy="{{ hero_trend.get('peak_y') }}" r="3.2"/>{% endif %}
+                {% else %}
                 {% if hero_trend.get('has_data') %}<polygon points="{{ hero_trend.get('area_points', '') }}"/>{% endif %}
                 <polyline points="{{ hero_trend.get('points', '') }}"/>
+                {% endif %}
             </svg>
+            {% if hero_trend.get('start_label') %}<div class="hero-trend-axis"><span>{{ hero_trend.get('start_label') }}</span><span>{{ hero_trend.get('end_label') }}</span></div>{% endif %}
             {% if not hero_trend.get('has_data') %}<span class="trend-empty-label">暂无数据</span>{% endif %}
         </div>
 
@@ -158,8 +189,14 @@
             <div class="service-primary is-text" title="{{ auth_status }}">{{ auth_status }}</div>
             <div class="service-caption {% if auth_attention %}is-danger{% endif %}" title="{{ tg_last_activity_compact }}">{% if auth_attention %}需重新认证{% else %}队列 {{ download_queue_size }}{% if download_queue_max %}/{{ download_queue_max }}{% endif %}{% endif %}</div>
             <div class="service-chart {% if not tg_trend.get('has_data') %}is-empty{% endif %}" aria-label="Telegram {{ activity_window_label }}成功转发 {{ tg_trend.get('total', 0) }} 条消息" title="消息转发趋势 · {{ activity_window_label }} · {{ tg_trend.get('total', 0) }} 条">
+                {% if tg_trend.get('bars') %}
+                <div class="sc-head"><span>{{ activity_window_label }}</span><span class="sc-stat">{% if tg_trend.get('has_data') %}{{ tg_trend.get('total', 0) }} 条 · 峰 {{ tg_trend.get('peak', 0) }}{% else %}无活动{% endif %}</span></div>
+                <div class="sc-bars">{% for b in tg_trend.get('bars') %}<span class="sc-bar{% if b.v %} is-active{% endif %}{% if b.p %} is-peak{% endif %}" title="{{ b.t }} · {{ b.v }} 条"><i{% if b.v %} style="height:{{ b.h }}%"{% endif %}></i></span>{% endfor %}</div>
+                <div class="sc-axis"><span>{{ tg_trend.get('start_label', '') }}</span><span>{{ tg_trend.get('end_label', '') }}</span></div>
+                {% else %}
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if tg_trend.get('has_data') %}<polygon points="{{ tg_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ tg_trend.get('points', '') }}"/></svg>
                 {% if not tg_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
+                {% endif %}
             </div>
             <div class="service-meta">
                 <div class="service-actions">
@@ -184,8 +221,14 @@
             <div class="service-primary">{{ task_count }}<small> 任务</small></div>
             <div class="service-caption {% if file_attention %}is-danger{% endif %}" title="{{ file_last_blocked_reason_compact }}">{% if file_attention or file_blocked_total %}拦截 {{ file_blocked_total }} 次{% else %}风控{{ '已开' if risk_enabled else '已关' }}{% endif %}</div>
             <div class="service-chart {% if not file_trend.get('has_data') %}is-empty{% endif %}" aria-label="文件同步 {{ activity_window_label }}日志活动 {{ file_trend.get('total', 0) }} 条">
+                {% if file_trend.get('bars') %}
+                <div class="sc-head"><span>{{ activity_window_label }}</span><span class="sc-stat">{% if file_trend.get('has_data') %}{{ file_trend.get('total', 0) }} 条 · 峰 {{ file_trend.get('peak', 0) }}{% else %}无活动{% endif %}</span></div>
+                <div class="sc-bars">{% for b in file_trend.get('bars') %}<span class="sc-bar{% if b.v %} is-active{% endif %}{% if b.p %} is-peak{% endif %}" title="{{ b.t }} · {{ b.v }} 条"><i{% if b.v %} style="height:{{ b.h }}%"{% endif %}></i></span>{% endfor %}</div>
+                <div class="sc-axis"><span>{{ file_trend.get('start_label', '') }}</span><span>{{ file_trend.get('end_label', '') }}</span></div>
+                {% else %}
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if file_trend.get('has_data') %}<polygon points="{{ file_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ file_trend.get('points', '') }}"/></svg>
                 {% if not file_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
+                {% endif %}
             </div>
             <div class="service-meta">
                 <div class="service-actions">
@@ -206,8 +249,14 @@
             <div class="service-primary">{{ bot_trend.get('total', 0) }}<small> 消息</small></div>
             <div class="service-caption {% if bot_last_error != '暂无' %}is-danger{% endif %}" title="{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}">{% if bot_last_error != '暂无' %}{{ bot_last_error_short }}{% else %}待发 {{ bot_queue }}{% endif %}</div>
             <div class="service-chart {% if not bot_trend.get('has_data') %}is-empty{% endif %}" aria-label="Bot {{ activity_window_label }}处理消息 {{ bot_trend.get('total', 0) }} 条" title="Bot 消息处理趋势 · {{ activity_window_label }} · {{ bot_trend.get('total', 0) }} 条">
+                {% if bot_trend.get('bars') %}
+                <div class="sc-head"><span>{{ activity_window_label }}</span><span class="sc-stat">{% if bot_trend.get('has_data') %}{{ bot_trend.get('total', 0) }} 条 · 峰 {{ bot_trend.get('peak', 0) }}{% else %}无活动{% endif %}</span></div>
+                <div class="sc-bars">{% for b in bot_trend.get('bars') %}<span class="sc-bar{% if b.v %} is-active{% endif %}{% if b.p %} is-peak{% endif %}" title="{{ b.t }} · {{ b.v }} 条"><i{% if b.v %} style="height:{{ b.h }}%"{% endif %}></i></span>{% endfor %}</div>
+                <div class="sc-axis"><span>{{ bot_trend.get('start_label', '') }}</span><span>{{ bot_trend.get('end_label', '') }}</span></div>
+                {% else %}
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if bot_trend.get('has_data') %}<polygon points="{{ bot_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ bot_trend.get('points', '') }}"/></svg>
                 {% if not bot_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
+                {% endif %}
             </div>
             <div class="service-meta">
                 <div class="service-actions">
@@ -227,13 +276,90 @@
             <div class="service-primary">{% if 'all' in drama_sources %}全部{% else %}{{ drama_source_count }}<small> 来源</small>{% endif %}</div>
             <div class="service-caption {% if scheduler_attention %}is-danger{% endif %}" title="{{ scheduler_last_result_compact }}">{% if scheduler_attention %}{{ scheduler_last_result_short }}{% else %}下次 {{ scheduler_next_run_short }}{% endif %}</div>
             <div class="service-chart {% if not drama_trend.get('has_data') %}is-empty{% endif %}" aria-label="追剧调度 {{ drama_window_label }}执行 {{ drama_trend.get('total', 0) }} 次" title="调度执行趋势 · {{ drama_window_label }} · {{ drama_trend.get('total', 0) }} 次">
+                {% if drama_trend.get('bars') %}
+                <div class="sc-head"><span>{{ drama_window_label }}</span><span class="sc-stat">{% if drama_trend.get('has_data') %}{{ drama_trend.get('total', 0) }} 次 · 峰 {{ drama_trend.get('peak', 0) }}{% else %}无活动{% endif %}</span></div>
+                <div class="sc-bars">{% for b in drama_trend.get('bars') %}<span class="sc-bar{% if b.v %} is-active{% endif %}{% if b.p %} is-peak{% endif %}" title="{{ b.t }} · {{ b.v }} 次"><i{% if b.v %} style="height:{{ b.h }}%"{% endif %}></i></span>{% endfor %}</div>
+                <div class="sc-axis"><span>{{ drama_trend.get('start_label', '') }}</span><span>{{ drama_trend.get('end_label', '') }}</span></div>
+                {% else %}
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if drama_trend.get('has_data') %}<polygon points="{{ drama_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ drama_trend.get('points', '') }}"/></svg>
                 {% if not drama_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
+                {% endif %}
             </div>
             <div class="service-meta">
                 <div class="service-actions"><a class="service-action" href="{{ url_for('drama_calendar_settings') }}">配置</a><a class="service-action" href="{{ url_for('drama_calendar_log') }}">日志</a></div>
             </div>
         </article>
+    </section>
+
+    <section class="home-panel proxy-banner" id="homeProxyBanner" data-enabled="{{ '1' if pp_enabled else '0' }}" data-redirect24h="{{ pp_redirect_24h }}" data-status-url="{{ url_for('api_playback_proxy_status') }}" aria-label="302 播放代理状态">
+        <div class="proxy-banner-main">
+            <div class="proxy-banner-head">
+                <span class="proxy-banner-icon"><i class="bi bi-play-btn-fill"></i></span>
+                <span class="proxy-banner-title">302 播放代理</span>
+                <span class="service-state{% if pp_state_cls %} {{ pp_state_cls }}{% endif %}" id="homeProxyState"><i class="bi bi-circle-fill"></i>{{ pp_state_label }}</span>
+            </div>
+            <div class="proxy-banner-stats">
+                <div class="proxy-stat">
+                    <span class="proxy-stat-label">入口</span>
+                    <span class="proxy-stat-val" id="homeProxyServersVal">{{ pp_servers_ok }}<small>/{{ pp_servers_total }}</small></span>
+                </div>
+                <div class="proxy-stat">
+                    <span class="proxy-stat-label">账号</span>
+                    <span class="proxy-stat-val" id="homeProxyAccountsVal">{{ pp_accounts_ok }}<small>/{{ pp_accounts_total }}</small></span>
+                </div>
+                <div class="proxy-stat">
+                    <span class="proxy-stat-label">在播</span>
+                    <span class="proxy-stat-val" id="homeProxyActiveVal">{{ pp_active_plays }}<small> 路</small></span>
+                </div>
+                <div class="proxy-stat" title="近 24 小时异地拦截 {{ pp_blocked_24h }} 次 · 待清理副本 {{ pp_copies_count }} 个">
+                    <span class="proxy-stat-label">24h 直链</span>
+                    <span class="proxy-stat-val">{{ pp_redirect_24h }}<small> 次</small></span>
+                </div>
+                <div class="proxy-stat">
+                    <span class="proxy-stat-label">缓存</span>
+                    <span class="proxy-stat-val" id="homeProxyCacheVal">{{ pp_cache_alive }}<small>/{{ pp_cache_entries }}</small></span>
+                </div>
+            </div>
+            <div class="proxy-banner-actions">
+                <a class="service-action" href="{{ url_for('playback_proxy_page') }}">配置</a>
+                <a class="service-action" href="{{ url_for('play_proxy_log') }}">日志</a>
+                {% if pp_enabled %}
+                <button type="button" class="proxy-refresh-btn" id="homeProxyRefresh" title="刷新 302 状态" aria-label="刷新 302 状态"><i class="bi bi-arrow-clockwise"></i></button>
+                {% endif %}
+            </div>
+        </div>
+        {% if pp_servers or pp_accounts or pp_last %}
+        <div class="proxy-banner-detail">
+            {% if pp_servers or pp_accounts %}
+            <div class="proxy-chips" id="homeProxyChips">
+                {% for s in pp_servers %}
+                <span class="proxy-chip{% if not s.ok %} is-off{% endif %}" title="{{ s.mounted_path }}">
+                    <span class="proxy-dot {% if s.ok %}is-ok{% else %}is-off{% endif %}"></span>
+                    <span class="proxy-chip-name">{{ s.name }}</span>
+                    <span class="proxy-chip-sub">{% if s.proxy_port %}:{{ s.proxy_port }}{% else %}路径{% endif %}</span>
+                </span>
+                {% endfor %}
+                {% if pp_servers and pp_accounts %}<span class="proxy-chip-sep" aria-hidden="true"></span>{% endif %}
+                {% for a in pp_accounts %}
+                {% set acc_cd = (a.risk_cooldown_remaining or 0) > 0 %}
+                {% set acc_tip = (a.risk_reason and ('风控冷却: ' ~ a.risk_reason) or '') or a.init_error or (a.cloud ~ ' 账号') %}
+                <span class="proxy-chip{% if not a.available %} is-off{% elif acc_cd %} is-warn{% elif (a.active_plays or 0) > 0 %} is-playing{% endif %}" title="{{ acc_tip }}">
+                    <span class="proxy-dot {% if not a.available %}is-off{% elif acc_cd %}is-warn{% else %}is-ok{% endif %}"></span>
+                    <span class="proxy-chip-name">{{ a.name }}</span>
+                    {% if (a.active_plays or 0) > 0 %}<span class="proxy-chip-play">▶{{ a.active_plays }}</span>{% endif %}
+                    {% if acc_cd %}<span class="proxy-chip-cd">冷却</span>{% endif %}
+                </span>
+                {% endfor %}
+            </div>
+            {% endif %}
+            {% if pp_last %}
+            <div class="proxy-last-access" title="{{ pp_last.time }} {{ pp_last.entry }} {{ pp_last.user }} {{ pp_last.action }} {{ pp_last.account }} {{ pp_last.item_name }}">
+                <i class="bi bi-clock-history"></i>
+                <span>{{ pp_last.time }} · {{ pp_last.account or pp_last.action }}{% if pp_last.item_name %} · {{ pp_last.item_name }}{% endif %}</span>
+            </div>
+            {% endif %}
+        </div>
+        {% endif %}
     </section>
 
     {% if attention.total %}
@@ -403,6 +529,184 @@
                 });
         });
         modal.addEventListener('hidden.bs.modal', () => setExpanded(false));
+    })();
+
+    (() => {
+        const banner = document.getElementById('homeProxyBanner');
+        if (!banner || banner.dataset.enabled !== '1') return;
+        const statusUrl = banner.dataset.statusUrl || '/api/playback_proxy/status';
+        const redirect24h = Number(banner.dataset.redirect24h || 0);
+        const refreshBtn = document.getElementById('homeProxyRefresh');
+        const stateEl = document.getElementById('homeProxyState');
+        const srvValEl = document.getElementById('homeProxyServersVal');
+        const accValEl = document.getElementById('homeProxyAccountsVal');
+        const activeValEl = document.getElementById('homeProxyActiveVal');
+        const cacheValEl = document.getElementById('homeProxyCacheVal');
+        const chipsEl = document.getElementById('homeProxyChips');
+        const heroValEl = document.getElementById('heroProxyValue');
+        const heroNoteEl = document.getElementById('heroProxyNote');
+        const heroCardEl = document.getElementById('heroProxyMetric');
+        let inFlight = false;
+
+        const setRatio = (el, ok, total) => {
+            if (!el) return;
+            el.textContent = String(ok);
+            const sm = document.createElement('small');
+            sm.textContent = `/${total}`;
+            el.appendChild(sm);
+        };
+
+        const setUnitVal = (el, val, unit) => {
+            if (!el) return;
+            el.textContent = String(val);
+            const sm = document.createElement('small');
+            sm.textContent = unit;
+            el.appendChild(sm);
+        };
+
+        const renderChips = (servers, accounts) => {
+            if (!chipsEl) return;
+            const frag = document.createDocumentFragment();
+            servers.forEach((s) => {
+                const ok = s.proxy_port ? Boolean(s.running) : Boolean(s.switch);
+                const chip = document.createElement('span');
+                chip.className = 'proxy-chip' + (ok ? '' : ' is-off');
+                if (s.mounted_path) chip.title = String(s.mounted_path);
+                const dot = document.createElement('span');
+                dot.className = 'proxy-dot ' + (ok ? 'is-ok' : 'is-off');
+                const name = document.createElement('span');
+                name.className = 'proxy-chip-name';
+                name.textContent = String(s.name || '');
+                const sub = document.createElement('span');
+                sub.className = 'proxy-chip-sub';
+                sub.textContent = s.proxy_port ? `:${s.proxy_port}` : '路径';
+                chip.appendChild(dot);
+                chip.appendChild(name);
+                chip.appendChild(sub);
+                frag.appendChild(chip);
+            });
+            if (servers.length && accounts.length) {
+                const sep = document.createElement('span');
+                sep.className = 'proxy-chip-sep';
+                sep.setAttribute('aria-hidden', 'true');
+                frag.appendChild(sep);
+            }
+            accounts.forEach((a) => {
+                const avail = Boolean(a.available);
+                const cd = Number(a.risk_cooldown_remaining || 0) > 0;
+                const plays = Number(a.active_plays || 0);
+                const chip = document.createElement('span');
+                chip.className = 'proxy-chip' + (!avail ? ' is-off' : (cd ? ' is-warn' : (plays > 0 ? ' is-playing' : '')));
+                chip.title = (cd && a.risk_reason ? `风控冷却: ${a.risk_reason}` : '') || a.init_error || `${a.cloud || ''} 账号`;
+                const dot = document.createElement('span');
+                dot.className = 'proxy-dot ' + (!avail ? 'is-off' : (cd ? 'is-warn' : 'is-ok'));
+                const name = document.createElement('span');
+                name.className = 'proxy-chip-name';
+                name.textContent = String(a.name || '');
+                chip.appendChild(dot);
+                chip.appendChild(name);
+                if (plays > 0) {
+                    const p = document.createElement('span');
+                    p.className = 'proxy-chip-play';
+                    p.textContent = `▶${plays}`;
+                    chip.appendChild(p);
+                }
+                if (cd) {
+                    const c = document.createElement('span');
+                    c.className = 'proxy-chip-cd';
+                    c.textContent = '冷却';
+                    chip.appendChild(c);
+                }
+                frag.appendChild(chip);
+            });
+            chipsEl.replaceChildren(frag);
+        };
+
+        const applyStatus = (st) => {
+            const servers = Array.isArray(st.servers) ? st.servers : [];
+            const accounts = Array.isArray(st.accounts) ? st.accounts : [];
+            const enabled = Boolean(st.enabled);
+            const srvTotal = servers.length;
+            const srvOk = enabled ? servers.filter((s) => (s.proxy_port ? Boolean(s.running) : Boolean(s.switch))).length : 0;
+            const accTotal = accounts.length;
+            const accOk = accounts.filter((a) => Boolean(a.available)).length;
+            const accCd = accounts.filter((a) => Number(a.risk_cooldown_remaining || 0) > 0).length;
+            const activePlays = accounts.reduce((sum, a) => sum + Number(a.active_plays || 0), 0);
+            const cacheAlive = Number(st.url_cache?.alive || 0);
+            const cacheEntries = Number(st.url_cache?.entries || 0);
+
+            let label = '运行中';
+            let tone = 'ok';
+            if (!enabled) {
+                label = '未启用';
+                tone = 'warning';
+            } else if (!srvTotal && !accTotal) {
+                label = '待配置';
+                tone = 'warning';
+            } else if (srvOk === srvTotal && accOk === accTotal) {
+                if (accCd > 0) {
+                    label = '冷却中';
+                    tone = 'warning';
+                }
+            } else if (srvOk > 0 || accOk > 0) {
+                label = '部分降级';
+                tone = 'warning';
+            } else {
+                label = '服务异常';
+                tone = 'danger';
+            }
+
+            if (stateEl) {
+                stateEl.className = 'service-state' + (tone === 'danger' ? ' is-danger' : (tone !== 'ok' ? ' is-warning' : ''));
+                const dot = document.createElement('i');
+                dot.className = 'bi bi-circle-fill';
+                stateEl.replaceChildren(dot, document.createTextNode(label));
+            }
+            setRatio(srvValEl, srvOk, srvTotal);
+            setRatio(accValEl, accOk, accTotal);
+            setUnitVal(activeValEl, activePlays, ' 路');
+            setRatio(cacheValEl, cacheAlive, cacheEntries);
+            renderChips(servers, accounts);
+
+            if (heroValEl) {
+                if (enabled) {
+                    heroValEl.classList.remove('is-text-val');
+                    setRatio(heroValEl, srvOk, srvTotal);
+                } else {
+                    heroValEl.classList.add('is-text-val');
+                    heroValEl.textContent = '未启用';
+                }
+            }
+            if (heroNoteEl) {
+                heroNoteEl.className = 'hero-metric-note' + (tone === 'danger' ? ' is-danger' : ((!enabled || tone !== 'ok') ? ' is-warning' : ''));
+                if (!enabled) heroNoteEl.textContent = '前往配置';
+                else if (activePlays > 0) heroNoteEl.textContent = `在播 ${activePlays} 路`;
+                else if (tone !== 'ok') heroNoteEl.textContent = label;
+                else heroNoteEl.textContent = `24h ${redirect24h} 次`;
+            }
+            if (heroCardEl) {
+                heroCardEl.title = `302 播放代理：${label} · 入口 ${srvOk}/${srvTotal} · 账号 ${accOk}/${accTotal}`;
+            }
+        };
+
+        const loadStatus = () => {
+            if (inFlight) return;
+            inFlight = true;
+            if (refreshBtn) refreshBtn.classList.add('is-spinning');
+            fetch(statusUrl, { credentials: 'same-origin', headers: { 'Accept': 'application/json' } })
+                .then((resp) => (resp.ok ? resp.json() : null))
+                .then((data) => {
+                    if (data && data.success && data.status) applyStatus(data.status);
+                })
+                .catch(() => {})
+                .finally(() => {
+                    inFlight = false;
+                    if (refreshBtn) refreshBtn.classList.remove('is-spinning');
+                });
+        };
+
+        if (refreshBtn) refreshBtn.addEventListener('click', loadStatus);
+        loadStatus();
     })();
 </script>
 {% endblock %}

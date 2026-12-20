@@ -793,6 +793,94 @@ class UISmokeTestCase(unittest.TestCase):
             self.assertNotIn("filter: blur(30px)", css_text, css_name)
             self.assertNotIn("filter: blur(48px)", css_text, css_name)
 
+    def test_homepage_renders_playback_proxy_hero_and_banner_cards(self):
+        self._login()
+
+        # 1. 未启用态：同时渲染顶部 302 小卡片和独立长条卡片，且总体积 < 60KB
+        disabled_summary = {
+            "enabled": False,
+            "state_label": "未启用",
+            "state_tone": "warning",
+            "servers": [],
+            "servers_ok": 0,
+            "servers_total": 0,
+            "accounts": [],
+            "accounts_ok": 0,
+            "accounts_total": 0,
+            "accounts_cooldown": 0,
+            "active_plays": 0,
+            "cache_alive": 0,
+            "cache_entries": 0,
+            "play_copies_count": 0,
+            "redirect_24h": 0,
+            "blocked_24h": 0,
+            "other_24h": 0,
+            "total_24h": 0,
+            "last_access": None,
+        }
+        with patch("app.play_proxy.get_dashboard_summary", return_value=disabled_summary):
+            resp_off = self.client.get("/", follow_redirects=False)
+        raw_off = resp_off.get_data()
+        body_off = raw_off.decode("utf-8")
+        self.assertEqual(resp_off.status_code, 200)
+        self.assertLess(len(raw_off), 60 * 1024)
+        self.assertIn('id="heroProxyMetric"', body_off)
+        self.assertIn('id="homeProxyBanner"', body_off)
+        self.assertIn('data-enabled="0"', body_off)
+        self.assertIn("302 播放代理", body_off)
+        self.assertIn("前往配置", body_off)
+        self.assertNotIn(">实时<", body_off)
+
+        # 2. 启用态：渲染入口端口、账号胶囊、活跃播放路数、24h 直链和最近播放
+        enabled_summary = {
+            "enabled": True,
+            "state_label": "运行中",
+            "state_tone": "ok",
+            "servers": [
+                {"name": "emby主号", "proxy_port": 9500, "mounted_path": "/playproxy/emby主号", "switch": True, "running": True, "ok": True},
+                {"name": "emby小号", "proxy_port": 9501, "mounted_path": "/playproxy/emby小号", "switch": True, "running": True, "ok": True},
+            ],
+            "servers_ok": 2,
+            "servers_total": 2,
+            "accounts": [
+                {"name": "主号", "cloud": "115", "available": True, "init_error": "", "risk_cooldown_remaining": 0, "risk_reason": "", "active_plays": 1},
+                {"name": "小号", "cloud": "115", "available": True, "init_error": "", "risk_cooldown_remaining": 0, "risk_reason": "", "active_plays": 0},
+            ],
+            "accounts_ok": 2,
+            "accounts_total": 2,
+            "accounts_cooldown": 0,
+            "active_plays": 1,
+            "cache_alive": 4,
+            "cache_entries": 5,
+            "play_copies_count": 2,
+            "redirect_24h": 18,
+            "blocked_24h": 1,
+            "other_24h": 0,
+            "total_24h": 19,
+            "last_access": {
+                "time": "17:20",
+                "entry": "emby主号",
+                "user": "alice",
+                "item_name": "测试影片",
+                "action": "302直链",
+                "account": "主号",
+            },
+        }
+        with patch("app.play_proxy.get_dashboard_summary", return_value=enabled_summary):
+            resp_on = self.client.get("/", follow_redirects=False)
+        raw_on = resp_on.get_data()
+        body_on = raw_on.decode("utf-8")
+        self.assertEqual(resp_on.status_code, 200)
+        self.assertLess(len(raw_on), 60 * 1024)
+        self.assertIn('data-enabled="1"', body_on)
+        self.assertIn("在播 1 路", body_on)
+        self.assertIn(":9500", body_on)
+        self.assertIn(":9501", body_on)
+        self.assertIn("emby主号", body_on)
+        self.assertIn("▶1", body_on)
+        self.assertIn("17:20 · 主号 · 测试影片", body_on)
+        self.assertNotIn(">实时<", body_on)
+
 
 if __name__ == "__main__":
     unittest.main()

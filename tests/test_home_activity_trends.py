@@ -240,6 +240,44 @@ class HomeActivityTrendTestCase(unittest.TestCase):
         self.assertNotIn("M0 72 C27 67 39 55", source)
         self.assertNotIn("M0 38 C28 37 39 20", source)
 
+    def test_smooth_curve_and_bars_render_on_homepage(self):
+        now_ts = datetime.datetime(2026, 7, 18, 12, 0, 0).timestamp()
+        trends = _build_dashboard_activity_trends(
+            {
+                "telegram": [
+                    self._log_line(now_ts - 250, "成功发送/转发消息 ch=-1001 msg=1 target=1。"),
+                    self._log_line(now_ts - 100, "成功发送/转发消息 ch=-1001 msg=2 target=1。"),
+                    self._log_line(now_ts - 90, "成功发送/转发消息 ch=-1001 msg=3 target=1。"),
+                ],
+                "drama": [
+                    self._log_line(now_ts - 120, "[DRAMA] 执行结束 exit=0 trigger=auto mode=写入"),
+                ],
+            },
+            window_seconds=300,
+            now_ts=now_ts,
+            bucket_count=12,
+        )
+        self.assertTrue(trends["combined"]["smooth_path"].startswith("M"))
+        self.assertIn(" C", trends["combined"]["smooth_path"])
+        self.assertEqual(len(trends["telegram"]["bars"]), 12)
+        self.assertEqual(sum(1 for b in trends["telegram"]["bars"] if b["p"]), 1)
+        self.assertEqual(max(b["h"] for b in trends["telegram"]["bars"]), 100)
+
+        client = app.test_client()
+        with client.session_transaction() as session:
+            session["logged_in"] = True
+        with patch("app.app._build_dashboard_activity_trends", return_value=trends), \
+             patch("app.app._ensure_emby_gap_fill_scheduler_started"):
+            response = client.get("/", follow_redirects=False)
+        body = response.get_data(as_text=True)
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("hero-trend-line", body)
+        self.assertIn("hero-trend-dot", body)
+        self.assertIn('class="sc-bars"', body)
+        self.assertIn("3 条 · 峰 2", body)
+        self.assertIn("1 次 · 峰 1", body)
+        self.assertNotIn(">实时<", body)
+
 
 if __name__ == "__main__":
     unittest.main()

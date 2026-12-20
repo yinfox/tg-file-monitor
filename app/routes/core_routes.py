@@ -651,6 +651,32 @@ def register_core_routes(flask_app, app_mod) -> None:
             window_seconds=log_window_seconds,
         )
         app_mod._ensure_emby_gap_fill_scheduler_started()
+        try:
+            from app import play_proxy as _play_proxy
+
+            play_proxy_summary = _play_proxy.get_dashboard_summary(config.get("playback_proxy"))
+        except Exception:
+            play_proxy_summary = {
+                "enabled": False,
+                "state_label": "未启用",
+                "state_tone": "warning",
+                "servers": [],
+                "servers_ok": 0,
+                "servers_total": 0,
+                "accounts": [],
+                "accounts_ok": 0,
+                "accounts_total": 0,
+                "accounts_cooldown": 0,
+                "active_plays": 0,
+                "cache_alive": 0,
+                "cache_entries": 0,
+                "play_copies_count": 0,
+                "redirect_24h": 0,
+                "blocked_24h": 0,
+                "other_24h": 0,
+                "total_24h": 0,
+                "last_access": None,
+            }
         return render_template(
             "index.html",
             config=config,
@@ -668,6 +694,7 @@ def register_core_routes(flask_app, app_mod) -> None:
             bot_queue_size=app_mod._load_message_queue_size(),
             activity_trends=activity_trends,
             log_window_minutes=log_window_minutes,
+            play_proxy_summary=play_proxy_summary,
         )
 
     @flask_app.route("/toggle_debug", methods=["POST"])

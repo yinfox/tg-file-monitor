@@ -1170,6 +1170,160 @@ class PlayProxyManager:
             "play_copies": self.registry.all(),
         }
 
+    def dashboard_summary(self) -> dict:
+        """首页零网络 I/O 摘要：仅读内存快照与本地访问日志，严禁发起 Emby/网盘请求。"""
+        with self._lock:
+            enabled = bool(self.config.get("enabled"))
+            emby_servers = list(self.config.get("emby_servers") or [])
+            running_ports = set(self._servers.keys())
+            account_objs = list(self._accounts.values())
+
+        servers = []
+        servers_ok = 0
+        for conf in emby_servers:
+            name = str(conf.get("name") or "")
+            try:
+                port = int(conf.get("proxy_port") or 0)
+            except (TypeError, ValueError):
+                port = 0
+            switch = bool(conf.get("switch"))
+            running = bool(port and port in running_ports)
+            ok = bool(enabled and (running if port else switch))
+            if ok:
+                servers_ok += 1
+            servers.append({
+                "name": name,
+                "proxy_port": port,
+                "mounted_path": f"/playproxy/{name}",
+                "switch": switch,
+                "running": running,
+                "ok": ok,
+            })
+
+        accounts = []
+        accounts_ok = 0
+        accounts_cooldown = 0
+        for a in account_objs:
+            s = a.status()
+            avail = bool(s.get("available"))
+            if avail:
+                accounts_ok += 1
+            if float(s.get("risk_cooldown_remaining") or 0) > 0:
+                accounts_cooldown += 1
+            s["active_plays"] = 0
+            s["active_remote_ips"] = 0
+            accounts.append(s)
+
+        active_plays_total = 0
+        if enabled:
+            now_ts = time.time()
+            cached_active_keys = None
+            cached_playing_items = None
+            stats_server = next(
+                (c for c in emby_servers if c.get("switch") and c.get("host")), None
+            )
+            if stats_server:
+                stats_host = str(stats_server.get("host") or "").rstrip("/")
+                sessions_lock = getattr(self, "_sessions_lock", None)
+                if sessions_lock is not None:
+                    with sessions_lock:
+                        ent = self._sessions_cache.get(stats_host)
+                else:
+                    ent = self._sessions_cache.get(stats_host)
+                if (
+                    ent
+                    and ent.get("sessions") is not None
+                    and (now_ts - float(ent.get("ts") or 0)) < _EMBY_SESSIONS_TTL
+                ):
+                    cached_active_keys = set()
+                    for sess in ent["sessions"]:
+                        npi = sess.get("NowPlayingItem") or {}
+                        if not npi.get("Id"):
+                            continue
+                        cached_active_keys.add(
+                            (str(sess.get("DeviceId") or "").lower(), str(npi.get("Id")))
+                        )
+                    cached_playing_items = {it for (_d, it) in cached_active_keys}
+
+            stale = now_ts - _ACTIVE_PLAY_TTL
+            per_account = {}
+            with self._active_plays_lock:
+                for key, rec in self._active_plays.items():
+                    if float(rec.get("ts") or 0) < stale:
+                        continue
+                    if cached_active_keys is not None:
+                        exact = (str(key[0]).lower(), str(key[1])) in cached_active_keys
+                        if not exact and str(key[1]) not in cached_playing_items:
+                            continue
+                    acc_name = str(rec.get("account") or "")
+                    if acc_name:
+                        per_account[acc_name] = per_account.get(acc_name, 0) + 1
+                    active_plays_total += 1
+            for s in accounts:
+                s["active_plays"] = per_account.get(str(s.get("name") or ""), 0)
+
+        url_cache_stats = self._url_cache.stats()
+        play_copies_count = len(self.registry.all())
+
+        now_ts = time.time()
+        cutoff = now_ts - 86400
+        redirect_24h = 0
+        blocked_24h = 0
+        other_24h = 0
+        all_records = self.access_log.recent(_PLAY_ACCESS_MAX)
+        for r in all_records:
+            ts = float(r.get("ts") or 0)
+            if ts < cutoff:
+                continue
+            n = int(r.get("count") or 1)
+            action = str(r.get("action") or "")
+            if action == "302直链":
+                redirect_24h += n
+            elif action == "异地拦截":
+                blocked_24h += n
+            else:
+                other_24h += n
+
+        last_access = None
+        if all_records:
+            latest = all_records[0]
+            latest_ts = float(latest.get("ts") or 0)
+            last_access = {
+                "time": time.strftime("%H:%M", time.localtime(latest_ts)) if latest_ts > 0 else "",
+                "entry": str(latest.get("entry") or ""),
+                "user": str(latest.get("user") or ""),
+                "item_name": str(latest.get("item_name") or ""),
+                "action": str(latest.get("action") or ""),
+                "account": str(latest.get("account") or ""),
+            }
+
+        servers_total = len(servers)
+        accounts_total = len(accounts)
+        state_label, state_tone = _compute_proxy_state(
+            enabled, servers_ok, servers_total, accounts_ok, accounts_total, accounts_cooldown
+        )
+        return {
+            "enabled": enabled,
+            "state_label": state_label,
+            "state_tone": state_tone,
+            "servers": servers,
+            "servers_ok": servers_ok,
+            "servers_total": servers_total,
+            "accounts": accounts,
+            "accounts_ok": accounts_ok,
+            "accounts_total": accounts_total,
+            "accounts_cooldown": accounts_cooldown,
+            "active_plays": active_plays_total,
+            "cache_alive": int(url_cache_stats.get("alive") or 0),
+            "cache_entries": int(url_cache_stats.get("entries") or 0),
+            "play_copies_count": play_copies_count,
+            "redirect_24h": redirect_24h,
+            "blocked_24h": blocked_24h,
+            "other_24h": other_24h,
+            "total_24h": redirect_24h + blocked_24h + other_24h,
+            "last_access": last_access,
+        }
+
     def get_server_conf(self, name: str):
         for conf in self.config.get("emby_servers") or []:
             if str(conf.get("name") or "") == str(name or ""):
@@ -3109,6 +3263,159 @@ def get_manager() -> PlayProxyManager:
         if _manager is None:
             _manager = PlayProxyManager()
         return _manager
+
+
+def _compute_proxy_state(
+    enabled: bool,
+    servers_ok: int,
+    servers_total: int,
+    accounts_ok: int,
+    accounts_total: int,
+    accounts_cooldown: int,
+) -> tuple[str, str]:
+    if not enabled:
+        return "未启用", "warning"
+    if servers_total == 0 and accounts_total == 0:
+        return "待配置", "warning"
+    if servers_ok == servers_total and accounts_ok == accounts_total:
+        if accounts_cooldown > 0:
+            return "冷却中", "warning"
+        return "运行中", "ok"
+    if servers_ok > 0 or accounts_ok > 0:
+        return "部分降级", "warning"
+    return "服务异常", "danger"
+
+
+def get_dashboard_summary(config_block: dict | None = None) -> dict:
+    """获取首页 302 播放代理摘要；全局管理器未启动时不实例化线程，纯内存构造。"""
+    if _manager is not None:
+        return _manager.dashboard_summary()
+
+    if isinstance(config_block, dict):
+        cfg = dict(DEFAULT_PLAYBACK_PROXY_CONFIG)
+        cfg.update(config_block)
+    else:
+        cfg = load_playback_config()
+
+    enabled = bool(cfg.get("enabled"))
+    servers = []
+    servers_ok = 0
+    for conf in cfg.get("emby_servers") or []:
+        if not isinstance(conf, dict):
+            continue
+        name = str(conf.get("name") or "")
+        try:
+            port = int(conf.get("proxy_port") or 0)
+        except (TypeError, ValueError):
+            port = 0
+        switch = bool(conf.get("switch"))
+        ok = bool(enabled and (False if port else switch))
+        if ok:
+            servers_ok += 1
+        servers.append({
+            "name": name,
+            "proxy_port": port,
+            "mounted_path": f"/playproxy/{name}",
+            "switch": switch,
+            "running": False,
+            "ok": ok,
+        })
+
+    accounts = []
+    accounts_ok = 0
+    for conf in cfg.get("accounts_115") or []:
+        if not isinstance(conf, dict):
+            continue
+        name = str(conf.get("name") or "").strip()
+        if not name:
+            continue
+        avail = bool(str(conf.get("cookie") or "").strip())
+        if avail:
+            accounts_ok += 1
+        accounts.append({
+            "name": name,
+            "cloud": "115",
+            "configured": avail,
+            "available": avail,
+            "init_error": "" if avail else "未配置 Cookie",
+            "risk_cooldown_remaining": 0.0,
+            "risk_reason": "",
+            "active_plays": 0,
+            "active_remote_ips": 0,
+        })
+    for conf in cfg.get("accounts_123") or []:
+        if not isinstance(conf, dict):
+            continue
+        name = str(conf.get("name") or "").strip()
+        if not name:
+            continue
+        avail = bool(
+            (str(conf.get("username") or "").strip() and str(conf.get("password") or ""))
+            or (str(conf.get("client_id") or "").strip() and str(conf.get("client_secret") or ""))
+        )
+        if avail:
+            accounts_ok += 1
+        accounts.append({
+            "name": name,
+            "cloud": "123",
+            "configured": avail,
+            "available": avail,
+            "init_error": "" if avail else "未配置账号凭据",
+            "risk_cooldown_remaining": 0.0,
+            "risk_reason": "",
+            "active_plays": 0,
+            "active_remote_ips": 0,
+        })
+    for conf in cfg.get("accounts_guangya") or []:
+        if not isinstance(conf, dict):
+            continue
+        name = str(conf.get("name") or "").strip()
+        if not name:
+            continue
+        avail = bool(
+            str(conf.get("access_token") or "").strip()
+            or str(conf.get("refresh_token") or "").strip()
+        )
+        if avail:
+            accounts_ok += 1
+        accounts.append({
+            "name": name,
+            "cloud": "guangya",
+            "configured": avail,
+            "available": avail,
+            "init_error": "" if avail else "未配置光鸭 Token",
+            "risk_cooldown_remaining": 0.0,
+            "risk_reason": "",
+            "active_plays": 0,
+            "active_remote_ips": 0,
+        })
+
+    servers_total = len(servers)
+    accounts_total = len(accounts)
+    state_label, state_tone = _compute_proxy_state(
+        enabled, servers_ok, servers_total, accounts_ok, accounts_total, 0
+    )
+    return {
+        "enabled": enabled,
+        "state_label": state_label,
+        "state_tone": state_tone,
+        "servers": servers,
+        "servers_ok": servers_ok,
+        "servers_total": servers_total,
+        "accounts": accounts,
+        "accounts_ok": accounts_ok,
+        "accounts_total": accounts_total,
+        "accounts_cooldown": 0,
+        "active_plays": 0,
+        "cache_alive": 0,
+        "cache_entries": 0,
+        "play_copies_count": 0,
+        "redirect_24h": 0,
+        "blocked_24h": 0,
+        "other_24h": 0,
+        "total_24h": 0,
+        "last_access": None,
+    }
 
 
 def start_if_enabled():

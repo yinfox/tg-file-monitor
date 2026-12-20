@@ -540,6 +540,60 @@ def _drama_run_activity_timestamps(log_lines, *, max_scan: int = 4000) -> list:
     return timestamps
 
 
+def _monotone_cubic_paths(coords, *, width: int, height: int) -> tuple[str, str]:
+    """Fritsch-Carlson 单调三次贝塞尔平滑路径，杜绝折线锯齿与过冲穿底。"""
+    n = len(coords)
+    if n < 2:
+        return "", ""
+    xs = [p[0] for p in coords]
+    ys = [p[1] for p in coords]
+    y_min = min(ys)
+    y_max = max(ys)
+    if n == 2:
+        d = f"M{xs[0]:.2f},{ys[0]:.2f} L{xs[1]:.2f},{ys[1]:.2f}"
+        area = f"M0,{height} L{xs[0]:.2f},{ys[0]:.2f} L{xs[1]:.2f},{ys[1]:.2f} L{width},{height} Z"
+        return d, area
+    deltas = []
+    hs = []
+    for i in range(n - 1):
+        h = max(1e-6, xs[i + 1] - xs[i])
+        hs.append(h)
+        deltas.append((ys[i + 1] - ys[i]) / h)
+    m = [0.0] * n
+    m[0] = deltas[0]
+    m[-1] = deltas[-1]
+    for i in range(1, n - 1):
+        if deltas[i - 1] * deltas[i] <= 0.0:
+            m[i] = 0.0
+        else:
+            w1 = 2.0 * hs[i] + hs[i - 1]
+            w2 = hs[i] + 2.0 * hs[i - 1]
+            m[i] = (w1 + w2) / (w1 / deltas[i - 1] + w2 / deltas[i])
+    for i in range(n - 1):
+        if abs(deltas[i]) < 1e-9:
+            m[i] = 0.0
+            m[i + 1] = 0.0
+        else:
+            a = m[i] / deltas[i]
+            b = m[i + 1] / deltas[i]
+            sq = a * a + b * b
+            if sq > 9.0:
+                tau = 3.0 / (sq ** 0.5)
+                m[i] = tau * a * deltas[i]
+                m[i + 1] = tau * b * deltas[i]
+    cmds = [f"M{xs[0]:.2f},{ys[0]:.2f}"]
+    for i in range(n - 1):
+        h3 = hs[i] / 3.0
+        c1x = xs[i] + h3
+        c1y = max(y_min, min(y_max, ys[i] + m[i] * h3))
+        c2x = xs[i + 1] - h3
+        c2y = max(y_min, min(y_max, ys[i + 1] - m[i + 1] * h3))
+        cmds.append(f"C{c1x:.2f},{c1y:.2f} {c2x:.2f},{c2y:.2f} {xs[i + 1]:.2f},{ys[i + 1]:.2f}")
+    smooth = " ".join(cmds)
+    area = f"M0,{height} L{xs[0]:.2f},{ys[0]:.2f} " + " ".join(cmds[1:]) + f" L{width},{height} Z"
+    return smooth, area
+
+
 def _activity_series_geometry(values, *, width: int, height: int) -> dict:
     clean_values = [max(0, int(value or 0)) for value in (values or [])]
     if not clean_values:
@@ -551,16 +605,33 @@ def _activity_series_geometry(values, *, width: int, height: int) -> dict:
     usable_height = max(1.0, bottom - top)
     maximum = max(clean_values) if clean_values else 0
     x_step = float(width) / max(1, len(clean_values) - 1)
+    coords = []
     points = []
+    peak_idx = -1
     for index, value in enumerate(clean_values):
         ratio = (float(value) / maximum) if maximum > 0 else 0.0
         x = x_step * index
         y = bottom - ratio * usable_height
+        coords.append((x, y))
         points.append(f"{x:.2f},{y:.2f}")
-    return {
+        if maximum > 0 and value == maximum and peak_idx < 0:
+            peak_idx = index
+    smooth_path, smooth_area_path = _monotone_cubic_paths(coords, width=width, height=height)
+    result = {
         "points": " ".join(points),
         "area_points": f"0,{height} {' '.join(points)} {width},{height}",
+        "smooth_path": smooth_path,
+        "smooth_area_path": smooth_area_path,
     }
+    if peak_idx >= 0:
+        result["peak_x"] = f"{coords[peak_idx][0]:.2f}"
+        result["peak_y"] = f"{coords[peak_idx][1]:.2f}"
+    return result
+
+
+def _format_bucket_label(ts: float, bucket_seconds: float) -> str:
+    fmt = "%H:%M:%S" if bucket_seconds < 60 else "%H:%M"
+    return datetime.datetime.fromtimestamp(ts).strftime(fmt)
 
 
 def _build_activity_series(
@@ -590,13 +661,27 @@ def _build_activity_series(
             continue
         index = min(bucket_count - 1, int((item_ts - start_ts) / bucket_seconds))
         values[index] += 1
+    peak = max(values) if values else 0
+    bars = []
+    for index, value in enumerate(values):
+        slot_ts = start_ts + index * bucket_seconds
+        bars.append({
+            "t": _format_bucket_label(slot_ts, bucket_seconds),
+            "v": value,
+            "h": max(14, round(value / peak * 100)) if (peak > 0 and value > 0) else 0,
+            "p": bool(peak > 0 and value == peak),
+        })
     geometry = _app()._activity_series_geometry(values, width=width, height=height)
+    axis_fmt = "%H:%M" if (end_ts - start_ts) <= 36 * 3600 else "%m-%d"
     return {
         "values": values,
         "total": sum(values),
-        "peak": max(values) if values else 0,
+        "peak": peak,
         "has_data": any(values),
         "bucket_seconds": bucket_seconds,
+        "bars": bars,
+        "start_label": datetime.datetime.fromtimestamp(start_ts).strftime(axis_fmt),
+        "end_label": datetime.datetime.fromtimestamp(end_ts).strftime(axis_fmt),
         **geometry,
     }
 
@@ -659,11 +744,14 @@ def _build_dashboard_activity_trends(
         ]
 
     combined_geometry = _app()._activity_series_geometry(combined_values, width=330, height=90)
+    combined_axis_fmt = "%H:%M" if (end_ts - start_ts) <= 36 * 3600 else "%m-%d"
     result["combined"] = {
         "values": combined_values,
         "total": sum(combined_values),
         "peak": max(combined_values) if combined_values else 0,
         "has_data": any(combined_values),
+        "start_label": datetime.datetime.fromtimestamp(start_ts).strftime(combined_axis_fmt),
+        "end_label": datetime.datetime.fromtimestamp(end_ts).strftime(combined_axis_fmt),
         **combined_geometry,
     }
     result["window_label"] = window_label
