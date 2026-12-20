@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.56",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.56",
+    "changes": [
+      "fix(poster): skip video-less Emby folders and prune empty shell dirs"
+    ]
+  },
+  {
     "version": "0.13.55",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.55",
