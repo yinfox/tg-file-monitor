@@ -38,7 +38,10 @@
 {% set bot_last_activity_compact = bot_last_activity|replace('\n', ' ')|truncate(48, True) %}
 {% set scheduler_next_run = scheduler.get('next_run_at', '未启用') or '未启用' %}
 {% set scheduler_next_run_compact = scheduler_next_run|replace('\n', ' ')|truncate(36, True) %}
+{% set scheduler_next_run_short = scheduler_next_run_compact[5:16] if scheduler_next_run_compact|length >= 16 and scheduler_next_run_compact[4:5] == '-' and scheduler_next_run_compact[10:11] == ' ' else scheduler_next_run_compact %}
 {% set scheduler_last_result_compact = scheduler_last_result|replace('\n', ' ')|truncate(48, True) %}
+{% set bot_last_error_short = bot_last_error|replace('\n', ' ')|truncate(24, True) %}
+{% set scheduler_last_result_short = scheduler_last_result|replace('\n', ' ')|truncate(24, True) %}
 {% set file_attention = (download_risk_stats or {}).get('recent_blocked', False) %}
 {% set bot_missing_token = not bot_token_id %}
 {% set bot_attention = bot_last_error != '暂无' or bot_missing_token %}
@@ -67,29 +70,14 @@
     <header class="home-topbar">
         <div class="home-heading">
             <h1>控制台</h1>
-            <p>欢迎回来，核心服务状态和最近活动都在这里。</p>
         </div>
         <div class="home-top-actions">
             <button type="button" class="home-chip" data-bs-toggle="modal" data-bs-target="#releaseNotesModal" title="查看版本更新日志">
-                <span>VERSION</span><strong>v{{ version }}</strong>
+                <strong>v{{ version }}</strong>
             </button>
-            <span class="home-chip {% if attention.total %}is-attention{% else %}is-health{% endif %}">
-                <i class="home-live-dot"></i>{% if attention.total %}{{ attention.total }} 项需要留意{% else %}系统健康{% endif %}
-            </span>
             <button type="button" class="home-icon-button" id="versionCheckButton" title="检查更新" aria-label="检查更新">
                 <i class="bi bi-arrow-clockwise"></i>
             </button>
-            <div class="skin-switcher skin-switcher--inline" role="group" aria-label="首页快捷皮肤切换">
-                <button type="button" class="skin-pill" data-skin-option="minimal" title="极简风（Linear 质感）">
-                    <span class="skin-dot skin-dot--minimal"></span><span>极简</span>
-                </button>
-                <button type="button" class="skin-pill" data-skin-option="cinema" title="影院毛玻璃风">
-                    <span class="skin-dot skin-dot--cinema"></span><span>影院</span>
-                </button>
-                <button type="button" class="skin-pill" data-skin-option="bento" title="精致紫 Bento 风">
-                    <span class="skin-dot skin-dot--bento"></span><span>紫卡</span>
-                </button>
-            </div>
             <button type="button" class="home-icon-button home-theme-toggle" data-theme-toggle aria-label="切换到深色主题">
                 <i class="bi bi-moon-stars" data-theme-icon></i>
             </button>
@@ -99,31 +87,24 @@
 
     <section class="home-hero">
         <div class="home-hero-copy">
-            <div class="home-eyebrow">SYSTEM OVERVIEW</div>
-            <h2>{% if attention.total %}系统有 {{ attention.total }} 项需要留意{% else %}系统运行良好{% endif %}</h2>
-            <p class="home-hero-description">
-                {% if attention.total %}核心服务仍在工作，建议查看下方标记的异常状态。{% else %}核心服务保持稳定，当前统计窗口内未检测到需要处理的异常。{% endif %}
-            </p>
+            <h2>{% if attention.total %}{{ attention.total }} 项待处理{% else %}系统正常{% endif %}</h2>
             <a href="{{ url_for('logs') }}" class="hero-primary-action">
-                查看运行日志 <i class="bi bi-arrow-right"></i>
+                运行日志 <i class="bi bi-arrow-right"></i>
             </a>
         </div>
 
         <div class="hero-metrics">
             <div class="hero-metric">
-                <div class="hero-metric-label">健康服务</div>
+                <div class="hero-metric-label">服务在线</div>
                 <div class="hero-metric-value">{{ healthy.total }}<small>/4</small></div>
-                <div class="hero-metric-note {% if healthy.total < 4 %}is-warning{% endif %}">{% if healthy.total == 4 %}● 全部在线{% else %}● 当前状态{% endif %}</div>
             </div>
-            <div class="hero-metric">
+            <div class="hero-metric" title="下载队列 {{ download_queue_size }} · Bot 队列 {{ bot_queue }}">
                 <div class="hero-metric-label">待处理队列</div>
                 <div class="hero-metric-value">{{ queue_total }}</div>
-                <div class="hero-metric-note {% if queue_total %}is-warning{% endif %}">{% if queue_total %}等待任务处理{% else %}队列已清空{% endif %}</div>
             </div>
-            <div class="hero-metric">
+            <div class="hero-metric" title="累计拦截 {{ file_blocked_total }} 次">
                 <div class="hero-metric-label">监控任务</div>
                 <div class="hero-metric-value">{{ task_count }}</div>
-                <div class="hero-metric-note">{{ window_label }}</div>
             </div>
         </div>
 
@@ -139,12 +120,12 @@
                 {% if hero_trend.get('has_data') %}<polygon points="{{ hero_trend.get('area_points', '') }}"/>{% endif %}
                 <polyline points="{{ hero_trend.get('points', '') }}"/>
             </svg>
-            {% if not hero_trend.get('has_data') %}<span class="trend-empty-label">暂无日志活动</span>{% endif %}
+            {% if not hero_trend.get('has_data') %}<span class="trend-empty-label">暂无数据</span>{% endif %}
         </div>
 
         <div class="home-ops-controls">
             <form action="{{ url_for('update_log_insights_window') }}" method="post" class="home-control-form">
-                <label for="logWindowSelect">统计窗口</label>
+                <label for="logWindowSelect">窗口</label>
                 {% set current_window = log_window_minutes or 0 %}
                 <select id="logWindowSelect" name="log_insights_window_minutes" class="form-select form-select-sm" onchange="this.form.submit()">
                     <option value="0" {% if current_window == 0 %}selected{% endif %}>全部</option>
@@ -159,12 +140,7 @@
                 <div class="form-check form-switch mb-0">
                     <input class="form-check-input" type="checkbox" name="debug_mode" id="debug_mode_switch" {% if config.get('debug_mode') %}checked{% endif %} onchange="this.form.submit()">
                 </div>
-                <span>{{ '已开启' if config.get('debug_mode') else '已关闭' }}</span>
             </form>
-            <span class="home-control-item"><i class="bi bi-clock"></i>{{ window_label }}</span>
-            <button type="button" class="home-control-item home-control-link" data-bs-toggle="modal" data-bs-target="#releaseNotesModal">
-                <i class="bi bi-journal-text"></i>更新日志
-            </button>
             <a href="{{ url_for('logout') }}" class="home-control-item home-control-link" onclick="return confirm('确认清除 Telegram 认证吗？');">
                 <i class="bi bi-box-arrow-right"></i>清除认证
             </a>
@@ -179,14 +155,13 @@
                     <i class="bi bi-circle-fill"></i>{% if auth_attention %}待认证{% elif monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
                 </span>
             </div>
-            <div class="service-primary is-text">{{ auth_status }}</div>
-            <div class="service-caption">{{ tg_last_activity_compact }}</div>
+            <div class="service-primary is-text" title="{{ auth_status }}">{{ auth_status }}</div>
+            <div class="service-caption {% if auth_attention %}is-danger{% endif %}" title="{{ tg_last_activity_compact }}">{% if auth_attention %}需重新认证{% else %}队列 {{ download_queue_size }}{% if download_queue_max %}/{{ download_queue_max }}{% endif %}{% endif %}</div>
             <div class="service-chart {% if not tg_trend.get('has_data') %}is-empty{% endif %}" aria-label="Telegram {{ activity_window_label }}成功转发 {{ tg_trend.get('total', 0) }} 条消息" title="消息转发趋势 · {{ activity_window_label }} · {{ tg_trend.get('total', 0) }} 条">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if tg_trend.get('has_data') %}<polygon points="{{ tg_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ tg_trend.get('points', '') }}"/></svg>
-                {% if not tg_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
+                {% if not tg_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
             </div>
             <div class="service-meta">
-                <span>下载队列 {{ download_queue_size }}{% if download_queue_max %}/{{ download_queue_max }}{% endif %}</span>
                 <div class="service-actions">
                     <a class="service-action" href="{{ url_for('manage_config') }}">配置</a>
                     <a class="service-action" href="{{ url_for('monitor_log') }}">日志</a>
@@ -206,14 +181,13 @@
                     <i class="bi bi-circle-fill"></i>{% if file_attention %}有拦截{% elif file_monitor_status == '运行中' %}运行中{% else %}未启动{% endif %}
                 </span>
             </div>
-            <div class="service-primary">{{ task_count }}</div>
-            <div class="service-caption">监控任务 · 累计拦截 {{ file_blocked_total }} 次<br>{{ file_last_blocked_reason_compact }}</div>
+            <div class="service-primary">{{ task_count }}<small> 任务</small></div>
+            <div class="service-caption {% if file_attention %}is-danger{% endif %}" title="{{ file_last_blocked_reason_compact }}">{% if file_attention or file_blocked_total %}拦截 {{ file_blocked_total }} 次{% else %}风控{{ '已开' if risk_enabled else '已关' }}{% endif %}</div>
             <div class="service-chart {% if not file_trend.get('has_data') %}is-empty{% endif %}" aria-label="文件同步 {{ activity_window_label }}日志活动 {{ file_trend.get('total', 0) }} 条">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if file_trend.get('has_data') %}<polygon points="{{ file_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ file_trend.get('points', '') }}"/></svg>
-                {% if not file_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
+                {% if not file_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
             </div>
             <div class="service-meta">
-                <span>下载风控 {{ '开启' if risk_enabled else '关闭' }}</span>
                 <div class="service-actions">
                     <a class="service-action" href="{{ url_for('manage_file_config') }}">配置</a>
                     <a class="service-action" href="{{ url_for('file_monitor_log') }}">日志</a>
@@ -229,14 +203,13 @@
                     <i class="bi bi-circle-fill"></i>{% if bot_last_error != '暂无' %}有错误{% elif bot_missing_token %}缺 Token{% elif bot_monitor_status == '运行中' %}运行中{% else %}待启动{% endif %}
                 </span>
             </div>
-            <div class="service-primary">{{ bot_trend.get('total', 0) }}</div>
-            <div class="service-caption">{{ activity_window_label }}处理消息 · 待发送 {{ bot_queue }} · Token {{ bot_token_id or '未设置' }}<br>{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</div>
+            <div class="service-primary">{{ bot_trend.get('total', 0) }}<small> 消息</small></div>
+            <div class="service-caption {% if bot_last_error != '暂无' %}is-danger{% endif %}" title="{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}">{% if bot_last_error != '暂无' %}{{ bot_last_error_short }}{% else %}待发 {{ bot_queue }}{% endif %}</div>
             <div class="service-chart {% if not bot_trend.get('has_data') %}is-empty{% endif %}" aria-label="Bot {{ activity_window_label }}处理消息 {{ bot_trend.get('total', 0) }} 条" title="Bot 消息处理趋势 · {{ activity_window_label }} · {{ bot_trend.get('total', 0) }} 条">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if bot_trend.get('has_data') %}<polygon points="{{ bot_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ bot_trend.get('points', '') }}"/></svg>
-                {% if not bot_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
+                {% if not bot_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
             </div>
             <div class="service-meta">
-                <span>{{ '最近有错误' if bot_last_error != '暂无' else '状态正常' }}</span>
                 <div class="service-actions">
                     <a class="service-action" href="{{ url_for('extension_config') }}#section-bot">配置</a>
                     {% if bot_token_id %}<form action="{{ url_for('bot_monitor_action') }}" method="post"><button type="submit" name="action" value="{{ 'stop' if bot_monitor_status == '运行中' else 'start' }}">{{ '停止' if bot_monitor_status == '运行中' else '启动' }}</button></form>{% else %}<a class="service-action" href="{{ url_for('extension_config') }}#section-bot">Token</a>{% endif %}
@@ -251,57 +224,32 @@
                     <i class="bi bi-circle-fill"></i>{% if scheduler_last_status == 'error' %}异常{% elif scheduler_last_status == 'warning' %}留意{% elif scheduler.get('enabled') %}运行中{% else %}未启用{% endif %}
                 </span>
             </div>
-            <div class="service-primary">{% if 'all' in drama_sources %}全部{% else %}{{ drama_source_count }}{% endif %}</div>
-            <div class="service-caption">数据来源 · 下次执行 {{ scheduler_next_run_compact }}<br>{{ scheduler_last_result_compact }}</div>
+            <div class="service-primary">{% if 'all' in drama_sources %}全部{% else %}{{ drama_source_count }}<small> 来源</small>{% endif %}</div>
+            <div class="service-caption {% if scheduler_attention %}is-danger{% endif %}" title="{{ scheduler_last_result_compact }}">{% if scheduler_attention %}{{ scheduler_last_result_short }}{% else %}下次 {{ scheduler_next_run_short }}{% endif %}</div>
             <div class="service-chart {% if not drama_trend.get('has_data') %}is-empty{% endif %}" aria-label="追剧调度 {{ drama_window_label }}执行 {{ drama_trend.get('total', 0) }} 次" title="调度执行趋势 · {{ drama_window_label }} · {{ drama_trend.get('total', 0) }} 次">
                 <svg viewBox="0 0 280 44" preserveAspectRatio="none">{% if drama_trend.get('has_data') %}<polygon points="{{ drama_trend.get('area_points', '') }}"/>{% endif %}<polyline points="{{ drama_trend.get('points', '') }}"/></svg>
-                {% if not drama_trend.get('has_data') %}<span class="service-chart-empty">暂无活动</span>{% endif %}
+                {% if not drama_trend.get('has_data') %}<span class="service-chart-empty">暂无</span>{% endif %}
             </div>
             <div class="service-meta">
-                <span>{{ '自动调度已开启' if scheduler.get('enabled') else '自动调度未开启' }}</span>
                 <div class="service-actions"><a class="service-action" href="{{ url_for('drama_calendar_settings') }}">配置</a><a class="service-action" href="{{ url_for('drama_calendar_log') }}">日志</a></div>
             </div>
         </article>
     </section>
 
-    <section class="dashboard-lower">
-        <article class="home-panel activity-panel">
-            <div class="panel-head"><h3>最近活动</h3><a class="panel-link" href="{{ url_for('logs') }}">查看全部 <i class="bi bi-arrow-right"></i></a></div>
-            <div class="activity-grid">
-                <a class="activity-item text-decoration-none" href="{{ url_for('monitor_log') }}"><span class="activity-dot {% if auth_attention %}is-danger{% else %}is-success{% endif %}"></span><span><span class="activity-title">Telegram {{ '需要重新认证' if auth_attention else '监控状态已更新' }}</span><span class="activity-detail">{{ tg_last_activity_compact }}</span></span></a>
-                <a class="activity-item text-decoration-none" href="{{ url_for('file_monitor_log') }}"><span class="activity-dot {% if file_attention %}is-warning{% else %}is-success{% endif %}"></span><span><span class="activity-title">文件同步 {{ '检测到风控拦截' if file_attention else ('运行中' if file_monitor_status == '运行中' else '当前未启动') }}</span><span class="activity-detail">{{ file_last_blocked_reason_compact }}</span></span></a>
-                <a class="activity-item text-decoration-none" href="{{ url_for('extension_config') }}#section-bot"><span class="activity-dot {% if bot_attention %}is-danger{% else %}is-success{% endif %}"></span><span><span class="activity-title">Bot {{ '需要处理异常' if bot_attention else '心跳状态正常' }}</span><span class="activity-detail">{% if bot_last_error != '暂无' %}{{ bot_last_error_compact }}{% else %}{{ bot_last_activity_compact }}{% endif %}</span></span></a>
-                <a class="activity-item text-decoration-none" href="{{ url_for('drama_calendar_log') }}"><span class="activity-dot {% if scheduler_attention %}is-warning{% else %}is-success{% endif %}"></span><span><span class="activity-title">追剧调度 {{ '需要留意' if scheduler_attention else ('已启用' if scheduler.get('enabled') else '未启用') }}</span><span class="activity-detail">{{ scheduler_last_result_compact }}</span></span></a>
-                <a class="activity-item text-decoration-none" href="{{ url_for('watch_calendar') }}"><span class="activity-dot"></span><span><span class="activity-title">追剧日历可用</span><span class="activity-detail">查看本周媒体更新安排</span></span></a>
-                <a class="activity-item text-decoration-none" href="{{ url_for('emby_manage') }}"><span class="activity-dot"></span><span><span class="activity-title">Emby 管理入口</span><span class="activity-detail">用户、媒体库与服务状态管理</span></span></a>
-            </div>
-        </article>
+    {% if attention.total %}
+    <section class="home-panel home-alerts-strip" aria-label="待处理异常">
+        {% if auth_attention %}<a class="home-alert-chip is-danger" href="{{ url_for('login') }}"><i class="bi bi-exclamation-circle"></i>Telegram 待认证</a>{% endif %}
+        {% if file_attention %}<a class="home-alert-chip is-warning" href="{{ url_for('file_monitor_log') }}"><i class="bi bi-shield-exclamation"></i>文件同步有拦截</a>{% endif %}
+        {% if bot_attention %}<a class="home-alert-chip is-danger" href="{{ url_for('extension_config') }}#section-bot"><i class="bi bi-robot"></i>Bot {% if bot_missing_token %}缺 Token{% else %}有错误{% endif %}</a>{% endif %}
+        {% if scheduler_attention %}<a class="home-alert-chip is-warning" href="{{ url_for('drama_calendar_log') }}"><i class="bi bi-clock-history"></i>追剧调度需留意</a>{% endif %}
+    </section>
+    {% endif %}
 
-        <article class="home-panel queue-panel">
-            <div class="panel-head"><h3>队列健康</h3><span class="panel-link">实时状态</span></div>
-            <div class="queue-summary">
-                <div><span class="queue-value">{{ queue_total }}</span> <span class="queue-label">待处理</span></div>
-                <span class="queue-status {% if queue_total %}is-warning{% endif %}">{% if queue_total %}<i class="bi bi-hourglass-split"></i> 处理中{% else %}<i class="bi bi-check2-circle"></i> 队列通畅{% endif %}</span>
-            </div>
-            <div class="queue-bars" aria-hidden="true">
-                <span class="queue-bar" style="height: 45%"></span><span class="queue-bar" style="height: 65%"></span><span class="queue-bar" style="height: 55%"></span><span class="queue-bar" style="height: 81%"></span><span class="queue-bar" style="height: 69%"></span><span class="queue-bar" style="height: 91%"></span><span class="queue-bar" style="height: 76%"></span><span class="queue-bar" style="height: 98%"></span>
-            </div>
-            <div class="queue-breakdown">
-                <span>下载队列<strong>{{ download_queue_size }}</strong></span>
-                <span>Bot 队列<strong>{{ bot_queue }}</strong></span>
-                <span>风控拦截<strong>{{ file_blocked_total }}</strong></span>
-            </div>
-        </article>
-
-        <article class="home-panel quick-panel">
-            <div class="panel-head"><h3>快捷入口</h3><span class="panel-link">常用工具</span></div>
-            <div class="quick-grid">
-                <a class="quick-link" href="{{ url_for('emby_manage') }}"><span class="quick-icon"><i class="bi bi-collection-play"></i></span><span class="quick-label">Emby 管理</span></a>
-                <a class="quick-link" href="{{ url_for('watch_calendar') }}"><span class="quick-icon"><i class="bi bi-calendar-week"></i></span><span class="quick-label">追剧日历</span></a>
-                <a class="quick-link" href="{{ url_for('self_service_request') }}"><span class="quick-icon"><i class="bi bi-film"></i></span><span class="quick-label">自助观影</span></a>
-                <a class="quick-link" href="{{ url_for('downloader_page') }}"><span class="quick-icon"><i class="bi bi-download"></i></span><span class="quick-label">下载工具</span></a>
-            </div>
-        </article>
+    <section class="home-panel quick-bar" aria-label="常用入口">
+        <a class="quick-link" href="{{ url_for('emby_manage') }}"><span class="quick-icon"><i class="bi bi-collection-play"></i></span><span class="quick-label">Emby 管理</span></a>
+        <a class="quick-link" href="{{ url_for('watch_calendar') }}"><span class="quick-icon"><i class="bi bi-calendar-week"></i></span><span class="quick-label">追剧日历</span></a>
+        <a class="quick-link" href="{{ url_for('self_service_request') }}"><span class="quick-icon"><i class="bi bi-film"></i></span><span class="quick-label">自助观影</span></a>
+        <a class="quick-link" href="{{ url_for('downloader_page') }}"><span class="quick-icon"><i class="bi bi-download"></i></span><span class="quick-label">下载工具</span></a>
     </section>
 
     <div class="modal fade release-notes-modal" id="releaseNotesModal" tabindex="-1" aria-labelledby="releaseNotesModalLabel" aria-hidden="true">
