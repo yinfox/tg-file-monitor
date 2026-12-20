@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.61",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.61",
+    "changes": [
+      "feat(webui): simplify homepage layout and remove redundant text blocks"
+    ]
+  },
+  {
     "version": "0.13.60",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.60",
