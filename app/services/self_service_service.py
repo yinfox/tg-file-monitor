@@ -19,6 +19,7 @@ import re
 import signal
 import sys
 import threading
+import time
 import urllib
 import uuid
 from collections import Counter, defaultdict, deque
@@ -408,7 +409,13 @@ def _resolve_client_ip(req) -> str:
         return 'unknown'
 
 
-def _check_public_rate_limit(req, cfg: dict) -> Tuple[bool, int]:
+def _check_public_rate_limit(
+    req,
+    cfg: dict,
+    *,
+    bucket_prefix: str = "",
+    max_requests_override: Optional[int] = None,
+) -> Tuple[bool, int]:
     if not isinstance(cfg, dict):
         return True, 0
     enabled = bool(cfg.get("enabled", True))
@@ -418,28 +425,35 @@ def _check_public_rate_limit(req, cfg: dict) -> Tuple[bool, int]:
         window_seconds = int(cfg.get("window_seconds", 300) or 300)
     except Exception:
         window_seconds = 300
-    try:
-        max_requests = int(cfg.get("max_requests", 3) or 3)
-    except Exception:
-        max_requests = 3
+    if max_requests_override is not None:
+        try:
+            max_requests = int(max_requests_override)
+        except Exception:
+            max_requests = 5
+    else:
+        try:
+            max_requests = int(cfg.get("max_requests", 3) or 3)
+        except Exception:
+            max_requests = 3
 
     window_seconds = max(10, min(window_seconds, 24 * 60 * 60))
     max_requests = max(1, min(max_requests, 100))
 
     ip = _app()._resolve_client_ip(req)
+    cache_key = f"{bucket_prefix}{ip}"
     now = _app().time.time()
     cutoff = now - window_seconds
 
     with _app()._PUBLIC_RATE_LIMIT_LOCK:
-        history = _app()._PUBLIC_RATE_LIMIT_CACHE.get(ip, [])
+        history = _app()._PUBLIC_RATE_LIMIT_CACHE.get(cache_key, [])
         history = [ts for ts in history if ts >= cutoff]
         if len(history) >= max_requests:
             oldest = min(history) if history else now
             retry_after = int(max(1, window_seconds - (now - oldest)))
-            _app()._PUBLIC_RATE_LIMIT_CACHE[ip] = history
+            _app()._PUBLIC_RATE_LIMIT_CACHE[cache_key] = history
             return False, retry_after
         history.append(now)
-        _app()._PUBLIC_RATE_LIMIT_CACHE[ip] = history
+        _app()._PUBLIC_RATE_LIMIT_CACHE[cache_key] = history
         # 有界化：先顺路清理窗口内已无任何请求的 IP 键，再对总量兜底，
         # 防止公开端点被大量不同 IP 访问时键无限增长。
         if len(_app()._PUBLIC_RATE_LIMIT_CACHE) > 4096:
@@ -1894,7 +1908,7 @@ def _emby_authenticate_public_user(base_url: str, username: str, password: str, 
     }
 
     paths = ["/Users/AuthenticateByName"]
-    if "/emby" not in normalized_base.lower():
+    if "/emby" not in (urlparse(normalized_base).path or "").lower():
         paths.append("/emby/Users/AuthenticateByName")
 
     errors = []
@@ -1912,6 +1926,8 @@ def _emby_authenticate_public_user(base_url: str, username: str, password: str, 
         except Exception:
             resp_payload = None
 
+        if resp.status_code in (401, 403):
+            return {}, "Emby 用户名或密码错误。"
         if resp.status_code >= 400:
             detail = ""
             if isinstance(resp_payload, dict):
@@ -1988,7 +2004,14 @@ def _submit_self_service_request(
     if wants_hdhive and effective_use_open_api and not _app()._self_service_request_type_to_media_type(request_type):
         _app().flash("Open API 模式下请先选择类型：电影/电视剧（避免电影/电视剧双搜以减少 API 调用）。", "error")
         return _app().redirect(_app().url_for(endpoint))
-    request_year = (_app().request.form.get("year") or "").strip()
+    request_year_raw = (_app().request.form.get("year") or "").strip()
+    request_year = ""
+    if request_year_raw:
+        year_match = re.search(r"(?<!\d)(\d{4})(?!\d)", request_year_raw)
+        if not year_match or not (1900 <= int(year_match.group(1)) <= 2100):
+            _app().flash("年份格式无效，请填写 4 位年份（例如 2024）。", "warning")
+            return _app().redirect(_app().url_for(endpoint))
+        request_year = year_match.group(1)
     requester_account = _app()._normalize_self_service_requester_account(_app().request.form.get("requester_account") or "")
     requester_binding = {}
     requester_label = ""
@@ -2512,12 +2535,13 @@ def _load_self_service_results() -> dict:
 
 
 def _save_self_service_results(data: dict) -> None:
-    tmp_path = _app().SELF_SERVICE_RESULT_FILE + '.tmp'
+    result_file = _app().SELF_SERVICE_RESULT_FILE
+    tmp_path = f"{result_file}.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
     try:
-        os.makedirs(os.path.dirname(_app().SELF_SERVICE_RESULT_FILE) or '.', exist_ok=True)
+        os.makedirs(os.path.dirname(result_file) or '.', exist_ok=True)
         with open(tmp_path, 'w', encoding='utf-8') as f:
             json.dump(data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp_path, _app().SELF_SERVICE_RESULT_FILE)
+        os.replace(tmp_path, result_file)
     except Exception:
         try:
             if os.path.exists(tmp_path):

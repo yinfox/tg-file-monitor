@@ -35,11 +35,25 @@
         line-height: 1.55;
     }
 
+    .extension-toolbar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.75rem;
+        margin-top: 1rem;
+    }
+
     .extension-filter-row {
         display: flex;
         flex-wrap: wrap;
         gap: 0.45rem;
-        margin-top: 1rem;
+        margin-top: 0;
+    }
+
+    .extension-search {
+        flex: 0 1 260px;
+        min-width: 190px;
     }
 
     .extension-filter {
@@ -308,6 +322,12 @@
         font-size: 0.8rem;
         font-weight: 850;
         list-style: none;
+    }
+
+    .extension-fold summary > .badge {
+        margin-left: auto;
+        font-size: 0.68rem;
+        font-weight: 700;
     }
 
     .extension-fold summary::-webkit-details-marker {

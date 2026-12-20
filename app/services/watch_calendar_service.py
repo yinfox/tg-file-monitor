@@ -30,6 +30,8 @@ def _watch_calendar_month(raw_month: str = "") -> dict:
         try:
             year = int(match.group(1))
             month = int(match.group(2))
+            if not (1970 <= year <= 2100):
+                raise ValueError("year out of range")
             first_day = datetime.date(year, month, 1)
         except Exception:
             first_day = today.replace(day=1)
@@ -97,12 +99,22 @@ def _watch_calendar_subscription_items(drama_cfg: dict) -> tuple[list, str]:
     return [item for item in items if isinstance(item, dict)], ""
 
 
+def _is_movie_library_item(item: dict) -> bool:
+    if not isinstance(item, dict):
+        return False
+    media_type = str(item.get("media_type") or "").strip().lower()
+    category = str(item.get("category") or "").strip().lower()
+    return media_type == "movie" or (category == "movie" and media_type != "tv")
+
+
 def _watch_calendar_local_titles() -> list:
-    """本机追剧名单标题（追剧总名单 drama_library.json 的有效条目）。"""
+    """本机追剧名单标题（追剧总名单 drama_library.json 的有效非电影条目）。"""
     data = _app().drama_library.load_library(_app().DRAMA_LIBRARY_FILE)
     fallback_titles = []
     seen = set()
     for item in _app().drama_library.active_items(data):
+        if _is_movie_library_item(item):
+            continue
         title = str(item.get('title') or "").strip()
         norm = _app()._normalize_title_for_match(title)
         if title and norm and norm not in seen:
@@ -113,17 +125,68 @@ def _watch_calendar_local_titles() -> list:
     return fallback_titles
 
 
+def _pick_watch_calendar_season(seasons: list, today: datetime.date | None = None) -> dict:
+    """优先挑选近期有效季，避免选中 TMDB 上尚未播出的空占位季。"""
+    ref_today = today or datetime.date.today()
+    cutoff = ref_today + datetime.timedelta(days=180)
+    sorted_seasons = sorted(
+        seasons,
+        key=lambda item: _watch_calendar_int(item.get("season_number")),
+    )
+    near_valid = []
+    positive_ep = []
+    for season in sorted_seasons:
+        ep_count = _watch_calendar_int(season.get("episode_count"))
+        if ep_count <= 0:
+            continue
+        positive_ep.append(season)
+        air_date = _app()._parse_tmdb_date(season.get("air_date") or "")
+        if air_date is not None and air_date <= cutoff:
+            near_valid.append(season)
+    if near_valid:
+        return near_valid[-1]
+    if positive_ep:
+        return positive_ep[-1]
+    return sorted_seasons[-1]
+
+
 def _watch_calendar_local_subscription_items(drama_cfg: dict, titles: list) -> tuple[list, str]:
     tmdb_api_key = str(drama_cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip()
     language = str(drama_cfg.get("tmdb_language") or "zh-CN").strip() or "zh-CN"
     if not tmdb_api_key:
         return [], "TMDB API Key 未配置"
 
+    known_tmdb_by_norm = {}
+    try:
+        lib_data = _app().drama_library.load_library(_app().DRAMA_LIBRARY_FILE)
+        for item in _app().drama_library.active_items(lib_data):
+            if _is_movie_library_item(item):
+                continue
+            tid = _watch_calendar_int(item.get("tmdbid"))
+            if tid <= 0:
+                continue
+            for raw_name in [item.get("title"), *(item.get("aliases") or [])]:
+                norm = _app()._normalize_title_for_match(raw_name or "")
+                if norm and norm not in known_tmdb_by_norm:
+                    known_tmdb_by_norm[norm] = tid
+    except Exception:
+        known_tmdb_by_norm = {}
+
+    today = datetime.date.today()
+
     def _resolve_title(title: str) -> list:
-        ids = _app()._tmdb_search_ids(tmdb_api_key, title, "", "tv", language=language)
-        if not ids:
-            return []
-        detail = _app()._tmdb_fetch_tv_detail(tmdb_api_key, str(ids[0]), language=language)
+        norm = _app()._normalize_title_for_match(title)
+        known_tid = known_tmdb_by_norm.get(norm, 0)
+        if known_tid > 0:
+            tmdb_id = known_tid
+        else:
+            ids = _app()._tmdb_search_ids(tmdb_api_key, title, "", "tv", language=language)
+            if not ids:
+                return []
+            tmdb_id = _watch_calendar_int(ids[0])
+            if tmdb_id <= 0:
+                return []
+        detail = _app()._tmdb_fetch_tv_detail(tmdb_api_key, str(tmdb_id), language=language)
         if not isinstance(detail, dict):
             return []
         seasons = [
@@ -132,16 +195,15 @@ def _watch_calendar_local_subscription_items(drama_cfg: dict, titles: list) -> t
         ]
         if not seasons:
             return []
-        seasons.sort(key=lambda item: _watch_calendar_int(item.get("season_number")))
-        latest = seasons[-1]
-        season_number = _watch_calendar_int(latest.get("season_number"), 1)
+        latest = _pick_watch_calendar_season(seasons, today=today)
+        season_number = max(1, _watch_calendar_int(latest.get("season_number"), 1))
         poster_path = str(latest.get("poster_path") or detail.get("poster_path") or "").strip()
         first_air_date = str(detail.get("first_air_date") or "").strip()
         return [{
-            "id": f"local:{ids[0]}:{season_number}",
+            "id": f"local:{tmdb_id}:{season_number}",
             "name": str(detail.get("name") or title).strip() or title,
             "type": "电视剧",
-            "tmdbid": ids[0],
+            "tmdbid": tmdb_id,
             "season": season_number,
             "year": first_air_date[:4],
             "poster": f"https://image.tmdb.org/t/p/w342{poster_path}" if poster_path else "",
@@ -174,7 +236,7 @@ def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False
     if not base_url or not api_key:
         return {_app().drama_subscriptions.library_key(item): dict(unknown) for item in items}
     signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id'), emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()
-    results, pending = {}, []
+    results, pending, seen_pending = {}, [], set()
     for item in items:
         key = _app().drama_subscriptions.library_key(item)
         # 不含 total_episode：它只是展示用，海报异步回填后会变化，参与键会导致缓存反复失效、角标永远「查询中」。
@@ -182,7 +244,8 @@ def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False
         cached = None if force_refresh else _app()._cache_get(_app()._DRAMA_SUBSCRIPTIONS_CACHE, _app()._DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 60)
         if cached is not None:
             results[key] = cached
-        else:
+        elif key not in seen_pending:
+            seen_pending.add(key)
             pending.append((item, key, cache_key))
     if not pending:
         return results
@@ -193,17 +256,31 @@ def _drama_emby_library_states(config: dict, items: list, *, force_refresh=False
             results.update({key: {**unknown, 'label': 'Emby 暂时无法连接'} for _, key, _ in pending})
             return results
 
-    def fetch(entry):
-        item, key, cache_key = entry
+    path_prefixes = _app()._parse_emby_path_prefixes(emby_cfg.get('path_prefixes'))
+    if len(pending) == 1:
+        item, key, cache_key = pending[0]
         status = _app().drama_subscriptions.emby_library_status(
             _app()._emby_request_json, base_url, api_key, user_id, item,
-            path_prefixes=_app()._parse_emby_path_prefixes(emby_cfg.get('path_prefixes')))
-        if status['state'] != 'unknown':
+            path_prefixes=path_prefixes,
+        )
+        if status.get('state') != 'unknown':
             _app()._cache_set(_app()._DRAMA_SUBSCRIPTIONS_CACHE, _app()._DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=1024)
-        return key, status
+        results[key] = status
+        return results
 
-    with ThreadPoolExecutor(max_workers=min(6, len(pending))) as executor:
-        results.update(executor.map(fetch, pending))
+    bulk_states = _app().drama_subscriptions.emby_library_status_bulk(
+        _app()._emby_request_json,
+        base_url,
+        api_key,
+        user_id,
+        [item for item, _, _ in pending],
+        path_prefixes=path_prefixes,
+    )
+    for _, key, cache_key in pending:
+        status = bulk_states.get(key) or {**unknown, 'label': 'Emby 状态未知'}
+        if status.get('state') != 'unknown':
+            _app()._cache_set(_app()._DRAMA_SUBSCRIPTIONS_CACHE, _app()._DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, status, max_items=1024)
+        results[key] = status
     return results
 
 
@@ -232,8 +309,7 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
     for series in series_items:
         if not isinstance(series, dict):
             continue
-        provider_ids = series.get("ProviderIds") if isinstance(series.get("ProviderIds"), dict) else {}
-        tmdb_id = _watch_calendar_int(provider_ids.get("Tmdb") or provider_ids.get("TMDB"))
+        tmdb_id = _app().drama_subscriptions._entry_tmdb_id(series)
         title_norm = _app()._normalize_title_for_match(series.get("Name") or "")
         if (tmdb_id and tmdb_id in wanted_tmdb_ids) or (title_norm and title_norm in wanted_titles):
             matched_series.append(series)
@@ -244,8 +320,7 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
             return {}
         episodes, _ = _app()._emby_fetch_episode_items(base_url, api_key, user_id, series_id)
         episodes = _app()._emby_filter_items_by_path_prefixes(episodes, path_prefixes)
-        provider_ids = series.get("ProviderIds") if isinstance(series.get("ProviderIds"), dict) else {}
-        tmdb_id = _watch_calendar_int(provider_ids.get("Tmdb") or provider_ids.get("TMDB"))
+        tmdb_id = _app().drama_subscriptions._entry_tmdb_id(series)
         title_norm = _app()._normalize_title_for_match(series.get("Name") or "")
         grouped = {}
         for episode in episodes:
@@ -253,28 +328,31 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
                 continue
             if episode.get("IsMissing") is True or str(episode.get("LocationType") or "").strip().lower() in ("virtual", "missing"):
                 continue
-            season = _watch_calendar_int(episode.get("ParentIndexNumber"))
+            raw_season = episode.get("ParentIndexNumber")
+            season = 1 if raw_season in (None, "") else _watch_calendar_int(raw_season)
             number = _watch_calendar_int(episode.get("IndexNumber"))
             if season > 0 and number > 0:
                 grouped.setdefault(season, set()).add(number)
         result = {}
         for season, numbers in grouped.items():
             if tmdb_id:
-                result[("tmdb", tmdb_id, season)] = sorted(numbers)
+                result[("tmdb", tmdb_id, season)] = set(numbers)
             if title_norm:
-                result[("title", title_norm, season)] = sorted(numbers)
+                result[("title", title_norm, season)] = set(numbers)
         return result
 
-    episode_map = {}
+    merged_sets = {}
     if matched_series:
         with ThreadPoolExecutor(max_workers=min(6, len(matched_series))) as executor:
             futures = [executor.submit(_fetch_series, series) for series in matched_series]
             for future in as_completed(futures):
                 try:
-                    episode_map.update(future.result())
+                    part = future.result()
                 except Exception:
                     continue
-    return episode_map
+                for key, numbers in part.items():
+                    merged_sets.setdefault(key, set()).update(numbers)
+    return {key: sorted(numbers) for key, numbers in merged_sets.items()}
 
 
 def _watch_calendar_int(value, default: int = 0) -> int:
@@ -411,32 +489,108 @@ def _watch_calendar_library_meta(subscribe: dict, episode_numbers: list) -> dict
     }
 
 
+def _build_watch_calendar_drive_scope(drama_cfg: dict) -> dict:
+    emby_cfg = drama_cfg.get("emby_gap_fill") if isinstance(drama_cfg.get("emby_gap_fill"), dict) else {}
+    raw_prefixes = str(emby_cfg.get("path_prefixes") or "").strip()
+    parts = [p.strip() for p in re.split(r"[,，;\r\n]+", raw_prefixes) if p.strip()]
+    if not parts:
+        return {"mode": "all", "active_label": "全部网盘", "path_prefixes": ""}
+
+    def _norm_prefix(value: str) -> str:
+        return str(value or "").strip().replace("\\", "/").rstrip("/")
+
+    rules = _app()._normalize_emby_duplicate_source_rules(
+        emby_cfg.get("duplicate_source_rules"),
+        use_defaults=True,
+    )
+    rule_by_norm = {}
+    for idx, rule in enumerate(rules):
+        if not isinstance(rule, dict):
+            continue
+        r_path = _norm_prefix(rule.get("path") or "")
+        r_label = str(rule.get("label") or "").strip()
+        if r_path and r_label and r_path not in rule_by_norm:
+            rule_by_norm[r_path] = (idx, r_label)
+    matched = []
+    seen_labels = set()
+    all_matched = True
+    for part in parts:
+        hit = rule_by_norm.get(_norm_prefix(part))
+        if not hit:
+            all_matched = False
+            break
+        if hit[1] not in seen_labels:
+            seen_labels.add(hit[1])
+            matched.append(hit)
+    if all_matched and matched:
+        matched.sort(key=lambda pair: pair[0])
+        return {
+            "mode": "preset",
+            "active_label": "仅 " + " + ".join(lbl for _, lbl in matched),
+            "path_prefixes": raw_prefixes,
+        }
+    return {"mode": "custom", "active_label": "自定义路径", "path_prefixes": raw_prefixes}
+
+
+def _safe_watch_calendar_poster(raw_poster: str, season_detail: dict) -> str:
+    candidate = str(raw_poster or "").strip()
+    if candidate:
+        if candidate.lower().startswith(("http://", "https://")):
+            return candidate
+        tmdb_url = _app().drama_subscriptions.tmdb_poster(candidate)
+        if tmdb_url:
+            return tmdb_url
+    poster_path = str((season_detail or {}).get("poster_path") or "").strip()
+    if poster_path:
+        return _app().drama_subscriptions.tmdb_poster(poster_path)
+    return ""
+
+
 def _watch_calendar_build_event(subscribe: dict, season_detail: dict, episodes: list, date_key: str) -> dict:
     episode_numbers = sorted({
         _watch_calendar_int(episode.get("episode_number"))
         for episode in episodes
         if isinstance(episode, dict) and _watch_calendar_int(episode.get("episode_number")) > 0
     })
-    library = _watch_calendar_library_meta(subscribe, episode_numbers)
+    enriched_sub = subscribe
+    if _watch_calendar_int(subscribe.get("total_episode")) <= 0:
+        fallback_total = 0
+        if isinstance((season_detail or {}).get("episodes"), list) and season_detail.get("episodes"):
+            fallback_total = len([ep for ep in season_detail["episodes"] if isinstance(ep, dict)])
+        else:
+            fallback_total = max(0, _watch_calendar_int((season_detail or {}).get("episode_count")))
+        if fallback_total > 0:
+            enriched_sub = {**subscribe, "total_episode": fallback_total}
+    library = _watch_calendar_library_meta(enriched_sub, episode_numbers)
+    in_library_episodes = []
+    if enriched_sub.get("_library_known") is not False and episode_numbers:
+        if "_library_episode_numbers" in enriched_sub:
+            explicit_set = set(_watch_calendar_episode_numbers(enriched_sub.get("_library_episode_numbers")))
+            in_library_episodes = [num for num in episode_numbers if num in explicit_set]
+        else:
+            lib_count = _watch_calendar_int(library.get("library_episode"))
+            in_library_episodes = [num for num in episode_numbers if num <= lib_count]
     episode_titles = [str(episode.get("name") or "").strip() for episode in episodes if isinstance(episode, dict)]
     episode_titles = [title for title in episode_titles if title]
-    poster = str(subscribe.get("poster") or "").strip()
-    if not poster:
-        poster_path = str(season_detail.get("poster_path") or "").strip()
-        if poster_path:
-            poster = f"https://image.tmdb.org/t/p/w342{poster_path}"
+    poster = _safe_watch_calendar_poster(enriched_sub.get("poster") or "", season_detail)
     runtime = next(
         (_watch_calendar_int(episode.get("runtime")) for episode in episodes if isinstance(episode, dict) and _watch_calendar_int(episode.get("runtime")) > 0),
         0,
     )
+    tmdb_id = _app().drama_subscriptions.tmdb_id(enriched_sub)
+    raw_season = _watch_calendar_int(enriched_sub.get("season"), 1)
+    season = raw_season if raw_season > 0 else 1
     return {
-        "id": str(subscribe.get("id") or ""),
+        "id": str(enriched_sub.get("id") or ""),
+        "tmdb_id": tmdb_id,
+        "tmdb_url": f"https://www.themoviedb.org/tv/{tmdb_id}/season/{season}" if tmdb_id > 0 else "",
         "date": date_key,
-        "title": str(subscribe.get("name") or "未命名剧集").strip(),
-        "year": str(subscribe.get("year") or "").strip(),
+        "title": str(enriched_sub.get("name") or "未命名剧集").strip(),
+        "year": str(enriched_sub.get("year") or "").strip(),
         "poster": poster,
-        "season": max(1, _watch_calendar_int(subscribe.get("season"), 1)),
+        "season": season,
         "episode_numbers": episode_numbers,
+        "in_library_episodes": in_library_episodes,
         "episode_label": _watch_calendar_episode_label(episode_numbers),
         "episode_title": episode_titles[0] if len(episode_titles) == 1 else " / ".join(episode_titles[:3]),
         "runtime": runtime,
@@ -452,10 +606,13 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
     moviepilot_ready = bool(runtime.get("enabled") and runtime.get("base_url") and runtime.get("api_token"))
     tmdb_api_key = str(drama_cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip()
     language = str(drama_cfg.get("tmdb_language") or "zh-CN").strip() or "zh-CN"
+    emby_cfg = drama_cfg.get("emby_gap_fill") if isinstance(drama_cfg.get("emby_gap_fill"), dict) else {}
+    emby_configured = bool(str(emby_cfg.get("base_url") or "").strip() and str(emby_cfg.get("api_key") or "").strip())
+    drive_scope = _build_watch_calendar_drive_scope(drama_cfg)
     config_sig = hashlib.sha1(
-        f"{runtime.get('base_url')}|{runtime.get('api_token')}|{tmdb_api_key}|{language}|{json.dumps(drama_cfg.get('emby_gap_fill') or {}, sort_keys=True)}|{'|'.join(local_titles)}".encode("utf-8", errors="ignore")
+        f"{runtime.get('base_url')}|{runtime.get('api_token')}|{tmdb_api_key}|{language}|{json.dumps(emby_cfg, sort_keys=True)}|{'|'.join(local_titles)}".encode("utf-8", errors="ignore")
     ).hexdigest()[:16]
-    cache_key = (month["key"], config_sig)
+    cache_key = (month["key"], month["today"].isoformat(), config_sig)
     if not force_refresh:
         cached = _app()._cache_get(_app()._WATCH_CALENDAR_CACHE, _app()._WATCH_CALENDAR_CACHE_LOCK, cache_key, 60)
         if isinstance(cached, dict):
@@ -473,7 +630,10 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
         "today": month["today"].isoformat(),
         "weekdays": ["周一", "周二", "周三", "周四", "周五", "周六", "周日"],
         "days": [],
-        "summary": {"subscriptions": 0, "events": 0, "in_library": 0, "upcoming": 0},
+        "summary": {"subscriptions": 0, "events": 0, "in_library": 0, "pending": 0, "upcoming": 0, "today_events": 0},
+        "emby_configured": emby_configured,
+        "emby_drive_scope": drive_scope,
+        "warning": "",
         "error": "",
     }
     if not tmdb_api_key:
@@ -482,6 +642,8 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
 
     subscriptions = []
     error = ""
+    mp_error = ""
+    warnings = []
 
     def _enrich_local_subscriptions(items: list) -> list:
         if not items:
@@ -491,7 +653,8 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
         return items
 
     if moviepilot_ready:
-        subscriptions, error = _app()._watch_calendar_subscription_items(drama_cfg)
+        subscriptions, mp_error = _app()._watch_calendar_subscription_items(drama_cfg)
+        error = mp_error
         if subscriptions:
             base_result["source"] = "moviepilot"
             base_result["source_label"] = "MoviePilot 订阅"
@@ -500,6 +663,8 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
         error = local_error or error
         if subscriptions:
             subscriptions = _enrich_local_subscriptions(subscriptions)
+            if mp_error:
+                warnings.append(f"MoviePilot 订阅拉取失败（{mp_error}），已自动回退至本机追剧白名单")
     if not subscriptions:
         source_sig_payload = {
             "source": drama_cfg.get("source"),
@@ -541,6 +706,8 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
             if subscriptions:
                 subscriptions = _enrich_local_subscriptions(subscriptions)
                 base_result["source_label"] = base_result["source_label"].replace("本机追剧白名单", "本机追剧源")
+                if mp_error:
+                    warnings.append(f"MoviePilot 订阅拉取失败（{mp_error}），已自动回退至本机追剧源")
         elif source_error:
             error = str(source_error)
     if not subscriptions:
@@ -550,29 +717,43 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
         return base_result
     tv_subscriptions = []
     seen_subscriptions = set()
+    seen_tmdb_seasons = set()
     for item in subscriptions:
-        if not _app()._is_moviepilot_tv_type(item.get("type")):
+        if not isinstance(item, dict) or not _app()._is_moviepilot_tv_type(item.get("type")):
             continue
         tmdb_id = _app().drama_subscriptions.tmdb_id(item)
-        season = _watch_calendar_int(item.get("season"), 1)
+        raw_season = _watch_calendar_int(item.get("season"), 1)
+        season = raw_season if raw_season > 0 else 1
         sub_id = str(item.get("id") or f"{tmdb_id}:{season}")
-        if tmdb_id <= 0 or season <= 0 or sub_id in seen_subscriptions:
+        if tmdb_id <= 0 or sub_id in seen_subscriptions or (tmdb_id, season) in seen_tmdb_seasons:
             continue
         seen_subscriptions.add(sub_id)
-        tv_subscriptions.append(item)
+        seen_tmdb_seasons.add((tmdb_id, season))
+        sub = dict(item)
+        sub["season"] = season
+        tv_subscriptions.append(sub)
         if len(tv_subscriptions) >= 160:
             break
 
-    emby_cfg = drama_cfg.get('emby_gap_fill') or {}
-    if tv_subscriptions and emby_cfg.get('base_url') and emby_cfg.get('api_key'):
+    if tv_subscriptions and emby_configured:
         cards = _app().drama_subscriptions.subscription_cards(tv_subscriptions)
         library_states = _app()._drama_emby_library_states(config, cards, force_refresh=force_refresh)
+        known_count = 0
         for item in tv_subscriptions:
-            key = _app().drama_subscriptions.library_key({'media_type': 'tv', 'tmdb_id': _app().drama_subscriptions.tmdb_id(item), 'season': item.get('season', 1)})
+            key = _app().drama_subscriptions.library_key({
+                'media_type': 'tv',
+                'tmdb_id': _app().drama_subscriptions.tmdb_id(item),
+                'season': item['season'],
+            })
             status = library_states.get(key) or {'state': 'unknown', 'episodes': []}
-            item['_library_known'] = status['state'] != 'unknown'
-            item['_library_episode_numbers'] = status['episodes']
+            is_known = status.get('state') != 'unknown'
+            if is_known:
+                known_count += 1
+            item['_library_known'] = is_known
+            item['_library_episode_numbers'] = status.get('episodes') or []
             item['_library_source'] = 'emby'
+        if known_count == 0:
+            warnings.append("Emby 暂时无法连接，当前仅显示播出日期")
         base_result['source_label'] += ' + Emby'
     else:
         for item in tv_subscriptions:
@@ -615,14 +796,19 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
     cursor = month["grid_start"]
     total_events = 0
     in_library = 0
+    pending_events = 0
     upcoming = 0
+    today_events = 0
     while cursor <= month["grid_end"]:
         date_key = cursor.isoformat()
         events = sorted(events_by_date.get(date_key) or [], key=lambda item: (item.get("title") or "", item.get("episode_numbers") or []))
         total_events += len(events)
         in_library += sum(1 for event in events if event.get("state") == "complete")
+        pending_events += sum(1 for event in events if event.get("state") in ("none", "partial"))
         if cursor >= month["today"]:
             upcoming += len(events)
+        if cursor == month["today"]:
+            today_events += len(events)
         days.append({
             "date": date_key,
             "day": cursor.day,
@@ -640,8 +826,11 @@ def _build_watch_calendar_view(config: dict, raw_month: str = "", *, force_refre
             "subscriptions": len(tv_subscriptions),
             "events": total_events,
             "in_library": in_library,
+            "pending": pending_events,
             "upcoming": upcoming,
+            "today_events": today_events,
         },
+        "warning": "；".join(warnings),
     })
     _app()._cache_set(
         _app()._WATCH_CALENDAR_CACHE,

@@ -701,10 +701,16 @@ def register_logs_routes(flask_app, app_mod) -> None:
     @flask_app.route("/downloader/log")
     @login_required
     def downloader_log():
+        dl = app_mod.downloader
+        logs = dl.get_logs_snapshot() if hasattr(dl, "get_logs_snapshot") else list(dl.download_logs or [])
+        status = dl.get_status_snapshot() if hasattr(dl, "get_status_snapshot") else {}
         return jsonify(
             {
-                "logs": app_mod.downloader.download_logs,
-                "last_download": app_mod.downloader.get_last_download_summary(),
+                "logs": logs,
+                "last_download": dl.get_last_download_summary(),
+                "running": bool(status.get("running")),
+                "active_tasks": int(status.get("active_tasks") or 0),
+                "last_error": str(status.get("last_error") or ""),
             }
         )
 
@@ -713,16 +719,28 @@ def register_logs_routes(flask_app, app_mod) -> None:
     def downloader_log_data():
         cfg = app_mod.load_config()
         _, _, max_lines, max_bytes = app_mod._resolve_log_view_config(cfg)
+        dl = app_mod.downloader
+        status = dl.get_status_snapshot() if hasattr(dl, "get_status_snapshot") else {}
         last_key = (request.args.get("last_key") or "").strip()
         current_key = app_mod._downloader_log_cache_key(max_lines=max_lines, max_bytes=max_bytes)
         if last_key and last_key == current_key:
-            return jsonify({"changed": False, "key": current_key})
+            return jsonify(
+                {
+                    "changed": False,
+                    "key": current_key,
+                    "running": bool(status.get("running")),
+                    "active_tasks": int(status.get("active_tasks") or 0),
+                }
+            )
         return jsonify(
             {
                 "changed": True,
                 "key": current_key,
                 "log_output": app_mod._downloader_log_output(max_lines=max_lines, max_bytes=max_bytes),
-                "last_download": app_mod.downloader.get_last_download_summary(),
+                "last_download": dl.get_last_download_summary(),
+                "running": bool(status.get("running")),
+                "active_tasks": int(status.get("active_tasks") or 0),
+                "last_error": str(status.get("last_error") or ""),
             }
         )
 

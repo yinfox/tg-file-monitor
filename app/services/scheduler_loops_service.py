@@ -55,17 +55,39 @@ def _drama_scheduler_loop():
             interval_minutes,
             cron_expr,
             _app()._drama_sources_csv(cfg.get('source', 'calendar')),
-            str(cfg.get('env_key', 'DRAMA_CALENDAR_REGEX')),
-            str(cfg.get('env_files', '')),
-            bool(cfg.get('include_maoyan_web_heat', True)),
-            int(cfg.get('maoyan_top_n', 0) or 0),
-            int(cfg.get('maoyan_web_heat_top_n', 0) or 0),
+            str(cfg.get('home_url') or '').strip(),
+            str(cfg.get('post_url') or '').strip(),
+            str(cfg.get('calendar_categories') or '').strip(),
+            str(cfg.get('calendar_regions') or '').strip(),
+            str(cfg.get('calendar_air_statuses') or '').strip(),
+            str(cfg.get('mp_ranking_categories') or '').strip(),
+            str(cfg.get('mp_ranking_regions') or '').strip(),
+            str(cfg.get('mp_ranking_air_statuses') or '').strip(),
+            _app()._drama_cfg_int(cfg, 'mp_ranking_min_year', 0, min_value=0),
+            _app()._drama_cfg_int(cfg, 'mp_ranking_ended_grace_days', 14, min_value=0),
+            _app()._drama_cfg_int(cfg, 'remove_finished_after_days', -1),
+            _app()._drama_cfg_int(cfg, 'stale_finished_days', 14, min_value=0),
+            _app()._drama_cfg_int(cfg, 'movie_finish_after_days', 14, min_value=0),
         )
 
         if signature != last_signature:
+            prev_signature = last_signature
             last_signature = signature
-            if enabled:
-                next_run_ts = _app().time.time() + 5
+            if not enabled:
+                next_run_ts = 0.0
+            elif use_cron:
+                if _app()._cron_expr_valid(cron_expr):
+                    next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time())
+                else:
+                    next_run_ts = 0.0
+            else:
+                prev_enabled = bool(prev_signature[0]) if prev_signature is not None else False
+                prev_interval = prev_signature[1] if prev_signature is not None else None
+                now_ts = _app().time.time()
+                if prev_signature is None or not prev_enabled or interval_minutes != prev_interval or next_run_ts <= 0:
+                    next_run_ts = now_ts + 5
+                else:
+                    next_run_ts = min(next_run_ts, now_ts + interval_minutes * 60)
 
         if not enabled:
             _app()._set_drama_scheduler_state(enabled=False, running=False, next_run_at='未启用', schedule_mode='interval')

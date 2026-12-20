@@ -30,13 +30,9 @@
         {% set finish_panel_open = False %}
         {% set write_advanced_open = not drama_cfg.get('managed_scope_source_only', True) %}
         {% set env_files_count = env_files_raw.splitlines()|length if '\n' in env_files_raw else (env_files_raw.split(',')|select|list|length if env_files_raw else 0) %}
-        {% if 'all' in selected_sources %}
-            {% set effective_source_count = 8 %}
-            {% set source_summary_label = '追剧日历 / 猫眼票房 / 猫眼网播·网络电影 / 豆瓣美剧 / 日韩 / 国产 / 综艺 / 动漫' %}
-        {% else %}
-            {% set effective_source_count = selected_sources|length %}
-            {% set source_summary_label = [] %}
-        {% endif %}
+        {% set source_label_map = {'calendar': '自定义源', 'mp_ranking': 'MP 推荐榜'} %}
+        {% set effective_source_count = selected_sources|length %}
+        {% set source_summary_label = ' / '.join(selected_sources|map('replace', 'mp_ranking', 'MP 推荐榜')|map('replace', 'calendar', '自定义源')|list) %}
 
         <div class="drama-hero">
             <div class="drama-hero-shell">
@@ -56,7 +52,7 @@
                     <div class="drama-hero-meta">
                         <span class="drama-hero-chip">
                             <span class="drama-hero-chip-label">配置来源</span>
-                            <span class="drama-hero-chip-value">{% if 'all' in selected_sources %}全部来源 / 7 项{% else %}{{ effective_source_count }} 项{% endif %}</span>
+                            <span class="drama-hero-chip-value" title="{{ source_summary_label }}">{{ effective_source_count }} 项</span>
                         </span>
                         <span class="drama-hero-chip">
                             <span class="drama-hero-chip-label">目标配置项</span>
@@ -66,44 +62,50 @@
                             <span class="drama-hero-chip-label">判定方式</span>
                             <span class="drama-hero-chip-value">{{ finish_mode_value|upper }}</span>
                         </span>
+                        <span class="drama-hero-chip">
+                            <span class="drama-hero-chip-label">统计网盘</span>
+                            <span class="drama-hero-chip-value" data-drama-drive-chip>{{ emby_drive_scope.active_label }}</span>
+                        </span>
                     </div>
                 </div>
 
-                <aside class="drama-status-card">
+                <aside class="drama-status-card" id="dramaStatusCard"
+                    data-status-url="{{ url_for('drama_calendar_run_status') }}"
+                    data-drama-running="{{ '1' if scheduler_state.get('running') else '0' }}">
                     <div class="drama-status-primary">
                         <div class="drama-status-head">
                             <div class="drama-status-title">调度状态</div>
-                            {% if scheduler_state.get('enabled') %}
-                                {% if scheduler_state.get('running') %}
-                                <span class="drama-status-pill running">执行中</span>
-                                {% else %}
-                                <span class="drama-status-pill enabled">已启用</span>
-                                {% endif %}
+                            {% if scheduler_state.get('running') %}
+                            <span class="drama-status-pill running" data-drama-status-pill>执行中</span>
+                            {% elif scheduler_state.get('enabled') %}
+                            <span class="drama-status-pill enabled" data-drama-status-pill>已启用</span>
                             {% else %}
-                            <span class="drama-status-pill disabled">未启用</span>
+                            <span class="drama-status-pill disabled" data-drama-status-pill>未启用</span>
                             {% endif %}
                         </div>
 
                         <div class="drama-status-grid">
                             <div>
                                 <div class="drama-status-item-label">下次执行</div>
-                                <div class="drama-status-item-value status-info">{{ scheduler_state.get('next_run_at', '未启用') or '未启用' }}</div>
+                                <div class="drama-status-item-value status-info" data-drama-status-next>{{ scheduler_state.get('next_run_at', '未启用') or '未启用' }}</div>
                             </div>
                             <div>
                                 <div class="drama-status-item-label">调度模式</div>
-                                <div class="drama-status-item-value">{{ 'Cron' if scheduler_state.get('schedule_mode') == 'cron' else '间隔分钟' }}</div>
+                                <div class="drama-status-item-value" data-drama-status-mode>{{ 'Cron' if scheduler_state.get('schedule_mode') == 'cron' else '间隔分钟' }}</div>
                             </div>
                             <div>
                                 <div class="drama-status-item-label">上次执行</div>
-                                <div class="drama-status-item-value">{{ scheduler_state.get('last_run_at', '') or '暂无' }}</div>
+                                <div class="drama-status-item-value" data-drama-status-last-run>{{ scheduler_state.get('last_run_at', '') or '暂无' }}</div>
                             </div>
                             <div>
                                 <div class="drama-status-item-label">上次结果</div>
-                                <div class="drama-status-item-value{% if scheduler_state.get('last_status') == 'success' %} status-success{% elif scheduler_state.get('last_status') == 'error' %} status-error{% elif scheduler_state.get('last_status') == 'warning' %} status-warning{% else %} status-muted{% endif %}">
+                                <div class="drama-status-item-value{% if scheduler_state.get('last_status') == 'success' %} status-success{% elif scheduler_state.get('last_status') == 'error' %} status-error{% elif scheduler_state.get('last_status') == 'warning' %} status-warning{% else %} status-muted{% endif %}" data-drama-status-last-status>
                                     {% if scheduler_state.get('last_status') == 'success' %}
                                     成功
                                     {% elif scheduler_state.get('last_status') == 'error' %}
                                     失败
+                                    {% elif scheduler_state.get('last_status') == 'warning' %}
+                                    提示
                                     {% else %}
                                     暂无
                                     {% endif %}
@@ -112,33 +114,31 @@
                         </div>
                     </div>
                     {% set last_summary = scheduler_state.get('last_summary', {}) %}
-                    {% if last_summary.get('extract') or last_summary.get('removed') or last_summary.get('result') %}
+                    {% set has_summary = True if (last_summary.get('extract') or last_summary.get('removed') or last_summary.get('result')) else False %}
                     {% set result_text = last_summary.get('result', '暂无') or '暂无' %}
                     {% set result_class = 'status-muted' %}
-                    {% if '成功' in result_text %}
+                    {% if '成功' in result_text or '已写入' in result_text or '预览完成' in result_text or '完成' in result_text %}
                         {% set result_class = 'status-success' %}
-                    {% elif '失败' in result_text or 'error' in result_text|lower %}
+                    {% elif '失败' in result_text or '异常' in result_text or 'error' in result_text|lower %}
                         {% set result_class = 'status-error' %}
-                    {% elif '已有' in result_text or '运行' in result_text %}
+                    {% elif '已有' in result_text or '运行' in result_text or '中...' in result_text %}
                         {% set result_class = 'status-warning' %}
                     {% endif %}
-                    <div class="drama-status-summary">
+                    <div class="drama-status-summary{% if not has_summary %} d-none{% endif %}" data-drama-status-summary>
                         <div class="drama-status-summary-item">
                             <div class="drama-status-summary-label">提取剧名</div>
-                            <div class="drama-status-summary-value accent-extract">{{ last_summary.get('extract', '0') or '0' }}</div>
+                            <div class="drama-status-summary-value accent-extract" data-drama-status-extract>{{ last_summary.get('extract', '0') or '0' }}</div>
                         </div>
                         <div class="drama-status-summary-item">
                             <div class="drama-status-summary-label">剔除统计</div>
-                            <div class="drama-status-summary-value accent-removed">{{ last_summary.get('removed', '无') or '无' }}</div>
+                            <div class="drama-status-summary-value accent-removed" data-drama-status-removed>{{ last_summary.get('removed', '无') or '无' }}</div>
                         </div>
                         <div class="drama-status-summary-item">
                             <div class="drama-status-summary-label">写入结果</div>
-                            <div class="drama-status-summary-value accent-result {{ result_class }}">{{ result_text }}</div>
+                            <div class="drama-status-summary-value accent-result {{ result_class }}" data-drama-status-result>{{ result_text }}</div>
                         </div>
                     </div>
-                    {% elif scheduler_state.get('last_message') %}
-                    <div class="drama-status-message">摘要：{{ scheduler_state.get('last_message') }}</div>
-                    {% endif %}
+                    <div class="drama-status-message{% if has_summary or not scheduler_state.get('last_message') %} d-none{% endif %}" data-drama-status-message>{% if scheduler_state.get('last_message') %}摘要：{{ scheduler_state.get('last_message') }}{% endif %}</div>
                     {% set prune_items = scheduler_state.get('last_prune_items', []) %}
                     {% set prune_count = scheduler_state.get('last_prune_count', 0) %}
                     {% set prune_mode = scheduler_state.get('last_prune_mode', '') %}
@@ -201,7 +201,7 @@
         </div>
 
         <section class="drama-subscriptions" id="dramaSubscriptions" aria-labelledby="dramaSubscriptionsTitle"
-            data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-blacklist-url="{{ url_for('drama_subscription_blacklist') }}" data-tmdb-search-url="{{ url_for('drama_subscription_tmdb_search') }}" data-manual-add-url="{{ url_for('drama_subscription_manual_add') }}" data-help-keep>
+            data-list-url="{{ url_for('drama_subscription_data') }}" data-poster-url="{{ url_for('drama_subscription_poster') }}" data-library-url="{{ url_for('drama_subscription_library_status') }}" data-refresh-badges-url="{{ url_for('drama_subscription_refresh_badges') }}" data-drive-scope-url="{{ url_for('drama_calendar_emby_path_scope') }}" data-blacklist-url="{{ url_for('drama_subscription_blacklist') }}" data-tmdb-search-url="{{ url_for('drama_subscription_tmdb_search') }}" data-manual-add-url="{{ url_for('drama_subscription_manual_add') }}" data-help-keep>
             <div class="drama-subscriptions-toolbar">
                 <div class="drama-subscriptions-heading">
                     <h2 id="dramaSubscriptionsTitle">🎬 追剧大名单</h2>
@@ -212,9 +212,12 @@
                         <button type="button" data-subscription-filter="all" class="active" aria-pressed="true">全部 <span>0</span></button>
                         <button type="button" data-subscription-filter="movie" aria-pressed="false">电影 <span>0</span></button>
                         <button type="button" data-subscription-filter="tv" aria-pressed="false">电视剧 <span>0</span></button>
+                        <button type="button" data-subscription-filter="animation" aria-pressed="false">动漫 <span>0</span></button>
+                        <button type="button" data-subscription-filter="variety" aria-pressed="false">综艺 <span>0</span></button>
                     </div>
                     <input type="search" id="dramaSubscriptionsSearch" placeholder="搜索名称" aria-label="搜索名称" class="form-control form-control-sm">
                     <button type="button" id="dramaSubscriptionsRefresh" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-clockwise" aria-hidden="true"></i> 刷新</button>
+                    <button type="button" id="dramaSubscriptionsRefreshBadges" class="btn btn-outline-secondary btn-sm" title="触发后台全量刷新 Emby 入库角标"><i class="bi bi-collection-play" aria-hidden="true"></i> 刷新角标</button>
                     <button type="button" id="dramaSubscriptionsAdd" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle" aria-hidden="true"></i> 添加订阅</button>
                     <button type="button" id="dramaSubscriptionsBlacklistToggle" class="btn btn-outline-secondary btn-sm"><i class="bi bi-slash-circle" aria-hidden="true"></i> 黑名单 <span id="dramaSubscriptionsBlacklistCount">0</span></button>
                 </div>
@@ -222,6 +225,25 @@
             <div class="drama-subscriptions-blacklist" id="dramaSubscriptionsBlacklistPanel" hidden>
                 <p class="drama-subscriptions-blacklist-tip">拉黑后的条目不会再被任何来源刷新回名单；点「恢复」移出黑名单后可重新入库。</p>
                 <div class="drama-subscriptions-blacklist-items" id="dramaSubscriptionsBlacklistItems"></div>
+            </div>
+            <div class="drama-drive-scope-bar" id="dramaDriveScopeBar" role="region" aria-label="Emby 入库统计网盘">
+                <div class="drama-drive-scope-head">
+                    <span class="drama-drive-scope-title"><i class="bi bi-hdd-stack me-1" aria-hidden="true"></i>统计网盘（可多选）</span>
+                    <div class="drama-drive-scope-pills" role="group" aria-label="指定统计网盘">
+                        <button type="button" class="drama-drive-pill{% if emby_drive_scope.mode == 'all' %} active{% endif %}" data-drive-mode="all" data-drive-label="" data-drive-path="" aria-pressed="{{ 'true' if emby_drive_scope.mode == 'all' else 'false' }}">全部网盘</button>
+                        {% for rule in emby_drive_scope.rules %}
+                        {% set is_drive_selected = emby_drive_scope.mode == 'preset' and rule.label in emby_drive_scope.selected_labels %}
+                        <button type="button" class="drama-drive-pill{% if is_drive_selected %} active{% endif %}" data-drive-mode="preset" data-drive-label="{{ rule.label }}" data-drive-path="{{ rule.path }}" aria-pressed="{{ 'true' if is_drive_selected else 'false' }}">{{ rule.label }}</button>
+                        {% endfor %}
+                        <button type="button" class="drama-drive-pill{% if emby_drive_scope.mode == 'custom' %} active{% endif %}" data-drive-mode="custom" data-drive-label="" data-drive-path="{{ emby_drive_scope.path_prefixes }}" aria-pressed="{{ 'true' if emby_drive_scope.mode == 'custom' else 'false' }}">自定义</button>
+                    </div>
+                    <span class="drama-drive-scope-path" id="dramaDriveScopePathLabel">{{ emby_drive_scope.path_prefixes or '不过滤（合并全部网盘）' }}</span>
+                </div>
+                <div class="drama-drive-scope-custom" id="dramaDriveCustomWrap"{% if emby_drive_scope.mode != 'custom' %} hidden{% endif %}>
+                    <input type="text" class="form-control form-control-sm" id="dramaDriveCustomInput" value="{{ emby_drive_scope.path_prefixes }}" placeholder="输入 Emby 路径前缀，如 /media/115open/（多个用逗号分隔）" aria-label="自定义网盘路径前缀">
+                    <button type="button" class="btn btn-primary btn-sm" id="dramaDriveCustomApply">应用</button>
+                    <small class="drama-drive-scope-hint">支持直接点选多个预设网盘联合统计，也可自定义前缀；切换后立即同步给海报墙角标、MoviePilot 订阅核对与查漏补缺。</small>
+                </div>
             </div>
             <div class="drama-subscriptions-source-filters" id="dramaSubscriptionsSourceFilters" role="group" aria-label="来源筛选"></div>
             <p id="dramaSubscriptionsMessage" role="status" hidden></p>
@@ -257,7 +279,7 @@
             </div>
             <div class="drama-note-card">
                 <strong><i class="bi bi-diagram-3"></i>多来源合并策略</strong>
-                <small>来源可以多选，“全部来源”会覆盖单项选择。遇到冲突标题时会自动去重后再写入。</small>
+                <small>支持同时勾选自定义源与 MP 推荐榜，抓取结果会自动合并去重后写入追剧大名单。</small>
             </div>
             <div class="drama-note-card">
                 <strong><i class="bi bi-broadcast-pin"></i>调度建议</strong>
@@ -391,6 +413,8 @@
                 </div>
                 <form id="drama_main_form" action="{{ url_for('drama_calendar_settings') }}" method="POST" class="mb-3">
                     <input type="hidden" name="action" id="drama_action_hidden" value="">
+                    <input type="hidden" name="drama_form_present" value="1">
+                    <input type="hidden" name="drama_exclude_short_drama_present" value="1">
 
                     <div class="mb-2" data-drama-modal-block="source-select">
                         <label class="form-label small">数据源</label>
@@ -491,6 +515,8 @@
                                                     <div class="drama-filter-checks">
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_movie" name="drama_calendar_categories" value="movie" {% if 'movie' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_movie">电影</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_tv" name="drama_calendar_categories" value="tv" {% if 'tv' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_tv">电视剧</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_animation" name="drama_calendar_categories" value="animation" {% if 'animation' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_animation">动漫</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_cal_cat_variety" name="drama_calendar_categories" value="variety" {% if 'variety' in cal_categories %}checked{% endif %}><label class="form-check-label" for="drama_cal_cat_variety">综艺</label></div>
                                                     </div>
                                                 </div>
                                                 <div class="full drama-filter-row">
@@ -570,6 +596,8 @@
                                                     <div class="drama-filter-checks">
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_movie" name="drama_mp_ranking_categories" value="movie" {% if 'movie' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_movie">电影</label></div>
                                                         <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_tv" name="drama_mp_ranking_categories" value="tv" {% if 'tv' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_tv">电视剧</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_animation" name="drama_mp_ranking_categories" value="animation" {% if 'animation' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_animation">动漫</label></div>
+                                                        <div class="form-check"><input class="form-check-input" type="checkbox" id="drama_mp_cat_variety" name="drama_mp_ranking_categories" value="variety" {% if 'variety' in mp_categories %}checked{% endif %}><label class="form-check-label" for="drama_mp_cat_variety">综艺</label></div>
                                                     </div>
                                                 </div>
                                                 <div class="full drama-filter-row">
@@ -628,7 +656,21 @@
                                         <div class="full">
                                             <label class="form-label small">写入目标（内置配置文件）</label>
                                             <input type="text" class="form-control form-control-sm" value="{{ tv_filters_path }}" readonly>
-                                            <div class="form-text">追剧正则将写入该文件的 `drama.whitelist`，供频道监控使用。</div>
+                                            <div class="form-text">追剧总名单统一写入 <code>config/drama_library.json</code>，供频道监控、海报墙与 MoviePilot 联动共用。</div>
+                                        </div>
+
+                                        <div class="full">
+                                            <label class="form-label small" for="drama_emby_path_prefixes_write">Emby 入库统计网盘 / 路径白名单</label>
+                                            <input type="hidden" name="drama_emby_path_prefixes_present" value="1">
+                                            <div class="drama-drive-scope-pills mb-2">
+                                                <button type="button" class="btn btn-outline-secondary btn-sm" data-drama-write-prefix-preset="" aria-pressed="false">全部网盘</button>
+                                                {% for rule in emby_drive_scope.rules %}
+                                                <button type="button" class="btn btn-outline-secondary btn-sm" data-drama-write-prefix-preset="{{ rule.path }}" aria-pressed="false">{{ rule.label }}</button>
+                                                {% endfor %}
+                                            </div>
+                                            <input type="text" class="form-control form-control-sm" id="drama_emby_path_prefixes_write" name="drama_emby_path_prefixes"
+                                                value="{{ emby_drive_scope.path_prefixes }}" placeholder="留空表示全部网盘；例如 /CloudNAS/115open/ 或 /media/115open/">
+                                            <div class="form-text">支持多选网盘，再点一次取消；留空表示统计全部网盘。与 Emby 管理页共用同一配置项，保存变更后自动触发海报墙角标重算。</div>
                                         </div>
 
                                         <div class="full">

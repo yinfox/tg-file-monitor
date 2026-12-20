@@ -8,25 +8,7 @@
 
 {% block content %}
 <div class="tg-compact">
-    {% set group_order = config.get('group_order', []) %}
-    {% set summary = namespace(group_count=0, forwarding_count=0, download_dir_count=0) %}
-    {% for g_name in group_order %}
-    {% set g_list = config.restricted_channels | selectattr('group_name', 'equalto', g_name) | list %}
-    {% if g_list %}
-    {% set summary.group_count = summary.group_count + 1 %}
-    {% endif %}
-    {% endfor %}
-    {% for entry in config.restricted_channels %}
-    {% set entry_types = entry.monitor_types or [] %}
-    {% if entry.download_directory %}
-    {% set summary.download_dir_count = summary.download_dir_count + 1 %}
-    {% endif %}
-    {% if entry.keep_video_message or entry.force_forward_all or entry.forward_only or ('all' in entry_types) %}
-    {% set summary.forwarding_count = summary.forwarding_count + 1 %}
-    {% endif %}
-    {% endfor %}
-    {% set hdhive_enabled = config.get('hdhive_open_api_key') or config.get('hdhive_open_api_relay_token') or config.get('hdhive_symedia_bridge_enabled') %}
-    {% set bot_token_ready = config.get('bot', {}).get('token') %}
+    {% set type_labels = {'video': '视频', 'photo': '图片', 'audio': '音频', 'text': '文本', 'all': '全类型'} %}
     <div class="settings-shell">
         <div class="card shadow-sm settings-topbar" id="section-overview">
             <div class="card-body p-3">
@@ -36,30 +18,31 @@
                     </div>
                 </div>
                 <div class="settings-summary-strip">
-                    <span class="settings-chip {% if hdhive_enabled %}is-on{% else %}is-off{% endif %}">HDHive</span>
-                    <span class="settings-chip {% if bot_token_ready %}is-on{% else %}is-off{% endif %}">Bot Token</span>
+                    <span class="settings-chip {% if tg_view.monitor_running %}is-on{% else %}is-off{% endif %}">监控{{ '运行中' if tg_view.monitor_running else '未启动' }}</span>
+                    <span class="settings-chip is-off">运行中 {{ tg_view.enabled_count }} / 已暂停 {{ tg_view.paused_count }}</span>
+                    <a href="{{ url_for('extension_config') }}#section-hdhive" class="settings-chip text-decoration-none {% if tg_view.hdhive_enabled %}is-on{% else %}is-off{% endif %}">扩展配置 · HDHive</a>
+                    <a href="{{ url_for('extension_config') }}#section-bot" class="settings-chip text-decoration-none {% if tg_view.bot_token_ready %}is-on{% else %}is-off{% endif %}">扩展配置 · Bot</a>
                 </div>
-                {% set tg_metric_max = [config.restricted_channels | length, summary.group_count, summary.forwarding_count, 1] | max %}
                 <div class="settings-metrics-grid">
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #8b5cf6;">
-                            <div class="settings-metric-value">{{ config.restricted_channels | length }}</div>
+                        <div class="settings-metric-pie tg-metric-accent-primary" style="--metric-percent: {{ tg_view.total_pct }}%;">
+                            <div class="settings-metric-value">{{ tg_view.total_count }}</div>
                         </div>
                         <div class="min-w-0">
                             <div class="settings-metric-label" data-help-content="当前已经接入监控和转发流程的频道数量。">频道总数</div>
                         </div>
                     </div>
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.group_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #16b1ff;">
-                            <div class="settings-metric-value">{{ summary.group_count }}</div>
+                        <div class="settings-metric-pie tg-metric-accent-info" style="--metric-percent: {{ tg_view.group_pct }}%;">
+                            <div class="settings-metric-value">{{ tg_view.group_count }}</div>
                         </div>
                         <div class="min-w-0">
-                            <div class="settings-metric-label" data-help-content="按你现在的顺序整理出的有效频道分组。">分组数量</div>
+                            <div class="settings-metric-label" data-help-content="按你现在的顺序整理出的有效频道分组（含未登记到顺序中的分组）。">分组数量</div>
                         </div>
                     </div>
                     <div class="settings-metric-card">
-                        <div class="settings-metric-pie" style="--metric-percent: {{ (summary.forwarding_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #ffb400;">
-                            <div class="settings-metric-value">{{ summary.forwarding_count }}</div>
+                        <div class="settings-metric-pie tg-metric-accent-warning" style="--metric-percent: {{ tg_view.forwarding_pct }}%;">
+                            <div class="settings-metric-value">{{ tg_view.forwarding_count }}</div>
                         </div>
                         <div class="min-w-0">
                             <div class="settings-metric-label" data-help-content="开启消息转发或全类型转发的频道任务数。">转发任务</div>
@@ -75,6 +58,7 @@
                     <div class="settings-quick-actions settings-channel-actions">
                         <a href="#section-editor" class="btn btn-primary btn-sm" data-settings-jump><i class="bi bi-plus-circle me-1"></i>新增频道</a>
                         <a href="/config/rules" class="btn btn-outline-secondary btn-sm"><i class="bi bi-sliders me-1"></i>规则</a>
+                        <a href="{{ url_for('extension_config') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-puzzle me-1"></i>扩展配置</a>
                         <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>日志</a>
                     </div>
                     <div class="settings-section-header compact">
@@ -84,1048 +68,445 @@
                         </div>
                     </div>
 
-        <div class="card mb-2 shadow-sm">
-            <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center py-1 px-3">
-                <h6 class="mb-0 small"><i class="bi bi-list-task me-2"></i>频道任务清单</h6>
-                <div class="d-flex align-items-center gap-2">
-                    <span class="badge bg-white text-primary" id="selectedCountBadge" style="display:none; font-size: 0.7rem;">已选 0</span>
-                    <span class="badge bg-white text-primary" style="font-size: 0.7rem;">{{ config.restricted_channels | length }}</span>
-                </div>
-            </div>
+                    <div class="card mb-2 shadow-sm">
+                        <div class="card-header bg-primary text-white d-flex justify-content-between align-items-center py-1 px-3">
+                            <h6 class="mb-0 small"><i class="bi bi-list-task me-2"></i>频道任务清单</h6>
+                            <div class="d-flex align-items-center gap-2">
+                                <span class="badge bg-white text-primary" id="selectedCountBadge" style="display:none; font-size: 0.7rem;">已选 0</span>
+                                <span class="badge bg-white text-primary" id="visibleCountBadge" style="font-size: 0.7rem;">{{ tg_view.total_count }}</span>
+                            </div>
+                        </div>
 
-            <!-- Bulk Action Bar -->
-            <div id="bulkActionBar" class="p-2 shadow-sm border-bottom">
-                <form id="bulkActionForm" action="{{ url_for('manage_config') }}" method="post"
-                    class="d-flex align-items-center gap-2 flex-wrap">
-                    <input type="hidden" name="action" value="bulk_manage_restricted">
-                    <input type="hidden" name="sub_action" id="bulkSubAction">
+                        {% if tg_view.grouped_channels %}
+                        <div class="channel-filter-bar border-bottom">
+                            <div class="input-group input-group-sm channel-filter-search">
+                                <span class="input-group-text"><i class="bi bi-search"></i></span>
+                                <input type="search" id="channelSearchInput" class="form-control" placeholder="搜索频道名 / ID / 分组 / 下载目录..." aria-label="搜索监控频道">
+                            </div>
+                            <div class="btn-group btn-group-sm channel-status-pills" role="group" aria-label="按状态筛选频道">
+                                <button type="button" class="btn btn-primary active" data-channel-status="all" aria-pressed="true">全部</button>
+                                <button type="button" class="btn btn-outline-secondary" data-channel-status="enabled" aria-pressed="false">运行中</button>
+                                <button type="button" class="btn btn-outline-secondary" data-channel-status="paused" aria-pressed="false">已暂停</button>
+                            </div>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="toggleAllGroupsBtn" data-expanded="false">
+                                <i class="bi bi-arrows-expand me-1"></i>全部展开
+                            </button>
+                        </div>
+                        {% endif %}
 
-                    <div class="small fw-bold text-muted me-2"><i class="bi bi-check2-all me-1"></i>批量操作:</div>
+                        <!-- Bulk Action Bar -->
+                        <div id="bulkActionBar" class="p-2 shadow-sm border-bottom">
+                            <form id="bulkActionForm" action="{{ url_for('manage_config') }}" method="post"
+                                class="d-flex align-items-center gap-2 flex-wrap">
+                                <input type="hidden" name="action" value="bulk_manage_restricted">
+                                <input type="hidden" name="sub_action" id="bulkSubAction">
 
-                    <button type="button" class="btn btn-sm btn-outline-danger" onclick="confirmBulkDelete()">
-                        <i class="bi bi-trash me-1"></i>批量删除
-                    </button>
+                                <div class="small fw-bold text-muted me-2"><i class="bi bi-check2-all me-1"></i>批量操作:</div>
 
-                    <div class="input-group input-group-sm w-auto">
-                        <select name="target_group" class="form-select form-select-sm"
-                            style="width: auto; min-width: 120px;">
-                            <option value="">移动到分组...</option>
-                            {% for g in group_order %}
-                            <option value="{{ g }}">{{ g }}</option>
+                                <button type="button" class="btn btn-sm btn-outline-success" onclick="submitBulkAction('enable')">
+                                    <i class="bi bi-play-fill me-1"></i>批量启用
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-warning" onclick="submitBulkAction('pause')">
+                                    <i class="bi bi-pause-fill me-1"></i>批量暂停
+                                </button>
+                                <button type="button" class="btn btn-sm btn-outline-danger" onclick="confirmBulkDelete()">
+                                    <i class="bi bi-trash me-1"></i>批量删除
+                                </button>
+
+                                <div class="input-group input-group-sm w-auto">
+                                    <select name="target_group" id="bulkTargetGroupSelect" class="form-select form-select-sm"
+                                        style="width: auto; min-width: 120px;">
+                                        <option value="">移动到分组...</option>
+                                        {% for g in tg_view.all_groups %}
+                                        <option value="{{ g }}">{{ g }}</option>
+                                        {% endfor %}
+                                        <option value="NEW_GROUP">+ 新建分组...</option>
+                                    </select>
+                                    <button type="button" class="btn btn-sm btn-outline-primary"
+                                        onclick="submitBulkMove()">确认移动</button>
+                                </div>
+
+                                <button type="button" class="btn btn-sm btn-link text-secondary"
+                                    onclick="clearSelection()">取消选择</button>
+
+                                <div id="selectedIdsContainer"></div>
+                            </form>
+                        </div>
+
+                        <div class="accordion accordion-flush" id="channelAccordion">
+                            {% if tg_view.grouped_channels %}
+                            {% for group in tg_view.grouped_channels %}
+                            {% set g_name = group.group_name %}
+                            {% set g_list = group.channels %}
+                            <div class="accordion-item" data-group="{{ g_name }}">
+                                <h2 class="accordion-header d-flex align-items-center">
+                                    <span class="group-drag-handle px-2 py-2" title="拖拽调整分组顺序">
+                                        <i class="bi bi-grip-vertical"></i>
+                                    </span>
+                                    <input class="form-check-input group-checkbox me-2" type="checkbox"
+                                        data-group="{{ g_name }}" title="全选本组频道" aria-label="全选分组 {{ g_name }}"
+                                        onchange="toggleGroup(this, event)">
+                                    <button class="accordion-button collapsed flex-grow-1" type="button" data-bs-toggle="collapse" data-bs-target="#collapse-{{ loop.index }}" aria-expanded="false" aria-controls="collapse-{{ loop.index }}">
+                                        <i class="bi bi-collection me-2 text-primary"></i>
+                                        <span class="fw-bold">{{ g_name }}</span>
+                                        <span class="badge bg-primary ms-2 group-count-badge">{{ g_list | length }}</span>
+                                        {% if group.paused_count > 0 %}
+                                        <span class="badge bg-secondary ms-1">暂停 {{ group.paused_count }}</span>
+                                        {% endif %}
+                                    </button>
+                                </h2>
+                                <div id="collapse-{{ loop.index }}" class="accordion-collapse collapse">
+                                    <div class="accordion-body">
+                                        <div class="list-group list-group-flush">
+                                            {% for entry in g_list %}
+                                            {% set is_enabled = entry.get('enabled', true) is not sameas false %}
+                                            {% set entry_types = entry.monitor_types or [] %}
+                                            {% set is_forward_entry = entry.keep_video_message or entry.force_forward_all or entry.forward_only or ('all' in entry_types) %}
+                                            {% set search_blob = (entry.channel_name or '') ~ ' ' ~ entry.channel_id ~ ' ' ~ g_name ~ ' ' ~ (entry.download_directory or '') %}
+                                            <div class="list-group-item channel-item d-flex align-items-start border-start-0 border-end-0 border-top-0"
+                                                data-group="{{ g_name }}"
+                                                data-enabled="{{ '1' if is_enabled else '0' }}"
+                                                data-search="{{ search_blob | lower }}">
+                                                <div class="form-check" style="flex-shrink: 0; margin-top: 0.05rem; margin-right: 0.3rem;">
+                                                    <input class="form-check-input item-checkbox" type="checkbox"
+                                                        name="selected_ids" value="{{ entry.channel_id }}" data-group="{{ g_name }}"
+                                                        onchange="updateBulkUI()">
+                                                </div>
+                                                <div class="flex-grow-1 channel-item-main">
+                                                    <div class="channel-item-head">
+                                                        <div class="flex-grow-1 channel-item-content">
+                                                            <div class="channel-item-title">
+                                                                {% if entry.channel_name %}
+                                                                <span class="channel-item-name" title="{{ entry.channel_name }}">{{ entry.channel_name }}</span>
+                                                                {% else %}
+                                                                <button type="button" class="channel-item-fetch"
+                                                                    onclick="fetchTitle('{{ entry.channel_id }}', this)">
+                                                                    <i class="bi bi-arrow-repeat me-1"></i>获取名称
+                                                                </button>
+                                                                {% endif %}
+                                                                <span class="channel-item-id">{{ entry.channel_id }}</span>
+                                                                {% if not is_enabled %}<span class="badge bg-secondary ms-1">已暂停</span>{% endif %}
+                                                            </div>
+                                                            <div class="channel-item-path">
+                                                                <i class="bi bi-folder2-open"></i>
+                                                                {% if entry.download_directory %}
+                                                                <code title="{{ entry.download_directory }}">{{ entry.download_directory }}</code>
+                                                                {% elif is_forward_entry or entry_types == ['text'] %}
+                                                                <span class="channel-item-path-muted">转发 / 纯文本（不落盘）</span>
+                                                                {% else %}
+                                                                <span class="channel-item-path-muted">未设置下载目录</span>
+                                                                {% endif %}
+                                                            </div>
+                                                            <div class="channel-item-meta">
+                                                                <span class="channel-item-chip">
+                                                                    <i class="bi bi-file-earmark-arrow-down"></i>
+                                                                    {% if entry.force_forward_all or entry.forward_only or ('all' in entry_types) %}
+                                                                    全类型转发
+                                                                    {% elif entry_types %}
+                                                                    {% for t in entry_types %}{{ type_labels.get(t, t) }}{% if not loop.last %} / {% endif %}{% endfor %}
+                                                                    {% else %}
+                                                                    视频
+                                                                    {% endif %}
+                                                                </span>
+                                                                {% if entry.target_user_ids %}
+                                                                <span class="channel-item-chip">
+                                                                    <i class="bi bi-send"></i>{{ entry.target_user_ids | length }} 个目标
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.blacklist_keywords %}
+                                                                <span class="channel-item-chip is-alert">
+                                                                    <i class="bi bi-slash-circle"></i>黑名单 {{ entry.blacklist_keywords | length }}
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.whitelist_keywords %}
+                                                                <span class="channel-item-chip is-positive">
+                                                                    <i class="bi bi-check-circle"></i>白名单 {{ entry.whitelist_keywords | length }}
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.keep_video_message or entry.force_forward_all %}
+                                                                <span class="channel-item-chip is-positive">
+                                                                    <i class="bi bi-arrow-right-circle"></i>转发开启
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.get('use_drama_library', true) %}
+                                                                <span class="channel-item-chip is-positive">
+                                                                    <i class="bi bi-collection-play"></i>追剧大名单
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.get('guangya_use_message_title', true) is sameas false %}
+                                                                <span class="channel-item-chip is-positive">
+                                                                    <i class="bi bi-folder2-open"></i>光鸭保留原名
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.offline_target_cid %}
+                                                                <span class="channel-item-chip">
+                                                                    <i class="bi bi-hdd-network"></i>115: {{ entry.offline_target_cid }}
+                                                                </span>
+                                                                {% endif %}
+                                                                {% if entry.share_folder_clean == 'on' %}
+                                                                <span class="channel-item-chip">
+                                                                    <i class="bi bi-magic"></i>目录清洗: 开
+                                                                </span>
+                                                                {% elif entry.share_folder_clean == 'off' %}
+                                                                <span class="channel-item-chip">
+                                                                    <i class="bi bi-magic"></i>目录清洗: 关
+                                                                </span>
+                                                                {% endif %}
+                                                            </div>
+                                                        </div>
+                                                        <div class="channel-item-actions">
+                                                            <form action="{{ url_for('manage_config') }}" method="post" style="display: inline;">
+                                                                <input type="hidden" name="action" value="toggle_restricted">
+                                                                <input type="hidden" name="restricted_channel_id" value="{{ entry.channel_id }}">
+                                                                <button type="submit" class="btn btn-sm {% if is_enabled %}btn-outline-warning{% else %}btn-outline-success{% endif %}" title="{% if is_enabled %}暂停任务{% else %}重新开启任务{% endif %}">
+                                                                    <i class="bi {% if is_enabled %}bi-pause-fill{% else %}bi-play-fill{% endif %}"></i>
+                                                                </button>
+                                                            </form>
+                                                            <button type="button"
+                                                                class="btn btn-sm btn-outline-primary edit-btn"
+                                                                data-entry="{{ entry | tojson }}" title="编辑">
+                                                                <i class="bi bi-pencil-square"></i>
+                                                            </button>
+                                                            <form action="{{ url_for('manage_config') }}" method="post" style="display: inline;">
+                                                                <input type="hidden" name="action" value="delete_restricted">
+                                                                <input type="hidden" name="restricted_channel_id"
+                                                                    value="{{ entry.channel_id }}">
+                                                                <button type="submit"
+                                                                    class="btn btn-sm btn-outline-danger"
+                                                                    title="删除" onclick="return confirm('确定删除此频道配置吗？')"><i
+                                                                        class="bi bi-trash"></i></button>
+                                                            </form>
+                                                        </div>
+                                                    </div>
+                                                </div>
+                                            </div>
+                                            {% endfor %}
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
                             {% endfor %}
-                            <option value="NEW_GROUP">+ 新建分组...</option>
-                        </select>
-                        <button type="button" class="btn btn-sm btn-outline-primary"
-                            onclick="submitBulkMove()">确认移动</button>
-                    </div>
-
-                    <button type="button" class="btn btn-sm btn-link text-secondary"
-                        onclick="clearSelection()">取消选择</button>
-
-                    <!-- Container for hidden inputs of selected IDs -->
-                    <div id="selectedIdsContainer"></div>
-                </form>
-            </div>
-
-            <div class="accordion accordion-flush" id="channelAccordion">
-                {% if config.restricted_channels %}
-                {% for g_name in group_order %}
-                {% set g_list = config.restricted_channels | selectattr('group_name', 'equalto', g_name) | list %}
-                {% if g_list %}
-                <div class="accordion-item" data-group="{{ g_name }}">
-                    <h2 class="accordion-header d-flex align-items-center">
-                        <span class="group-drag-handle px-2 py-2" style="cursor: move;">
-                            <i class="bi bi-grip-vertical"></i>
-                        </span>
-                        <button class="accordion-button collapsed flex-grow-1" type="button" data-bs-toggle="collapse" data-bs-target="#collapse-{{ loop.index }}" aria-expanded="false" aria-controls="collapse-{{ loop.index }}">
-                            <i class="bi bi-collection me-2 text-primary"></i>
-                            <span class="fw-bold">{{ g_name }}</span>
-                            <span class="badge bg-primary ms-2">{{ g_list | length }}</span>
-                        </button>
-                    </h2>
-                    <div id="collapse-{{ loop.index }}" class="accordion-collapse collapse"
-                        data-bs-parent="#channelAccordion">
-                        <div class="accordion-body">
-                            <div class="list-group list-group-flush">
-                                {% for entry in g_list %}
-                                <div class="list-group-item channel-item d-flex align-items-start border-start-0 border-end-0 border-top-0">
-                                    <div class="form-check" style="flex-shrink: 0; margin-top: 0.05rem; margin-right: 0.3rem;">
-                                        <input class="form-check-input item-checkbox" type="checkbox"
-                                            name="selected_ids" value="{{ entry.channel_id }}" data-group="{{ g_name }}"
-                                            onchange="updateBulkUI()">
-                                    </div>
-                                    <div class="flex-grow-1 channel-item-main">
-                                        <div class="channel-item-head">
-                                            <div class="flex-grow-1 channel-item-content">
-                                                <div class="channel-item-title">
-                                                    {% if entry.channel_name %}
-                                                    <span class="channel-item-name" title="{{ entry.channel_name }}">{{ entry.channel_name }}</span>
-                                                    {% else %}
-                                                    <button type="button" class="channel-item-fetch"
-                                                        onclick="fetchTitle('{{ entry.channel_id }}', this)">
-                                                        <i class="bi bi-arrow-repeat me-1"></i>获取名称
-                                                    </button>
-                                                    {% endif %}
-                                                    <span class="channel-item-id">{{ entry.channel_id }}</span>
-                                                    {% if not entry.get('enabled', true) %}<span class="badge bg-secondary ms-1">已暂停</span>{% endif %}
-                                                </div>
-                                                {% set entry_types = entry.monitor_types or [] %}
-                                                <div class="channel-item-path">
-                                                    <i class="bi bi-folder2-open"></i>
-                                                    <code title="{{ entry.download_directory or '未设置下载目录' }}">{{ entry.download_directory or '未设置下载目录' }}</code>
-                                                </div>
-                                                <div class="channel-item-meta">
-                                                    <span class="channel-item-chip">
-                                                        <i class="bi bi-file-earmark-arrow-down"></i>
-                                                        {% if entry.force_forward_all or entry.forward_only or ('all' in entry_types) %}
-                                                        全类型转发
-                                                        {% elif entry_types %}
-                                                        {{ entry_types | join(' / ') }}
-                                                        {% else %}
-                                                        视频
-                                                        {% endif %}
-                                                    </span>
-                                                    {% if entry.target_user_ids %}
-                                                    <span class="channel-item-chip">
-                                                        <i class="bi bi-send"></i>{{ entry.target_user_ids | length }} 个目标
-                                                    </span>
-                                                    {% endif %}
-                                                    {% if entry.blacklist_keywords %}
-                                                    <span class="channel-item-chip is-alert">
-                                                        <i class="bi bi-slash-circle"></i>黑名单 {{ entry.blacklist_keywords | length }}
-                                                    </span>
-                                                    {% endif %}
-                                                    {% if entry.whitelist_keywords %}
-                                                    <span class="channel-item-chip is-positive">
-                                                        <i class="bi bi-check-circle"></i>白名单 {{ entry.whitelist_keywords | length }}
-                                                    </span>
-                                                    {% endif %}
-                                                    {% if entry.keep_video_message or entry.force_forward_all %}
-                                                    <span class="channel-item-chip is-positive">
-                                                        <i class="bi bi-arrow-right-circle"></i>转发开启
-                                                    </span>
-                                                    {% endif %}
-                                                    {% if entry.get('use_drama_library', true) %}
-                                                    <span class="channel-item-chip is-positive">
-                                                        <i class="bi bi-collection-play"></i>追剧大名单
-                                                    </span>
-                                                    {% endif %}
-	                                                    {% if entry.convert_hdhive %}
-	                                                    <span class="channel-item-chip">
-	                                                        <i class="bi bi-link-45deg"></i>影巢转换
-	                                                    </span>
-	                                                    {% endif %}
-	                                                    <span class="channel-item-chip {% if not entry.get('guangya_use_message_title', true) %}is-positive{% endif %}">
-	                                                        <i class="bi bi-folder2-open"></i>{% if entry.get('guangya_use_message_title', true) %}光鸭标题命名{% else %}光鸭保留原名{% endif %}
-	                                                    </span>
-	                                                </div>
-	                                            </div>
-                                            <div class="channel-item-actions">
-                                                <form action="{{ url_for('manage_config') }}" method="post" style="display: inline;">
-                                                    <input type="hidden" name="action" value="toggle_restricted">
-                                                    <input type="hidden" name="restricted_channel_id" value="{{ entry.channel_id }}">
-                                                    <button type="submit" class="btn btn-sm {% if entry.get('enabled', true) %}btn-outline-warning{% else %}btn-outline-success{% endif %}" title="{% if entry.get('enabled', true) %}暂停任务{% else %}重新开启任务{% endif %}">
-                                                        <i class="bi {% if entry.get('enabled', true) %}bi-pause-fill{% else %}bi-play-fill{% endif %}"></i>
-                                                    </button>
-                                                </form>
-                                                <button type="button"
-                                                    class="btn btn-sm btn-outline-primary edit-btn"
-                                                    data-entry="{{ entry | tojson }}" title="编辑">
-                                                    <i class="bi bi-pencil-square"></i>
-                                                </button>
-                                                <form action="{{ url_for('manage_config') }}" method="post" style="display: inline;">
-                                                    <input type="hidden" name="action" value="delete_restricted">
-                                                    <input type="hidden" name="restricted_channel_id"
-                                                        value="{{ entry.channel_id }}">
-                                                    <button type="submit"
-                                                        class="btn btn-sm btn-outline-danger" 
-                                                        title="删除" onclick="return confirm('确定删除此频道配置吗？')"><i
-                                                            class="bi bi-trash"></i></button>
-                                                </form>
-                                            </div>
-                                        </div>
-                                    </div>
-                                </div>
-                                {% endfor %}
-                            </div>
+                            <div id="channelFilterEmpty" class="list-group-item text-center text-muted py-3 d-none">没有符合当前筛选条件的频道</div>
+                            {% else %}
+                            <div class="list-group-item text-center text-muted py-3">未配置任何监控频道</div>
+                            {% endif %}
                         </div>
                     </div>
-                </div>
-                {% endif %}
-                {% endfor %}
-                {% else %}
-                <div class="list-group-item text-center text-muted py-3">未配置任何监控频道</div>
-                {% endif %}
-            </div>
-        </div>
                 </section>
 
-        <div class="row g-3">
-            <div class="col-lg-7 d-none">
                 <section class="settings-section d-none" id="section-editor">
-                    <div class="settings-section-header">
-                        <div>
-                            <div class="settings-section-label">单频道设置</div>
-                            <h4>新增 / 编辑监控频道</h4>
+                    <div class="card mb-3 shadow-sm">
+                        <div class="card-header bg-success text-white">
+                            <h5 class="mb-0 small"><i class="bi bi-plus-circle me-2"></i>新增 / 编辑监控频道</h5>
                         </div>
-                    </div>
-                <div class="card mb-3 shadow-sm">
-                    <div class="card-header bg-success text-white">
-                        <h5 class="mb-0 small"><i class="bi bi-plus-circle me-2"></i>新增 / 编辑监控频道</h5>
-                    </div>
-                    <div class="card-body p-3">
-                        <form action="{{ url_for('manage_config') }}" method="post" class="row g-2">
-                            <input type="hidden" name="action" value="add_restricted">
-                            <input type="hidden" id="old_restricted_channel_id" name="old_restricted_channel_id">
-                            <div class="col-md-6 mb-2">
-                                <label for="restricted_channel_id" class="form-label small">频道 ID:</label>
-                                <input type="text" id="restricted_channel_id" name="restricted_channel_id"
-                                    class="form-control form-control-sm" placeholder="-100..." required>
-                            </div>
-                            <div class="col-md-6 mb-2">
-                                <label for="group_name" class="form-label small">分组名称:</label>
-                                <input type="text" id="group_name" name="group_name"
-                                    class="form-control form-control-sm" placeholder="默认分组" list="group_list"
-                                    onfocus="showAllGroups(this)">
-                                <datalist id="group_list">
-                                    {% for g in group_order %}
-                                    <option value="{{ g }}"></option>
-                                    {% endfor %}
-                                </datalist>
-                            </div>
-                            <div class="col-md-6 mb-2">
-                                <label for="channel_name" class="form-label small">频道名称:</label>
-                                <div class="input-group input-group-sm">
-                                    <input type="text" id="channel_name" name="channel_name"
-                                        class="form-control" placeholder="(可选) 如: test2">
-                                    <button class="btn btn-outline-secondary" type="button" 
-                                        onclick="fetchTitle(document.getElementById('restricted_channel_id').value, this, 'channel_name')">
-                                        <i class="bi bi-search"></i>
-                                    </button>
-                                </div>
-                            </div>
-                            <div class="col-md-6 mb-2">
-                                <label for="download_directory" class="form-label small">下载目录:</label>
-                                <div class="input-group input-group-sm">
-                                    <input type="text" id="download_directory" name="download_directory"
-                                        class="form-control" placeholder="/downloads (可选)">
-                                    <button class="btn btn-outline-secondary" type="button"
-                                        onclick="openDirBrowser('download_directory')"><i
-                                            class="bi bi-folder"></i></button>
-                                </div>
-                            </div>
-                            <div class="col-md-12 mb-2">
-                                <label class="form-label small">下载类型:</label>
-                                <div class="d-flex gap-3 px-2 py-1 border rounded bg-light">
-                                    <div class="form-check form-check-inline mb-0">
-                                        <input class="form-check-input" type="checkbox" id="monitor_video"
-                                            name="monitor_types" value="video" checked>
-                                        <label class="form-check-label small" for="monitor_video">视频</label>
-                                    </div>
-                                    <div class="form-check form-check-inline mb-0">
-                                        <input class="form-check-input" type="checkbox" id="monitor_photo"
-                                            name="monitor_types" value="photo">
-                                        <label class="form-check-label small" for="monitor_photo">图片</label>
-                                    </div>
-                                    <div class="form-check form-check-inline mb-0">
-                                        <input class="form-check-input" type="checkbox" id="monitor_audio"
-                                            name="monitor_types" value="audio">
-                                        <label class="form-check-label small" for="monitor_audio">音频</label>
-                                    </div>
-                                    <div class="form-check form-check-inline mb-0">
-                                        <input class="form-check-input" type="checkbox" id="monitor_text"
-                                            name="monitor_types" value="text">
-                                        <label class="form-check-label small" for="monitor_text">文本</label>
-                                    </div>
-                                </div>
-                                <div class="form-text small">若开启转发且不选择类型，将视为“全类型转发（不下载）”。</div>
-                                <div id="forward_only_hint" class="alert alert-info small py-1 mb-0 mt-2 d-none">
-                                    当前为全类型转发（不下载）：已开启转发，且未选择下载类型。
-                                </div>
-                            </div>
+                        <div class="card-body p-3">
+                            <form action="{{ url_for('manage_config') }}" method="post" class="row g-3">
+                                <input type="hidden" name="action" value="add_restricted">
+                                <input type="hidden" id="old_restricted_channel_id" name="old_restricted_channel_id">
+                                <input type="hidden" id="channel_mode" name="channel_mode" value="forward">
 
-                            <div class="col-md-6 mb-2">
-                                <label for="target_user_ids_restricted" class="form-label small">目标 ID:</label>
-                                <input type="text" id="target_user_ids_restricted" name="target_user_ids_restricted"
-                                    class="form-control form-control-sm" placeholder="123, @user (逗号分隔)">
-                            </div>
-                            <div class="col-12">
-                                <div class="accordion compact-accordion" id="channelAdvancedAccordion">
-                                    <div class="accordion-item">
-                                        <h2 class="accordion-header" id="channelAdvancedHeading">
-                                            <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                                data-bs-target="#channelAdvancedCollapse" aria-expanded="false"
-                                                aria-controls="channelAdvancedCollapse">
-                                                <i class="bi bi-sliders me-1"></i>高级规则与动作
-                                            </button>
-                                        </h2>
-                                        <div id="channelAdvancedCollapse" class="accordion-collapse collapse"
-                                            aria-labelledby="channelAdvancedHeading" data-bs-parent="#channelAdvancedAccordion">
-                                            <div class="accordion-body p-2">
-                                                <div class="row g-2">
-                                                    <div class="col-md-12 mb-2">
-                                                        <label for="blacklist_keywords" class="form-label small">黑名单关键词 <span
-                                                                class="badge bg-light text-dark fw-normal border"
-                                                                style="font-size: 0.65rem;">支持正则</span>:</label>
-                                                        <input type="text" class="form-control form-control-sm" id="blacklist_keywords"
-                                                            name="blacklist_keywords" placeholder="广告,赌场,^AD.* (逗号分隔)">
-                                                    </div>
-	                                                    <div class="col-md-12 mb-2">
-	                                                        <label for="whitelist_keywords" class="form-label small">白名单关键词 <span
-	                                                                class="badge bg-light text-dark fw-normal border"
-	                                                                style="font-size: 0.65rem;">支持正则</span>:</label>
-	                                                        <input type="text" class="form-control form-control-sm" id="whitelist_keywords"
-	                                                            name="whitelist_keywords" placeholder="太平年,^重要.*$ (逗号分隔)">
-	                                                    </div>
-                                                    <div class="col-md-12 mb-2">
-                                                        <div class="form-check">
-                                                            <input class="form-check-input" type="checkbox" id="use_drama_library"
-                                                                name="use_drama_library" checked>
-                                                            <label class="form-check-label small" for="use_drama_library">
-                                                                套用追剧大名单（`drama_library.json`）
-                                                            </label>
-                                                            <div class="form-text small">关闭后，该频道只使用自定义黑白名单，不套追剧总名单（需同时勾选上方 TV 频道正则配置才生效）。</div>
-                                                        </div>
-                                                    </div>
-	                                                    <div class="col-md-12 mb-2">
-	                                                        <div class="form-check">
-	                                                            <input class="form-check-input" type="checkbox" id="guangya_use_message_title_channel"
-	                                                                name="guangya_use_message_title_channel" checked>
-	                                                            <label class="form-check-label small" for="guangya_use_message_title_channel">
-                                                                光鸭转存按消息标题创建文件夹
-                                                            </label>
-                                                            <div class="form-text small">关闭后，该监控频道的光鸭分享保留原目录和文件名。</div>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-12 mb-2">
-                                                        <label for="offline_target_cid" class="form-label small">115 转存/离线目标目录 <span
-                                                                class="badge bg-light text-dark fw-normal border"
-                                                                style="font-size: 0.65rem;">可填别名</span>:</label>
-                                                        <input type="text" class="form-control form-control-sm" id="offline_target_cid"
-                                                            name="offline_target_cid" placeholder="数字 CID 或目录别名（如：电影），留空用全局默认">
-                                                        <div class="form-text small">该频道监控到的 115 分享 / ed2k / 磁力链接转存到此目录；别名在扩展配置的「115 目录别名」里维护。消息里显式 <code>cid=</code> 优先于本设置。</div>
-                                                    </div>
-                                                    <div class="col-md-12 mb-2">
-                                                        <label for="share_folder_clean_channel" class="form-label small">转存目录名清洗 <span
-                                                                class="badge bg-light text-dark fw-normal border"
-                                                                style="font-size: 0.65rem;">symedia 识别</span>:</label>
-                                                        <select class="form-select form-select-sm" id="share_folder_clean_channel"
-                                                            name="share_folder_clean_channel">
-                                                            <option value="">跟随全局（默认开）</option>
-                                                            <option value="on">开：该频道强制清洗改名</option>
-                                                            <option value="off">关：该频道保留原目录名</option>
-                                                        </select>
-                                                        <div class="form-text small">115 分享转存后自动把顶层文件夹名里的 4K/HDR/高码率 等标签剥掉并补年份，方便 symedia/Emby 识别。</div>
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <div class="form-check pt-2">
-                                                            <input type="checkbox" class="form-check-input" id="download_video"
-                                                                name="download_video">
-                                                            <label class="form-check-label small" for="download_video">下载视频</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <div class="form-check pt-2">
-                                                            <input type="checkbox" class="form-check-input" id="keep_video_message"
-                                                                name="keep_video_message">
-                                                            <label class="form-check-label small" for="keep_video_message">直接转发消息</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <div class="form-check pt-2">
-                                                            <input type="checkbox" class="form-check-input" id="force_forward_all"
-                                                                name="force_forward_all">
-                                                            <label class="form-check-label small" for="force_forward_all">强制转发全部消息</label>
-                                                        </div>
-                                                    </div>
-                                                    <div class="col-md-6 mb-2">
-                                                        <div class="form-check pt-2">
-                                                            <input type="checkbox" class="form-check-input" id="convert_hdhive"
-                                                                name="convert_hdhive">
-                                                            <label class="form-check-label small" for="convert_hdhive">影巢链接转换</label>
-                                                        </div>
-                                                    </div>
-                                                </div>
-                                            </div>
+                                <div class="col-md-5">
+                                    <label for="restricted_channel_id" class="form-label small fw-semibold">频道 ID</label>
+                                    <input type="text" id="restricted_channel_id" name="restricted_channel_id"
+                                        class="form-control form-control-sm" placeholder="-100..." required>
+                                </div>
+                                <div class="col-md-4">
+                                    <label for="channel_name" class="form-label small fw-semibold">频道名称</label>
+                                    <div class="input-group input-group-sm">
+                                        <input type="text" id="channel_name" name="channel_name"
+                                            class="form-control" placeholder="可选，可点右侧自动获取">
+                                        <button class="btn btn-outline-secondary" type="button"
+                                            title="从 Telegram 获取频道名称"
+                                            onclick="fetchTitle(document.getElementById('restricted_channel_id').value, this, 'channel_name')">
+                                            <i class="bi bi-search"></i>
+                                        </button>
+                                    </div>
+                                </div>
+                                <div class="col-md-3">
+                                    <label for="group_name" class="form-label small fw-semibold">分组</label>
+                                    <input type="text" id="group_name" name="group_name"
+                                        class="form-control form-control-sm" placeholder="默认分组" list="group_list"
+                                        onfocus="showAllGroups(this)">
+                                    <datalist id="group_list">
+                                        {% for g in tg_view.all_groups %}
+                                        <option value="{{ g }}"></option>
+                                        {% endfor %}
+                                    </datalist>
+                                </div>
+
+                                <div class="col-12">
+                                    <label class="form-label small fw-semibold">处理方式</label>
+                                    <div class="btn-group btn-group-sm w-100 editor-mode-switch" role="group" aria-label="频道处理方式">
+                                        <button type="button" class="btn btn-primary active" data-channel-mode="forward" aria-pressed="true">
+                                            <i class="bi bi-send me-1"></i>仅转发消息
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary" data-channel-mode="download" aria-pressed="false">
+                                            <i class="bi bi-download me-1"></i>下载到本地
+                                        </button>
+                                        <button type="button" class="btn btn-outline-secondary" data-channel-mode="both" aria-pressed="false">
+                                            <i class="bi bi-arrow-left-right me-1"></i>下载并转发
+                                        </button>
+                                    </div>
+                                </div>
+
+                                <div class="col-12" id="editorForwardTargetGroup">
+                                    <label for="target_user_ids_restricted" class="form-label small fw-semibold">转发目标 ID</label>
+                                    <input type="text" id="target_user_ids_restricted" name="target_user_ids_restricted"
+                                        class="form-control form-control-sm" placeholder="例如：@your_bot 或 123456（多个用逗号分隔）" required>
+                                </div>
+
+                                <div class="col-12 d-none" id="editorDownloadDirGroup">
+                                    <label for="download_directory" class="form-label small fw-semibold">下载目录</label>
+                                    <div class="input-group input-group-sm">
+                                        <input type="text" id="download_directory" name="download_directory"
+                                            class="form-control" placeholder="/downloads">
+                                        <button class="btn btn-outline-secondary" type="button"
+                                            title="浏览选择目录"
+                                            onclick="openDirBrowser('download_directory')"><i
+                                                class="bi bi-folder"></i></button>
+                                    </div>
+                                </div>
+
+                                <div class="col-12" id="editorTypesGroup">
+                                    <div class="d-flex justify-content-between align-items-center mb-1">
+                                        <label class="form-label small fw-semibold mb-0">监控类型</label>
+                                        <div class="form-check form-switch mb-0" id="editorForwardAllWrap">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="forward_all_types"
+                                                name="forward_scope" value="all" checked>
+                                            <label class="form-check-label small" for="forward_all_types">全部类型</label>
+                                        </div>
+                                    </div>
+                                    <div class="editor-types-box d-none" id="editorMonitorTypesList">
+                                        <div class="form-check form-check-inline mb-0">
+                                            <input class="form-check-input" type="checkbox" id="monitor_video"
+                                                name="monitor_types" value="video" checked>
+                                            <label class="form-check-label small" for="monitor_video">视频</label>
+                                        </div>
+                                        <div class="form-check form-check-inline mb-0">
+                                            <input class="form-check-input" type="checkbox" id="monitor_photo"
+                                                name="monitor_types" value="photo">
+                                            <label class="form-check-label small" for="monitor_photo">图片</label>
+                                        </div>
+                                        <div class="form-check form-check-inline mb-0">
+                                            <input class="form-check-input" type="checkbox" id="monitor_audio"
+                                                name="monitor_types" value="audio">
+                                            <label class="form-check-label small" for="monitor_audio">音频</label>
+                                        </div>
+                                        <div class="form-check form-check-inline mb-0" id="monitor_text_wrap">
+                                            <input class="form-check-input" type="checkbox" id="monitor_text"
+                                                name="monitor_types" value="text">
+                                            <label class="form-check-label small" for="monitor_text">文本</label>
                                         </div>
                                     </div>
                                 </div>
-                            </div>
-                            <div class="col-12 mt-2">
-                                <div class="d-flex gap-2">
-                                    <button type="submit" id="add_restricted_btn"
-                                        class="btn btn-success btn-sm flex-grow-1">确认添加监控</button>
-                                    <button type="button" id="cancel_edit_btn"
-                                        class="btn btn-secondary btn-sm" onclick="cancelEdit()" style="display: none;">取消编辑</button>
+
+                                <div class="col-12">
+                                    <details class="editor-fold" id="editorFilterFold">
+                                        <summary class="editor-fold-summary">
+                                            <span><i class="bi bi-funnel me-1"></i>过滤规则</span>
+                                            <span class="badge bg-light text-dark border" id="editorFilterBadge">默认</span>
+                                        </summary>
+                                        <div class="editor-fold-body row g-2">
+                                            <div class="col-12 d-flex flex-wrap gap-3">
+                                                <div class="form-check form-switch mb-0">
+                                                    <input class="form-check-input" type="checkbox" role="switch" id="use_drama_library"
+                                                        name="use_drama_library" checked>
+                                                    <label class="form-check-label small" for="use_drama_library">
+                                                        套用追剧大名单（<code>drama_library.json</code>）
+                                                    </label>
+                                                </div>
+                                                <div class="form-check form-switch mb-0" id="editorForceForwardWrap">
+                                                    <input class="form-check-input" type="checkbox" role="switch" id="force_forward_all"
+                                                        name="force_forward_all">
+                                                    <label class="form-check-label small" for="force_forward_all">
+                                                        跳过过滤，强制转发全部消息
+                                                    </label>
+                                                </div>
+                                            </div>
+                                            <div class="col-md-6">
+                                                <label for="blacklist_keywords" class="form-label small">黑名单关键词</label>
+                                                <input type="text" class="form-control form-control-sm" id="blacklist_keywords"
+                                                    name="blacklist_keywords" placeholder="广告,赌场,^AD.*">
+                                            </div>
+                                            <div class="col-md-6">
+                                                <label for="whitelist_keywords" class="form-label small">白名单关键词</label>
+                                                <input type="text" class="form-control form-control-sm" id="whitelist_keywords"
+                                                    name="whitelist_keywords" placeholder="太平年,^重要.*$">
+                                            </div>
+                                            <div class="col-12">
+                                                <div class="form-text small">多个关键词用逗号分隔，支持正则表达式；关闭追剧大名单后仅按自定义黑白名单过滤。</div>
+                                            </div>
+                                        </div>
+                                    </details>
                                 </div>
-                            </div>
-                        </form>
+
+                                <div class="col-12" id="editorTransferFoldWrap">
+                                    <details class="editor-fold" id="editorTransferFold">
+                                        <summary class="editor-fold-summary">
+                                            <span><i class="bi bi-cloud-arrow-up me-1"></i>网盘转存覆写</span>
+                                            <span class="badge bg-light text-dark border" id="editorTransferBadge">默认</span>
+                                        </summary>
+                                        <div class="editor-fold-body row g-2">
+                                            <div class="col-12">
+                                                <div class="form-text small mt-0">一般保持默认即可，仅需为该频道单独指定目录或命名时修改。</div>
+                                            </div>
+                                            <div class="col-md-6">
+                                                <label for="offline_target_cid" class="form-label small">115 目标目录（CID 或别名）</label>
+                                                <input type="text" class="form-control form-control-sm" id="offline_target_cid"
+                                                    name="offline_target_cid" placeholder="留空用全局默认">
+                                            </div>
+                                            <div class="col-md-6">
+                                                <label for="share_folder_clean_channel" class="form-label small">115 目录名清洗</label>
+                                                <select class="form-select form-select-sm" id="share_folder_clean_channel"
+                                                    name="share_folder_clean_channel">
+                                                    <option value="">跟随全局（默认开）</option>
+                                                    <option value="on">开：强制清洗改名</option>
+                                                    <option value="off">关：保留原目录名</option>
+                                                </select>
+                                            </div>
+                                            <div class="col-12">
+                                                <div class="form-check form-switch mb-0">
+                                                    <input class="form-check-input" type="checkbox" role="switch" id="guangya_use_message_title_channel"
+                                                        name="guangya_use_message_title_channel" checked>
+                                                    <label class="form-check-label small" for="guangya_use_message_title_channel">
+                                                        光鸭转存按消息标题建目录
+                                                    </label>
+                                                </div>
+                                            </div>
+                                        </div>
+                                    </details>
+                                </div>
+
+                                <div class="col-12 pt-1">
+                                    <div class="d-flex gap-2">
+                                        <button type="submit" id="add_restricted_btn"
+                                            class="btn btn-success btn-sm flex-grow-1">确认添加监控</button>
+                                        <button type="button" id="cancel_edit_btn"
+                                            class="btn btn-secondary btn-sm" onclick="cancelEdit()" style="display: none;">取消编辑</button>
+                                    </div>
+                                </div>
+                            </form>
+                        </div>
                     </div>
-                </div>
                 </section>
+
+                <div class="text-center mt-2">
+                    <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-sm"><i
+                            class="bi bi-house-door me-1"></i>返回主页</a>
+                </div>
             </div>
-
-            <div class="col-lg-5 d-none">
-                <details class="settings-fold settings-section d-none" id="section-services">
-                    <summary class="settings-fold-summary">
-                    <div class="settings-section-header">
-                        <div>
-                            <div class="settings-section-label">扩展服务</div>
-                            <h4>监控补充能力与外部服务</h4>
-                        </div>
-                    </div>
-                    </summary>
-                <div class="card mb-3 shadow-sm">
-                    <div class="card-body p-2">
-                        <div class="accordion compact-accordion" id="tgAdvancedAccordion">
-                            <div class="accordion-item">
-                                <h2 class="accordion-header" id="startupScanHeading">
-                                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#startupScanCollapse" aria-expanded="false"
-                                        aria-controls="startupScanCollapse">
-                                        <i class="bi bi-clock-history me-2"></i>🕒 启动回溯（TV 白名单）
-                                    </button>
-                                </h2>
-                                <div id="startupScanCollapse" class="accordion-collapse collapse"
-                                    aria-labelledby="startupScanHeading" data-bs-parent="#tgAdvancedAccordion">
-                                    <div class="accordion-body p-2">
-                                        <form action="{{ url_for('manage_config') }}" method="POST">
-                                            <input type="hidden" name="action" value="update_monitor_settings">
-                                            <div class="mb-2">
-                                                <label for="startup_tv_whitelist_scan_limit" class="form-label small">回溯条数:</label>
-                                                <input type="number" class="form-control form-control-sm" id="startup_tv_whitelist_scan_limit"
-                                                    name="startup_tv_whitelist_scan_limit" min="0" max="200" step="1"
-                                                    value="{{ config.get('startup_tv_whitelist_scan_limit', 20) }}">
-                                                <div class="form-text">重启监控或容器后，回溯最近 N 条消息；仅对启用 TV 过滤的频道生效。0 表示关闭。</div>
-                                            </div>
-                                            <button type="submit" class="btn btn-secondary btn-sm w-100">保存监控设置</button>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-                            <div class="accordion-item">
-                                <h2 class="accordion-header" id="hdhiveSettingsHeading">
-                                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#hdhiveSettingsCollapse" aria-expanded="false"
-                                        aria-controls="hdhiveSettingsCollapse">
-                                        <i class="bi bi-diagram-3 me-2"></i>HDHive / Symedia 桥接
-                                    </button>
-                                </h2>
-                                <div id="hdhiveSettingsCollapse" class="accordion-collapse collapse"
-                                    aria-labelledby="hdhiveSettingsHeading" data-bs-parent="#tgAdvancedAccordion">
-                                    <div class="accordion-body p-2">
-                                        <form action="{{ url_for('manage_config') }}" method="POST" class="hdhive-compact-form">
-                                            <input type="hidden" name="action" value="update_hdhive_access">
-                                            {% set relay_stats = hdhive_open_api_relay_stats or {} %}
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-12">
-                                                    <div class="hdhive-pane">
-                                                        <div class="hdhive-pane-title">桥接配置</div>
-                                                        <details class="mb-2">
-                                                            <summary class="small fw-semibold text-muted">影巢官方 API / OpenAPI 配置</summary>
-                                                            <div class="form-text mb-2">配置官方 OpenAPI、OAuth Token 和中转站授权。</div>
-                                                        <div class="mb-2">
-                                                            <label for="hdhive_open_api_key" class="form-label small">Open API 应用 Secret:</label>
-                                                            <input type="password" class="form-control form-control-sm" id="hdhive_open_api_key"
-                                                                name="hdhive_open_api_key" value="{{ config.get('hdhive_open_api_key', '') }}"
-                                                                placeholder="app-secret / X-API-Key">
-                                                            <div class="form-text">新版 OpenAPI 应用 Secret，通过 X-API-Key 访问 /api/open。</div>
-                                                        </div>
-                                                        <div class="mb-2">
-                                                            <label for="hdhive_open_api_client_id" class="form-label small">Open API Client ID:</label>
-                                                            <input type="text" class="form-control form-control-sm" id="hdhive_open_api_client_id"
-                                                                name="hdhive_open_api_client_id" value="{{ config.get('hdhive_open_api_client_id', '') }}"
-                                                                placeholder="app_xxx">
-                                                            <div class="form-text">用于中转站 OAuth 授权入口；应用 Secret 仍填写在上面的应用 Secret。</div>
-                                                        </div>
-                                                        <div class="row g-2 mb-2">
-                                                            <div class="col-sm-6">
-                                                                <label for="hdhive_open_api_access_token" class="form-label small">OAuth Access Token:</label>
-                                                                <input type="password" class="form-control form-control-sm" id="hdhive_open_api_access_token"
-                                                                    name="hdhive_open_api_access_token"
-                                                                    placeholder="Bearer token（留空保持不变）">
-                                                                <div class="form-text">
-                                                                    当前状态：{% if config.get('hdhive_open_api_access_token') %}<span class="text-success">已设置</span>{% else %}<span class="text-muted">未设置</span>{% endif %}
-                                                                </div>
-                                                            </div>
-                                                            <div class="col-sm-6">
-                                                                <label for="hdhive_open_api_refresh_token" class="form-label small">OAuth Refresh Token:</label>
-                                                                <input type="password" class="form-control form-control-sm" id="hdhive_open_api_refresh_token"
-                                                                    name="hdhive_open_api_refresh_token"
-                                                                    placeholder="Refresh token（留空保持不变）">
-                                                                <div class="form-text">
-                                                                    当前状态：{% if config.get('hdhive_open_api_refresh_token') %}<span class="text-success">已设置</span>{% else %}<span class="text-muted">未设置</span>{% endif %}
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div class="form-check form-switch mb-2">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_open_api_tokens_clear"
-                                                                name="hdhive_open_api_tokens_clear">
-                                                            <label class="form-check-label small" for="hdhive_open_api_tokens_clear">清除 OAuth Token</label>
-                                                            <div class="form-text">query/unlock 业务接口必须使用用户 OAuth Token；没有 Token 会提示重新授权。</div>
-                                                        </div>
-                                                        <div class="row g-2 mb-2">
-                                                            <div class="col-sm-6">
-                                                                <label for="hdhive_base_url" class="form-label small">HDHive 地址:</label>
-                                                                <input type="text" class="form-control form-control-sm" id="hdhive_base_url"
-                                                                    name="hdhive_base_url" value="{{ config.get('hdhive_base_url', 'https://re0.me') }}"
-                                                                    placeholder="https://re0.me">
-                                                            </div>
-                                                        </div>
-                                                        <div class="form-check form-switch mb-2">
-                                                            <input class="form-check-input" type="checkbox" id="hdhive_open_api_direct_unlock"
-                                                                name="hdhive_open_api_direct_unlock" {% if config.get('hdhive_open_api_direct_unlock', False) %}checked{% endif %}>
-                                                            <label class="form-check-label small" for="hdhive_open_api_direct_unlock">允许 Open API 直链解锁</label>
-                                                            <div class="form-text">开启后会优先查询积分再决定是否解锁；若无法获取积分信息，将跳过解锁。</div>
-                                                        </div>
-                                                        <div class="row g-2 mb-2">
-                                                            <div class="col-sm-6">
-                                                                <label for="hdhive_auto_unlock_max_points" class="form-label small">监控自动解锁积分上限:</label>
-                                                                <input type="number" class="form-control form-control-sm" id="hdhive_auto_unlock_max_points"
-                                                                    name="hdhive_auto_unlock_max_points" min="0" step="1"
-                                                                    value="{{ config.get('hdhive_auto_unlock_max_points', 0) }}">
-                                                                <div class="form-text">0 = 不限制；大于 0 时监控频道触发的自动解锁最多消耗该积分，超出直接跳过。自助解析不受此限制。</div>
-                                                            </div>
-                                                        </div>
-                                                        <div class="border-top pt-2 mt-2">
-                                                            <div class="hdhive-pane-title">Open API 中转站</div>
-                                                            <div class="form-check form-switch mb-2">
-                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_server_enabled"
-                                                                    name="hdhive_open_api_relay_server_enabled" {% if config.get('hdhive_open_api_relay_server_enabled', False) %}checked{% endif %}>
-                                                                <label class="form-check-label small" for="hdhive_open_api_relay_server_enabled">启用本机作为中转站</label>
-                                                                <div class="form-text">启用后其他实例可通过本机 OAuth 授权入口获得中转 Token。</div>
-                                                            </div>
-                                                            <div class="row g-2 mb-2">
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_open_api_relay_public_base_url" class="form-label small">公开访问地址</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_open_api_relay_public_base_url"
-                                                                        name="hdhive_open_api_relay_public_base_url"
-                                                                        value="{{ config.get('hdhive_open_api_relay_public_base_url', '') }}"
-                                                                        placeholder="https://your-domain.example">
-                                                                </div>
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_open_api_relay_invite_key" class="form-label small">授权入口口令</label>
-                                                                    <input type="password" class="form-control form-control-sm" id="hdhive_open_api_relay_invite_key"
-                                                                        name="hdhive_open_api_relay_invite_key"
-                                                                        placeholder="{% if config.get('hdhive_open_api_relay_invite_key') %}已设置，留空不变{% else %}可选{% endif %}">
-                                                                </div>
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_open_api_relay_max_score_cap" class="form-label small">中转解锁积分强制封顶</label>
-                                                                    <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_max_score_cap"
-                                                                        name="hdhive_open_api_relay_max_score_cap" min="0" step="1"
-                                                                        value="{{ config.get('hdhive_open_api_relay_max_score_cap', 0) }}">
-                                                                    <div class="form-text">0 = 不封顶；大于 0 时，经本中转站的所有解锁生效上限都不超过该值（客户端传了更小的取更小）。自助解析请求自带豁免标记，不受此限制。</div>
-                                                                </div>
-                                                            </div>
-                                                            <div class="mb-2">
-                                                                <label for="hdhive_open_api_relay_status_interval_minutes" class="form-label small">中转探活间隔（分钟）</label>
-                                                                <input type="number" class="form-control form-control-sm" id="hdhive_open_api_relay_status_interval_minutes"
-                                                                    name="hdhive_open_api_relay_status_interval_minutes" min="1" step="1"
-                                                                    value="{{ config.get('hdhive_open_api_relay_status_interval_minutes', 60) }}">
-                                                            </div>
-                                                            <div class="form-check form-switch mb-2">
-                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_invite_key_clear"
-                                                                    name="hdhive_open_api_relay_invite_key_clear">
-                                                                <label class="form-check-label small" for="hdhive_open_api_relay_invite_key_clear">清除授权入口口令</label>
-                                                            </div>
-                                                            <div class="form-text mb-2">
-                                                                授权入口：<code>/api/hdhive/relay/oauth/start</code>；当前有效客户端 {{ relay_stats.get('client_count', 0) }} 个，待授权 {{ relay_stats.get('pending_count', 0) }} 个。
-                                                            </div>
-                                                            <div class="form-check form-switch mb-2">
-                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_enabled"
-                                                                    name="hdhive_open_api_relay_enabled" {% if config.get('hdhive_open_api_relay_enabled', False) %}checked{% endif %}>
-                                                                <label class="form-check-label small" for="hdhive_open_api_relay_enabled">使用外部 Open API 中转站</label>
-                                                            </div>
-                                                            <div class="row g-2 mb-2">
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_open_api_relay_base_url" class="form-label small">中转站地址</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_open_api_relay_base_url"
-                                                                        name="hdhive_open_api_relay_base_url"
-                                                                        value="{{ config.get('hdhive_open_api_relay_base_url', '') }}"
-                                                                        placeholder="https://your-domain.example 或 /api/hdhive/relay">
-                                                                </div>
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_open_api_relay_token" class="form-label small">中转 Token</label>
-                                                                    <input type="password" class="form-control form-control-sm" id="hdhive_open_api_relay_token"
-                                                                        name="hdhive_open_api_relay_token"
-                                                                        placeholder="{% if config.get('hdhive_open_api_relay_token') %}已设置，留空不变{% else %}htr_xxx{% endif %}">
-                                                                </div>
-                                                            </div>
-                                                            <div class="form-check form-switch mb-2">
-                                                                <input class="form-check-input" type="checkbox" id="hdhive_open_api_relay_token_clear"
-                                                                    name="hdhive_open_api_relay_token_clear">
-                                                                <label class="form-check-label small" for="hdhive_open_api_relay_token_clear">清除中转 Token</label>
-                                                            </div>
-                                                        </div>
-                                                        </details>
-                                                        <div class="border-top pt-2 mt-2">
-                                                            <div class="hdhive-pane-title">Symedia 桥接</div>
-                                                            <div class="form-check form-switch mb-2">
-                                                                <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_enabled"
-                                                                    name="hdhive_symedia_bridge_enabled" {% if config.get('hdhive_symedia_bridge_enabled', False) %}checked{% endif %}>
-                                                                <label class="form-check-label small" for="hdhive_symedia_bridge_enabled">使用 Symedia 已授权 HDHive 插件</label>
-                                                                <div class="form-text">用于借用已授权的 Symedia 插件搜索影巢资源；可选择本项目 115 或 Symedia 115 执行转存。</div>
-                                                            </div>
-                                                            <div class="row g-2 mb-2">
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_symedia_bridge_base_url" class="form-label small">Symedia 地址</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_base_url"
-                                                                        name="hdhive_symedia_bridge_base_url"
-                                                                        value="{{ config.get('hdhive_symedia_bridge_base_url', '') }}"
-                                                                        placeholder="http://symedia:8095">
-                                                                </div>
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_symedia_bridge_cloud_type" class="form-label small">转存网盘</label>
-                                                                    {% set symedia_cloud_type = config.get('hdhive_symedia_bridge_cloud_type', 'channel_115') %}
-                                                                    <select class="form-select form-select-sm" id="hdhive_symedia_bridge_cloud_type" name="hdhive_symedia_bridge_cloud_type">
-                                                                        <option value="channel_115" {% if symedia_cloud_type == 'channel_115' %}selected{% endif %}>115</option>
-                                                                    </select>
-                                                                </div>
-                                                            </div>
-                                                            <div class="row g-2 mb-2">
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_symedia_bridge_transfer_mode" class="form-label small">转存方式</label>
-                                                                    {% set symedia_transfer_mode = config.get('hdhive_symedia_bridge_transfer_mode', 'local_115') %}
-                                                                    <select class="form-select form-select-sm" id="hdhive_symedia_bridge_transfer_mode" name="hdhive_symedia_bridge_transfer_mode">
-                                                                        <option value="local_115" {% if symedia_transfer_mode == 'local_115' %}selected{% endif %}>本项目 115</option>
-                                                                        <option value="symedia" {% if symedia_transfer_mode == 'symedia' %}selected{% endif %}>Symedia 115</option>
-                                                                    </select>
-                                                                    <div class="form-text">不想填 Symedia 目录 ID 时选本项目 115。</div>
-                                                                </div>
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_symedia_bridge_share_resolve_path" class="form-label small">115 分享解析接口</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_share_resolve_path"
-                                                                        name="hdhive_symedia_bridge_share_resolve_path"
-                                                                        value="{{ config.get('hdhive_symedia_bridge_share_resolve_path', '') }}"
-                                                                        placeholder="/discover/hdhive/share/resolve">
-                                                                </div>
-                                                            </div>
-                                                            <div class="row g-2 mb-2">
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_symedia_bridge_username" class="form-label small">Symedia 账号</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_username"
-                                                                        name="hdhive_symedia_bridge_username"
-                                                                        value="{{ config.get('hdhive_symedia_bridge_username', '') }}"
-                                                                        autocomplete="username" placeholder="admin">
-                                                                </div>
-                                                                <div class="col-sm-6">
-                                                                    <label for="hdhive_symedia_bridge_password" class="form-label small">Symedia 密码</label>
-                                                                    <input type="password" class="form-control form-control-sm" id="hdhive_symedia_bridge_password"
-                                                                        name="hdhive_symedia_bridge_password"
-                                                                        autocomplete="new-password"
-                                                                        placeholder="{% if config.get('hdhive_symedia_bridge_password') %}已设置，留空不变{% else %}密码{% endif %}">
-                                                                </div>
-                                                            </div>
-                                                            <div class="row g-2 mb-2">
-                                                                <div class="col-sm-7">
-                                                                    <label for="hdhive_symedia_bridge_115_parent_id" class="form-label small">Symedia 115 目标目录 ID</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_115_parent_id"
-                                                                        name="hdhive_symedia_bridge_115_parent_id"
-                                                                        value="{{ config.get('hdhive_symedia_bridge_115_parent_id', '') }}"
-                                                                        placeholder="目标目录 ID">
-                                                                    <div class="form-text">仅 Symedia 115 转存方式需要。</div>
-                                                                </div>
-                                                                <div class="col-sm-5">
-                                                                    <label for="hdhive_symedia_bridge_115_parent_name" class="form-label small">目录备注</label>
-                                                                    <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_115_parent_name"
-                                                                        name="hdhive_symedia_bridge_115_parent_name"
-                                                                        value="{{ config.get('hdhive_symedia_bridge_115_parent_name', '') }}"
-                                                                        placeholder="我的接收/待归档">
-                                                                </div>
-                                                            </div>
-                                                            <div class="form-check form-switch mb-2">
-                                                                <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_password_clear"
-                                                                    name="hdhive_symedia_bridge_password_clear">
-                                                                <label class="form-check-label small" for="hdhive_symedia_bridge_password_clear">清除 Symedia 密码</label>
-                                                            </div>
-                                                            <div class="border-top pt-2 mt-2">
-                                                                <div class="hdhive-pane-title">Symedia 授权网关</div>
-                                                                <div class="form-check form-switch mb-2">
-                                                                    <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_server_enabled"
-                                                                        name="hdhive_symedia_bridge_relay_server_enabled" {% if config.get('hdhive_symedia_bridge_relay_server_enabled', False) %}checked{% endif %}>
-                                                                    <label class="form-check-label small" for="hdhive_symedia_bridge_relay_server_enabled">启用本机作为授权网关</label>
-                                                                    <div class="form-text">其他实例可用你分配的 Token 调用本机 Symedia 桥接，不暴露 Symedia 账号密码。</div>
-                                                                </div>
-                                                                <div class="row g-2 mb-2">
-                                                                    <div class="col-sm-6">
-                                                                        <label for="hdhive_symedia_bridge_relay_public_base_url" class="form-label small">公开网关地址</label>
-                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_public_base_url"
-                                                                            name="hdhive_symedia_bridge_relay_public_base_url"
-                                                                            value="{{ config.get('hdhive_symedia_bridge_relay_public_base_url', '') }}"
-                                                                            placeholder="https://your-domain.example">
-                                                                    </div>
-                                                                    <div class="col-sm-6">
-                                                                        <label class="form-label small">授权客户端</label>
-                                                                        <div class="form-control form-control-sm bg-light">
-                                                                            有效 {{ symedia_relay_stats.get('client_count', 0) }} 个，已撤销 {{ symedia_relay_stats.get('revoked_count', 0) }} 个
-                                                                        </div>
-                                                                    </div>
-                                                                </div>
-                                                                <div class="row g-2 mb-2">
-                                                                    <div class="col-sm-6">
-                                                                        <label for="hdhive_symedia_bridge_relay_max_score_cap" class="form-label small">网关解锁积分强制封顶</label>
-                                                                        <input type="number" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_max_score_cap"
-                                                                            name="hdhive_symedia_bridge_relay_max_score_cap" min="0" step="1"
-                                                                            value="{{ config.get('hdhive_symedia_bridge_relay_max_score_cap', 0) }}">
-                                                                        <div class="form-text">0 = 不封顶；大于 0 时经本网关的所有解锁上限都不超过该值。自助解析请求自带豁免标记，不受此限制。</div>
-                                                                    </div>
-                                                                </div>
-                                                                <div class="row g-2 mb-2">
-                                                                    <div class="col-sm-5">
-                                                                        <label for="hdhive_symedia_bridge_relay_token_label" class="form-label small">新客户端备注</label>
-                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token_label"
-                                                                            placeholder="朋友 / 实例名">
-                                                                    </div>
-                                                                    <div class="col-sm-4">
-                                                                        <label for="hdhive_symedia_bridge_relay_token_scope" class="form-label small">授权范围</label>
-                                                                        <select class="form-select form-select-sm" id="hdhive_symedia_bridge_relay_token_scope">
-                                                                            <option value="query resolve">搜索 + 解析</option>
-                                                                            <option value="query resolve transfer">搜索 + 解析 + Symedia 转存</option>
-                                                                        </select>
-                                                                    </div>
-                                                                    <div class="col-sm-3 d-flex align-items-end">
-                                                                        <button type="button" class="btn btn-outline-primary btn-sm w-100" id="hdhiveSymediaRelayCreateTokenBtn">生成 Token</button>
-                                                                    </div>
-                                                                </div>
-                                                                <div class="input-group input-group-sm mb-2">
-                                                                    <input type="text" class="form-control" id="hdhiveSymediaRelayTokenOutput" readonly
-                                                                        placeholder="生成后的 Token 只显示一次">
-                                                                    <button type="button" class="btn btn-outline-secondary" id="hdhiveSymediaRelayTokenCopyBtn">复制</button>
-                                                                </div>
-                                                                <div class="form-text mb-2" id="hdhiveSymediaRelayTokenResult"></div>
-                                                                <div class="form-check form-switch mb-2">
-                                                                    <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_enabled"
-                                                                        name="hdhive_symedia_bridge_relay_enabled" {% if config.get('hdhive_symedia_bridge_relay_enabled', False) %}checked{% endif %}>
-                                                                    <label class="form-check-label small" for="hdhive_symedia_bridge_relay_enabled">使用外部 Symedia 授权网关</label>
-                                                                </div>
-                                                                <div class="row g-2 mb-2">
-                                                                    <div class="col-sm-6">
-                                                                        <label for="hdhive_symedia_bridge_relay_base_url" class="form-label small">外部网关地址</label>
-                                                                        <input type="text" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_base_url"
-                                                                            name="hdhive_symedia_bridge_relay_base_url"
-                                                                            value="{{ config.get('hdhive_symedia_bridge_relay_base_url', '') }}"
-                                                                            placeholder="https://owner.example/api/hdhive/symedia-relay">
-                                                                    </div>
-                                                                    <div class="col-sm-6">
-                                                                        <label for="hdhive_symedia_bridge_relay_token" class="form-label small">授权 Token</label>
-                                                                        <input type="password" class="form-control form-control-sm" id="hdhive_symedia_bridge_relay_token"
-                                                                            name="hdhive_symedia_bridge_relay_token"
-                                                                            autocomplete="new-password"
-                                                                            placeholder="{% if config.get('hdhive_symedia_bridge_relay_token') %}已设置，留空不变{% else %}hsr_xxx{% endif %}">
-                                                                    </div>
-                                                                </div>
-                                                                <div class="form-check form-switch mb-2">
-                                                                    <input class="form-check-input" type="checkbox" id="hdhive_symedia_bridge_relay_token_clear"
-                                                                        name="hdhive_symedia_bridge_relay_token_clear">
-                                                                    <label class="form-check-label small" for="hdhive_symedia_bridge_relay_token_clear">清除授权网关 Token</label>
-                                                                </div>
-                                                            </div>
-                                                        </div>
-                                                        <div class="hdhive-inline-actions mt-2">
-                                                            <button type="submit" class="btn btn-primary btn-sm flex-grow-1">保存 HDHive 设置</button>
-                                                            <button type="button" class="btn btn-outline-secondary btn-sm" id="hdhiveTestBtn">测试 API / 桥接</button>
-                                                        </div>
-                                                        <div class="form-text mt-2" id="hdhiveTestResult"></div>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-
-                            <div class="accordion-item">
-                                <h2 class="accordion-header" id="selfServiceSettingsHeading">
-                                    <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse"
-                                        data-bs-target="#selfServiceSettingsCollapse" aria-expanded="false"
-                                        aria-controls="selfServiceSettingsCollapse">
-                                        <i class="bi bi-ticket-perforated me-2"></i>🎬 自助观影申请
-                                    </button>
-                                </h2>
-                                <div id="selfServiceSettingsCollapse" class="accordion-collapse collapse"
-                                    aria-labelledby="selfServiceSettingsHeading" data-bs-parent="#tgAdvancedAccordion">
-                                    <div class="accordion-body p-2">
-                                        <form action="{{ url_for('manage_config') }}" method="POST" class="self-service-compact-form">
-                                            <input type="hidden" name="action" value="update_self_service">
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-md-4">
-                                                    <div class="form-check form-switch mb-0">
-                                                        <input class="form-check-input" type="checkbox" id="self_service_enabled"
-                                                            name="self_service_enabled" {% if config.get('self_service_enabled', False) %}checked{% endif %}>
-                                                        <label class="form-check-label small" for="self_service_enabled">启用自助观影申请</label>
-                                                    </div>
-                                                </div>
-                                                <div class="col-md-4">
-                                                    <div class="form-check form-switch mb-0">
-                                                        <input class="form-check-input" type="checkbox" id="self_service_public_enabled"
-                                                            name="self_service_public_enabled" {% if config.get('self_service_public_enabled', False) %}checked{% endif %}>
-                                                        <label class="form-check-label small" for="self_service_public_enabled">启用公共提交页面</label>
-                                                    </div>
-                                                </div>
-                                                <div class="col-md-4">
-                                                    <div class="form-check form-switch mb-0">
-                                                        <input class="form-check-input" type="checkbox" id="self_service_public_rate_limit_enabled"
-                                                            name="self_service_public_rate_limit_enabled"
-                                                            {% if config.get('self_service_public_rate_limit', {}).get('enabled', True) %}checked{% endif %}>
-                                                        <label class="form-check-label small" for="self_service_public_rate_limit_enabled">启用公共入口防刷</label>
-                                                    </div>
-                                                </div>
-                                            </div>
-                                            <div class="form-text mb-2">公共入口：<code>/self_service_public</code></div>
-
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-md-6">
-                                                    <label for="self_service_target_user_ids" class="form-label small">接收用户 ID:</label>
-                                                    <input type="text" class="form-control form-control-sm" id="self_service_target_user_ids"
-                                                        name="self_service_target_user_ids"
-                                                        value="{{ config.get('self_service_target_user_ids', '') }}"
-                                                        placeholder="123, @user (逗号分隔)">
-                                                    <div class="form-text">默认接收用户。</div>
-                                                </div>
-                                                <div class="col-md-6">
-                                                    <label for="self_service_notify_user_ids" class="form-label small">通知用户 ID（可选）:</label>
-                                                    <input type="text" class="form-control form-control-sm" id="self_service_notify_user_ids"
-                                                        name="self_service_notify_user_ids"
-                                                        value="{{ config.get('self_service_notify_user_ids', '') }}"
-                                                        placeholder="123, @admin (逗号分隔)">
-                                                    <div class="form-text">留空则使用接收用户。</div>
-                                                </div>
-                                            </div>
-
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-md-6">
-                                                    <label for="self_service_notify_sender" class="form-label small">通知发送方式:</label>
-                                                    {% set notify_sender = config.get('self_service_notify_sender', 'telegram_monitor') %}
-                                                    <select class="form-select form-select-sm" id="self_service_notify_sender" name="self_service_notify_sender">
-                                                        <option value="telegram_monitor" {% if notify_sender in ['telegram_monitor', 'userbot'] %}selected{% endif %}>Telegram Monitor（用户态）</option>
-                                                        <option value="bot_monitor" {% if notify_sender in ['bot_monitor', 'bot'] %}selected{% endif %}>Bot Monitor（机器人）</option>
-                                                    </select>
-                                                </div>
-                                                <div class="col-md-6" id="selfServicePublicOptions">
-                                                    <label for="self_service_public_access_key" class="form-label small">公共访问口令（可选）:</label>
-                                                    <input type="password" class="form-control form-control-sm" id="self_service_public_access_key"
-                                                        name="self_service_public_access_key"
-                                                        value="{{ config.get('self_service_public_access_key', '') }}"
-                                                        placeholder="留空则不需要口令">
-                                                </div>
-                                            </div>
-
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-md-3">
-                                                    <label for="self_service_storage_mode" class="form-label small">网盘筛选:</label>
-                                                    <select class="form-select form-select-sm" id="self_service_storage_mode" name="self_service_storage_mode">
-                                                        {% set storage_mode = config.get('self_service_storage_mode', 'any') %}
-                                                        <option value="any" {% if storage_mode == 'any' %}selected{% endif %}>不限</option>
-                                                        <option value="115" {% if storage_mode == '115' %}selected{% endif %}>仅 115</option>
-                                                        <option value="123" {% if storage_mode == '123' %}selected{% endif %}>仅 123</option>
-                                                        <option value="115_123" {% if storage_mode == '115_123' %}selected{% endif %}>115/123</option>
-                                                    </select>
-                                                </div>
-                                                <div class="col-md-3">
-                                                    <label for="self_service_resource_provider" class="form-label small">资源库:</label>
-                                                    {% set resource_provider = config.get('self_service_resource_provider', 'hdhive') %}
-                                                    <select class="form-select form-select-sm" id="self_service_resource_provider" name="self_service_resource_provider">
-                                                        <option value="hdhive" {% if resource_provider == 'hdhive' %}selected{% endif %}>影巢</option>
-                                                    </select>
-                                                </div>
-                                                <div class="col-md-3">
-                                                    <label for="self_service_search_max_results" class="form-label small">搜索候选数:</label>
-                                                    <input type="number" class="form-control form-control-sm" id="self_service_search_max_results"
-                                                        name="self_service_search_max_results" min="1" max="20" step="1"
-                                                        value="{{ config.get('self_service_search_max_results', 5) }}">
-                                                </div>
-                                                <div class="col-md-3">
-                                                    <label for="self_service_use_open_api" class="form-label small">Open API:</label>
-                                                    <select class="form-select form-select-sm" id="self_service_use_open_api" name="self_service_use_open_api">
-                                                        <option value="off" {% if not config.get('self_service_use_open_api', False) %}selected{% endif %}>关闭</option>
-                                                        <option value="on" {% if config.get('self_service_use_open_api', False) %}selected{% endif %}>开启</option>
-                                                    </select>
-                                                </div>
-                                            </div>
-
-                                            <div class="row g-2 mb-2">
-                                                <div class="col-md-6">
-                                                    <label for="self_service_open_api_rate_limit_per_minute" class="form-label small">Open API 本地限速(次/分钟):</label>
-                                                    <input type="number" class="form-control form-control-sm" id="self_service_open_api_rate_limit_per_minute"
-                                                        name="self_service_open_api_rate_limit_per_minute" min="1" max="3" step="1"
-                                                        value="{{ config.get('self_service_open_api_rate_limit_per_minute', 3) }}">
-                                                    <div class="form-text">与官方限制保持一致，默认 3 次/分钟。</div>
-                                                </div>
-                                                <div class="col-md-6">
-                                                    <div class="form-check form-switch mt-4">
-                                                        <input class="form-check-input" type="checkbox" id="self_service_open_api_no_site_fallback"
-                                                            name="self_service_open_api_no_site_fallback" {% if config.get('self_service_open_api_no_site_fallback', True) %}checked{% endif %}>
-                                                        <label class="form-check-label small" for="self_service_open_api_no_site_fallback">仅走 Open API（禁用站点回退）</label>
-                                                    </div>
-                                                    <div class="form-text">开启后不会回退网页抓取，速度更快，但某些资源命中率可能下降。</div>
-                                                </div>
-                                            </div>
-
-                                            <div id="selfServicePublicRateLimitFields" class="row g-2 mb-2">
-                                                <div class="col-md-6">
-                                                    <label for="self_service_public_rate_limit_window_seconds" class="form-label small">防刷窗口(秒):</label>
-                                                    <input type="number" class="form-control form-control-sm" id="self_service_public_rate_limit_window_seconds"
-                                                        name="self_service_public_rate_limit_window_seconds" min="10" step="1"
-                                                        value="{{ config.get('self_service_public_rate_limit', {}).get('window_seconds', 300) }}">
-                                                </div>
-                                                <div class="col-md-6">
-                                                    <label for="self_service_public_rate_limit_max_requests" class="form-label small">窗口内最大请求数:</label>
-                                                    <input type="number" class="form-control form-control-sm" id="self_service_public_rate_limit_max_requests"
-                                                        name="self_service_public_rate_limit_max_requests" min="1" step="1"
-                                                        value="{{ config.get('self_service_public_rate_limit', {}).get('max_requests', 3) }}">
-                                                </div>
-                                            </div>
-
-                                            <div class="form-text mb-2">提示：影巢可通过官方 Open API、中转站或 Symedia 桥接提供候选。</div>
-                                            <button type="submit" class="btn btn-info btn-sm w-100">保存自助观影配置</button>
-                                        </form>
-                                    </div>
-                                </div>
-                            </div>
-                        </div>
-                    </div>
-                </div>
-                </details>
-
-                <details class="settings-fold settings-section d-none" id="section-bot">
-                    <summary class="settings-fold-summary">
-                    <div class="settings-section-header">
-                        <div>
-                            <div class="settings-section-label">凭证配置</div>
-                            <h4>Bot Token</h4>
-                        </div>
-                    </div>
-                    </summary>
-                <div class="card mb-3 shadow-sm">
-                    <div class="card-header bg-dark text-white">
-                        <h5 class="mb-0 small"><i class="bi bi-robot me-2"></i>Bot Token 凭证</h5>
-                    </div>
-                    <div class="card-body p-3">
-                        <form action="{{ url_for('manage_config') }}" method="POST">
-                            <input type="hidden" name="action" value="update_bot">
-                            <div class="mb-2">
-                                <input type="password" class="form-control form-control-sm" id="bot_token"
-                                    name="bot_token" value="{{ config.get('bot', {}).get('token', '') }}"
-                                    placeholder="Bot Token">
-                            </div>
-                            <div class="mb-2">
-                                <input type="password" class="form-control form-control-sm" id="bot_secondary_token"
-                                    name="bot_secondary_token" value="{{ config.get('bot', {}).get('secondary_token', '') }}"
-                                    placeholder="副 Bot Token（可选）">
-                                <div class="form-text small">副 Bot 收到的 ed2k/磁力/115 分享一律走 115 副账号和副号默认目录。</div>
-                            </div>
-                            <button type="submit" class="btn btn-dark btn-sm w-100">保存 Token</button>
-                        </form>
-                    </div>
-                </div>
-                <div class="card mb-3 shadow-sm">
-                    <div class="card-header bg-dark text-white">
-                        <h5 class="mb-0 small"><i class="bi bi-cloud-arrow-down me-2"></i>光鸭云盘转存</h5>
-                    </div>
-                    <div class="card-body p-3">
-                        <form action="{{ url_for('manage_config') }}" method="POST">
-                            <input type="hidden" name="action" value="update_guangya">
-                            <div class="row g-2">
-                                <div class="col-md-12">
-                                    <button type="button" class="btn btn-outline-secondary btn-sm w-100"
-                                        id="guangya_paste_toggle">
-                                        <i class="bi bi-clipboard-check me-1"></i>一键粘贴解析 Token
-                                    </button>
-                                    <div id="guangya_paste_panel" class="d-none mt-2">
-                                        <textarea class="form-control form-control-sm font-monospace" id="guangya_paste_input"
-                                            rows="3"
-                                            placeholder="粘贴书签弹窗内容（Access Token / Refresh Token），或整段 credentials JSON"></textarea>
-                                        <button type="button" class="btn btn-primary btn-sm mt-1" id="guangya_paste_apply">解析并填入</button>
-                                        <div class="form-text">支持两种格式：书签弹出的「Access Token: … / Refresh Token: …」文本，或光鸭 localStorage 的 credentials JSON。</div>
-                                    </div>
-                                </div>
-                                <div class="col-md-12">
-                                    <label for="guangya_access_token" class="form-label small">Access Token</label>
-                                    <input type="password" class="form-control form-control-sm" id="guangya_access_token"
-                                        name="guangya_access_token" value="{{ config.get('guangya_access_token', '') }}"
-                                        placeholder="Bearer Token 内容，不需要带 Bearer 前缀">
-                                </div>
-                                <div class="col-md-12">
-                                    <label for="guangya_refresh_token" class="form-label small">Refresh Token（可选）</label>
-                                    <input type="password" class="form-control form-control-sm" id="guangya_refresh_token"
-                                        name="guangya_refresh_token" value="{{ config.get('guangya_refresh_token', '') }}"
-                                        placeholder="后续可用于刷新登录态">
-                                </div>
-                                <div class="col-md-12">
-                                    <label for="guangya_target_cid" class="form-label small">默认目标目录 ID</label>
-                                    <input type="text" class="form-control form-control-sm" id="guangya_target_cid"
-                                        name="guangya_target_cid" value="{{ config.get('guangya_target_cid', '') }}"
-                                        placeholder="Bot 消息未带 cid/gy 时使用">
-                                    <div class="form-text">Bot 私聊发送光鸭分享链接，可带 <code>cid=目录ID</code> 或 <code>gy=目录ID</code> 覆盖默认目录。</div>
-                                </div>
-                                <div class="col-md-12">
-                                    <label for="guangya_target_path" class="form-label small">默认目标目录路径（可选）</label>
-                                    <input type="text" class="form-control form-control-sm" id="guangya_target_path"
-                                        name="guangya_target_path" value="{{ config.get('guangya_target_path', '') }}"
-                                        placeholder="例如：影视/电视剧/国产剧">
-                                    <div class="form-text">找不到目录 ID 时可填路径；Bot 也支持消息里带 <code>gypath=影视/电视剧</code>。</div>
-                                </div>
-                            </div>
-                            <div class="form-check form-switch mt-3">
-                                <input class="form-check-input" type="checkbox" role="switch"
-                                    id="guangya_use_message_title" name="guangya_use_message_title"
-                                    {% if config.get('guangya_use_message_title', true) %}checked{% endif %}>
-                                <label class="form-check-label" for="guangya_use_message_title">光鸭转存默认按消息标题创建文件夹</label>
-                            </div>
-                            <div class="form-text">作为未单独配置监控频道的默认值。每个 TG 监控频道可在“编辑频道 → 高级规则与动作”中单独关闭标题命名，关闭后保留分享原目录和文件名。</div>
-                            <hr class="my-3">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" role="switch"
-                                    id="guangya_flash_sync_enabled" name="guangya_flash_sync_enabled"
-                                    {% if config.get('guangya_flash_sync_enabled', false) %}checked{% endif %}>
-                                <label class="form-check-label" for="guangya_flash_sync_enabled">文件同步到光鸭挂载时优先 GCID 秒传</label>
-                            </div>
-                            <div class="mb-2 mt-2">
-                                <label for="cloudfs_guangya_mount_roots" class="form-label small">光鸭挂载根目录（每行一个）</label>
-                                <textarea class="form-control form-control-sm font-monospace" id="cloudfs_guangya_mount_roots"
-                                    name="cloudfs_guangya_mount_roots" rows="2"
-                                    placeholder="例如：/CloudNAS/guangya">{{ (config.get('cloudfs_guangya_mount_roots') or []) | join('\n') if config.get('cloudfs_guangya_mount_roots') is iterable and config.get('cloudfs_guangya_mount_roots') is not string else config.get('cloudfs_guangya_mount_roots', '') }}</textarea>
-                                <div class="form-text">文件同步目标目录位于这些挂载下时，先计算 GCID 尝试光鸭秒传；云端未命中时自动回退本地复制/移动，不会中断任务。</div>
-                            </div>
-                            <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
-                            <div class="form-text mt-2">开启标题命名后，将带标题的资源消息完整转发给 Bot，会自动按“片名 (年份)”创建或复用文件夹。例如“律界战争（2026）4K…”保存到“律界战争 (2026)”；分享的单层主文件夹会替换为标题目录，分季目录和文件名保留。只有链接时保留原目录名。</div>
-                        </form>
-                    </div>
-                </div>
-                </details>
-
-            </div>
-        </div>
-
-        <div class="text-center mt-2">
-            <a href="{{ url_for('index') }}" class="btn btn-outline-secondary btn-sm"><i
-                    class="bi bi-house-door me-1"></i>返回主页</a>
         </div>
     </div>
 </div>
-</div>
-</div>
 
 <div class="modal fade" id="restrictedEditorModal" tabindex="-1" aria-labelledby="restrictedEditorModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-xl modal-dialog-scrollable">
+    <div class="modal-dialog modal-lg modal-dialog-scrollable">
         <div class="modal-content">
             <div class="modal-header">
                 <h5 class="modal-title" id="restrictedEditorModalLabel">新增 / 编辑监控频道</h5>
                 <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
             </div>
             <div class="modal-body p-3" id="restrictedEditorModalBody"></div>
-        </div>
-    </div>
-</div>
-
-<div class="modal fade" id="settingsSectionModal" tabindex="-1" aria-labelledby="settingsSectionModalLabel" aria-hidden="true">
-    <div class="modal-dialog modal-xl modal-dialog-scrollable">
-        <div class="modal-content">
-            <div class="modal-header">
-                <h5 class="modal-title" id="settingsSectionModalLabel">配置</h5>
-                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="Close"></button>
-            </div>
-            <div class="modal-body p-3" id="settingsSectionModalBody"></div>
         </div>
     </div>
 </div>
@@ -1154,9 +535,8 @@
 {% block scripts %}
 <script id="configPageBootData" type="application/json">
 {{ {
-  "allowedBrowsePath": config.allowed_browse_path,
-  "hdhiveTestConnectionUrl": url_for('api_hdhive_test_connection'),
-  "hdhiveRelayCreateTokenUrl": url_for('api_hdhive_symedia_bridge_relay_create_token'),
+  "allowedBrowsePath": config.get('allowed_browse_path') or '/',
+  "extensionConfigUrl": url_for('extension_config'),
 }|tojson }}
 </script>
 <script src="{{ url_for('static', filename='pages/config.js') }}"></script>

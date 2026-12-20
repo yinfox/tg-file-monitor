@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from flask import flash, jsonify, redirect, render_template, request, session, url_for
 from werkzeug.security import check_password_hash, generate_password_hash
 
@@ -14,64 +15,283 @@ from app.routes.config_form_helpers import (
     apply_self_service_form,
 )
 
+_REGEX_META_CHARS = frozenset(r"^$.*+?()[]{}|\\")
+
+
+def _parse_keyword_rules(raw: str, *, validate_regex: bool = False) -> tuple[list[str], list[str]]:
+    """Parse keywords separated by ASCII/fullwidth commas or newlines, preserving order."""
+    text = str(raw or "")
+    items: list[str] = []
+    seen: set[str] = set()
+    invalid: list[str] = []
+    for part in re.split(r"[,，\r\n]+", text):
+        cleaned = part.strip()
+        if not cleaned or cleaned in seen:
+            continue
+        seen.add(cleaned)
+        items.append(cleaned)
+        if validate_regex and any(ch in _REGEX_META_CHARS for ch in cleaned):
+            try:
+                re.compile(cleaned, re.IGNORECASE | re.DOTALL)
+            except re.error as exc:
+                invalid.append(f"{cleaned}（{exc}）")
+    return items, invalid
+
+
+def _normalize_group_order_with_channels(group_order_raw, restricted_channels: list) -> list[str]:
+    ordered: list[str] = []
+    seen: set[str] = set()
+    if isinstance(group_order_raw, list):
+        for raw_name in group_order_raw:
+            name = str(raw_name or "").strip()
+            if name and name not in seen:
+                seen.add(name)
+                ordered.append(name)
+    for entry in restricted_channels:
+        if not isinstance(entry, dict):
+            continue
+        name = str(entry.get("group_name") or "").strip() or "默认分组"
+        entry["group_name"] = name
+        if name not in seen:
+            seen.add(name)
+            ordered.append(name)
+    return ordered
+
+
+def _build_telegram_config_view(app_mod, config: dict) -> dict:
+    raw_channels = config.get("restricted_channels", [])
+    restricted_channels = [entry for entry in raw_channels if isinstance(entry, dict)]
+    effective_group_order = _normalize_group_order_with_channels(
+        config.get("group_order", []), restricted_channels
+    )
+
+    buckets: dict[str, list[dict]] = {name: [] for name in effective_group_order}
+    enabled_count = 0
+    paused_count = 0
+    forwarding_count = 0
+    for entry in restricted_channels:
+        g_name = str(entry.get("group_name") or "").strip() or "默认分组"
+        entry["group_name"] = g_name
+        buckets.setdefault(g_name, []).append(entry)
+        if entry.get("enabled", True) is not False:
+            enabled_count += 1
+        else:
+            paused_count += 1
+        entry_types = entry.get("monitor_types") or []
+        if (
+            entry.get("keep_video_message")
+            or entry.get("force_forward_all")
+            or entry.get("forward_only")
+            or ("all" in entry_types)
+        ):
+            forwarding_count += 1
+
+    grouped_channels: list[dict] = []
+    for g_name in effective_group_order:
+        items = buckets.get(g_name) or []
+        if not items:
+            continue
+        g_enabled = sum(1 for item in items if item.get("enabled", True) is not False)
+        grouped_channels.append(
+            {
+                "group_name": g_name,
+                "channels": items,
+                "enabled_count": g_enabled,
+                "paused_count": len(items) - g_enabled,
+            }
+        )
+
+    monitor_status = "未启动"
+    try:
+        monitor_status = str(app_mod.get_monitor_status() or "未启动")
+    except Exception:
+        monitor_status = "未启动"
+
+    hdhive_enabled = bool(
+        config.get("hdhive_open_api_key")
+        or config.get("hdhive_open_api_relay_token")
+        or config.get("hdhive_symedia_bridge_enabled")
+    )
+    bot_token_ready = bool((config.get("bot") or {}).get("token"))
+    total_count = len(restricted_channels)
+    group_count = len(grouped_channels)
+    metric_max = max(total_count, group_count, forwarding_count, 1)
+
+    return {
+        "all_groups": effective_group_order,
+        "grouped_channels": grouped_channels,
+        "total_count": total_count,
+        "enabled_count": enabled_count,
+        "paused_count": paused_count,
+        "group_count": group_count,
+        "forwarding_count": forwarding_count,
+        "metric_max": metric_max,
+        "total_pct": round(total_count / metric_max * 100, 1),
+        "group_pct": round(group_count / metric_max * 100, 1),
+        "forwarding_pct": round(forwarding_count / metric_max * 100, 1),
+        "monitor_status": monitor_status,
+        "monitor_running": monitor_status == "运行中",
+        "hdhive_enabled": hdhive_enabled,
+        "bot_token_ready": bot_token_ready,
+    }
+
+
+def _sync_monitor_after_channel_change(
+    app_mod, config: dict, *, start_if_stopped: bool = False
+) -> None:
+    """Keep monitor lifecycle aligned without killing active downloads.
+
+    telegram_monitor.py listens globally via events.NewMessage() and hot-reloads
+    config.json every 5 seconds, so channel/rule edits do not need a forced restart.
+    """
+    has_tasks = bool(app_mod._has_telegram_monitor_tasks(config))
+    status = app_mod.get_monitor_status()
+    if not has_tasks:
+        if status == "运行中":
+            app_mod.stop_monitor_process()
+    elif start_if_stopped and status != "运行中":
+        app_mod.start_monitor_process()
+
+
+def _parse_selected_channel_ids(form) -> list[int]:
+    """Accept repeated selected_ids fields, a JSON array string, or comma-separated IDs."""
+    raw_values = [str(v or "").strip() for v in form.getlist("selected_ids") if str(v or "").strip()]
+    if not raw_values:
+        return []
+    tokens: list[str] = []
+    for raw in raw_values:
+        if raw.startswith("["):
+            parsed = json.loads(raw)
+            if not isinstance(parsed, list):
+                raise ValueError("selected_ids JSON 必须是数组")
+            tokens.extend(str(item).strip() for item in parsed if str(item).strip())
+        else:
+            tokens.extend(part.strip() for part in re.split(r"[,，\r\n]+", raw) if part.strip())
+    result: list[int] = []
+    seen: set[int] = set()
+    for token in tokens:
+        cid = int(token)
+        if cid not in seen:
+            seen.add(cid)
+            result.append(cid)
+    return result
+
 
 def _handle_config_add_restricted(app_mod, config: dict):
-    channel_id = request.form["restricted_channel_id"]
-    download_directory = request.form.get("download_directory", "").strip()
-    download_video = request.form.get("download_video") == "on"
+    channel_id = (request.form.get("restricted_channel_id") or "").strip()
+    channel_mode = (request.form.get("channel_mode") or "").strip().lower()
+    download_directory = (request.form.get("download_directory") or "").strip()
     keep_video_message = request.form.get("keep_video_message") == "on"
     force_forward_all = request.form.get("force_forward_all") == "on"
+    has_convert_hdhive_field = "convert_hdhive" in request.form
     convert_hdhive = request.form.get("convert_hdhive") == "on"
-    target_user_ids_restricted = request.form["target_user_ids_restricted"]
-    group_name = request.form.get("group_name", "默认分组").strip()
-    channel_name = request.form.get("channel_name", "").strip()
-    old_channel_id = request.form.get("old_restricted_channel_id", "").strip()
+    target_user_ids_restricted = request.form.get("target_user_ids_restricted") or ""
+    group_name = (request.form.get("group_name") or "").strip() or "默认分组"
+    channel_name = (request.form.get("channel_name") or "").strip()
+    old_channel_id = (request.form.get("old_restricted_channel_id") or "").strip()
 
-    blacklist_keywords = [k.strip() for k in request.form.get("blacklist_keywords", "").split(",") if k.strip()]
-    whitelist_keywords = [k.strip() for k in request.form.get("whitelist_keywords", "").split(",") if k.strip()]
+    blacklist_keywords, bad_black = _parse_keyword_rules(
+        request.form.get("blacklist_keywords", ""), validate_regex=True
+    )
+    whitelist_keywords, bad_white = _parse_keyword_rules(
+        request.form.get("whitelist_keywords", ""), validate_regex=True
+    )
     use_drama_library = request.form.get("use_drama_library") == "on"
     guangya_use_message_title_channel = request.form.get("guangya_use_message_title_channel") == "on"
     offline_target_cid = (request.form.get("offline_target_cid") or "").strip()
     share_folder_clean_channel = (request.form.get("share_folder_clean_channel") or "").strip().lower()
     if share_folder_clean_channel not in ("on", "off"):
         share_folder_clean_channel = ""
-    monitor_types = request.form.getlist("monitor_types")
+
+    raw_types = [t.strip().lower() for t in request.form.getlist("monitor_types") if t and t.strip()]
+    monitor_types = [t for t in raw_types if t in ("video", "photo", "audio", "text", "all")]
+    forward_scope = (request.form.get("forward_scope") or "").strip().lower()
     forward_only = False
-    forward_enabled = keep_video_message or force_forward_all
-    if not monitor_types:
-        if forward_enabled:
-            monitor_types = ["all"]
-            forward_only = True
-            flash("未选择下载类型，已切换为全类型转发（不下载）。", "info")
-        else:
-            monitor_types = ["text"]
-            flash("未选择下载类型，已默认改为文本监控。", "info")
+
+    if not channel_id:
+        flash("频道 ID 不能为空。", "error")
+        return redirect(url_for("manage_config"))
 
     try:
         channel_id_int = int(channel_id)
-        target_user_ids_list = [uid.strip() for uid in target_user_ids_restricted.split(",") if uid.strip()]
+        target_user_ids_list, _ = _parse_keyword_rules(target_user_ids_restricted, validate_regex=False)
+        channels = config.setdefault("restricted_channels", [])
 
-        if not forward_enabled and (not download_directory or not os.path.isdir(download_directory)):
-            if monitor_types != ["text"]:
-                flash("下载模式必须指定有效的下载目录。", "error")
+        if channel_mode == "forward":
+            keep_video_message = True
+            download_directory = ""
+            if not target_user_ids_list:
+                flash("转发模式请填写至少一个转发目标 ID（如 @bot 或数字 ID）。", "error")
                 return redirect(url_for("manage_config"))
+            specific_types = [t for t in monitor_types if t != "all"]
+            if forward_scope == "all" or not specific_types:
+                monitor_types = ["all"]
+                forward_only = True
+            else:
+                monitor_types = specific_types
+                forward_only = False
+        elif channel_mode == "download":
+            keep_video_message = False
+            force_forward_all = False
+            forward_only = False
+            target_user_ids_list = []
+            specific_types = [t for t in monitor_types if t != "all"]
+            monitor_types = specific_types or ["video"]
+            if monitor_types != ["text"] and (not download_directory or not os.path.isdir(download_directory)):
+                flash("下载模式必须指定已存在的下载目录。", "error")
+                return redirect(url_for("manage_config"))
+        elif channel_mode == "both":
+            keep_video_message = True
+            forward_only = False
+            if not target_user_ids_list:
+                flash("下载并转发模式请填写至少一个转发目标 ID（如 @bot 或数字 ID）。", "error")
+                return redirect(url_for("manage_config"))
+            specific_types = [t for t in monitor_types if t != "all"]
+            monitor_types = specific_types or ["video"]
+            if monitor_types != ["text"] and (not download_directory or not os.path.isdir(download_directory)):
+                flash("下载并转发模式必须指定已存在的下载目录。", "error")
+                return redirect(url_for("manage_config"))
+        else:
+            # 向后兼容未传 channel_mode 的旧表单或测试请求
+            forward_enabled = keep_video_message or force_forward_all
+            if not monitor_types:
+                if forward_enabled:
+                    monitor_types = ["all"]
+                    forward_only = True
+                    flash("未选择下载类型，已切换为全类型转发（不下载）。", "info")
+                else:
+                    monitor_types = ["text"]
+                    flash("未选择下载类型，已默认改为文本监控。", "info")
+            if not forward_enabled and (not download_directory or not os.path.isdir(download_directory)):
+                if monitor_types != ["text"]:
+                    flash("下载模式必须指定已存在的下载目录（或开启转发 / 改为仅文本监控）。", "error")
+                    return redirect(url_for("manage_config"))
+
+        invalid_hints = []
+        if bad_black:
+            invalid_hints.append(f"黑名单：{', '.join(bad_black[:3])}")
+        if bad_white:
+            invalid_hints.append(f"白名单：{', '.join(bad_white[:3])}")
+        if invalid_hints:
+            flash(f"以下规则正则语法有误，运行时将仅按普通文本匹配：{'；'.join(invalid_hints)}", "warning")
 
         if old_channel_id:
             old_channel_id_int = int(old_channel_id)
             if channel_id_int != old_channel_id_int:
-                if any(entry["channel_id"] == channel_id_int for entry in config["restricted_channels"]):
+                if any(entry.get("channel_id") == channel_id_int for entry in channels):
                     flash(f"受限频道 {channel_id_int} 已存在。", "warning")
                     return redirect(url_for("manage_config"))
 
             found = False
-            for entry in config["restricted_channels"]:
-                if entry["channel_id"] == old_channel_id_int:
+            for entry in channels:
+                if entry.get("channel_id") == old_channel_id_int:
                     entry["channel_id"] = channel_id_int
                     entry["download_directory"] = download_directory
-                    entry["download_video"] = download_video
+                    entry.pop("download_video", None)
                     entry["keep_video_message"] = keep_video_message
                     entry["force_forward_all"] = force_forward_all
-                    entry["convert_hdhive"] = convert_hdhive
+                    if has_convert_hdhive_field:
+                        entry["convert_hdhive"] = convert_hdhive
                     entry["target_user_ids"] = target_user_ids_list
                     entry["group_name"] = group_name
                     entry["channel_name"] = channel_name
@@ -97,23 +317,23 @@ def _handle_config_add_restricted(app_mod, config: dict):
                 if group_name not in config.get("group_order", []):
                     config.setdefault("group_order", []).append(group_name)
                 app_mod.save_config(config)
-                flash("受限频道配置已更新！", "success")
+                _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=False)
+                flash("受限频道配置已更新！（运行中的监控将在约 5 秒内自动热加载）", "success")
                 return redirect(url_for("manage_config"))
             flash("未找到要更新的频道配置。", "error")
             return redirect(url_for("manage_config"))
 
-        if any(entry["channel_id"] == channel_id_int for entry in config["restricted_channels"]):
+        if any(entry.get("channel_id") == channel_id_int for entry in channels):
             flash(f"受限频道 {channel_id_int} 已存在。", "warning")
             return redirect(url_for("manage_config"))
 
-        config["restricted_channels"].append(
+        channels.append(
             {
                 "channel_id": channel_id_int,
                 "download_directory": download_directory,
-                "download_video": download_video,
                 "keep_video_message": keep_video_message,
                 "force_forward_all": force_forward_all,
-                "convert_hdhive": convert_hdhive,
+                "convert_hdhive": convert_hdhive if has_convert_hdhive_field else False,
                 "target_user_ids": target_user_ids_list,
                 "group_name": group_name,
                 "channel_name": channel_name,
@@ -131,11 +351,12 @@ def _handle_config_add_restricted(app_mod, config: dict):
         if group_name not in config.get("group_order", []):
             config.setdefault("group_order", []).append(group_name)
         app_mod.save_config(config)
-        flash("受限频道配置添加成功！", "success")
+        _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=False)
+        flash("受限频道配置添加成功！（运行中的监控将在约 5 秒内自动热加载）", "success")
         return redirect(url_for("manage_config"))
     except ValueError as exc:
         flash(f"频道 ID 必须是整数。错误: {exc}", "error")
-        return None
+        return redirect(url_for("manage_config"))
 
 
 def _handle_config_toggle_restricted(app_mod, config: dict):
@@ -300,39 +521,76 @@ def _handle_config_update_hdhive_access(app_mod, config: dict) -> None:
 
 
 def _handle_config_bulk_manage_restricted(app_mod, config: dict):
-    sub_action = request.form.get("sub_action")
-    selected_ids_str = request.form.get("selected_ids", "[]")
+    sub_action = (request.form.get("sub_action") or "").strip()
     try:
-        selected_ids = [int(sid) for sid in json.loads(selected_ids_str)]
+        selected_ids = _parse_selected_channel_ids(request.form)
     except Exception:
         flash("选择的频道 ID 无效。", "error")
         return redirect(url_for("manage_config"))
 
+    if not selected_ids:
+        flash("请先选择要操作的频道。", "warning")
+        return redirect(url_for("manage_config"))
+
+    selected_set = set(selected_ids)
+    channels = config.setdefault("restricted_channels", [])
+
     if sub_action == "delete":
+        before = len(channels)
         config["restricted_channels"] = [
-            entry for entry in config["restricted_channels"] if entry["channel_id"] not in selected_ids
+            entry for entry in channels if entry.get("channel_id") not in selected_set
         ]
+        deleted = before - len(config["restricted_channels"])
         app_mod.save_config(config)
-        flash(f"已批量删除 {len(selected_ids)} 个频道配置。", "success")
-    elif sub_action == "move_group":
-        target_group = request.form.get("target_group")
+        _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=False)
+        flash(f"已批量删除 {deleted} 个频道配置。", "success")
+    elif sub_action in ("move", "move_group"):
+        target_group = (request.form.get("target_group") or "").strip()
         if not target_group:
             flash("请选择目标分组。", "warning")
             return redirect(url_for("manage_config"))
         if target_group == "NEW_GROUP":
-            flash("请先在单个频道的编辑中手动创建新分组。", "info")
+            flash("请输入有效的新分组名称。", "info")
             return redirect(url_for("manage_config"))
         count = 0
-        for entry in config["restricted_channels"]:
-            if entry["channel_id"] in selected_ids:
+        for entry in channels:
+            if entry.get("channel_id") in selected_set:
                 entry["group_name"] = target_group
                 count += 1
         if count > 0:
+            if target_group not in config.get("group_order", []):
+                config.setdefault("group_order", []).append(target_group)
             app_mod.save_config(config)
             flash(f"已将 {count} 个频道移动到分组: {target_group}", "success")
         else:
             flash("未找到匹配的待移动频道。", "warning")
-    return None
+    elif sub_action == "enable":
+        count = 0
+        for entry in channels:
+            if entry.get("channel_id") in selected_set:
+                entry["enabled"] = True
+                count += 1
+        if count > 0:
+            app_mod.save_config(config)
+            _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=True)
+            flash(f"已批量启用 {count} 个频道任务。", "success")
+        else:
+            flash("未找到匹配的待启用频道。", "warning")
+    elif sub_action == "pause":
+        count = 0
+        for entry in channels:
+            if entry.get("channel_id") in selected_set:
+                entry["enabled"] = False
+                count += 1
+        if count > 0:
+            app_mod.save_config(config)
+            _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=False)
+            flash(f"已批量暂停 {count} 个频道任务。", "success")
+        else:
+            flash("未找到匹配的待暂停频道。", "warning")
+    else:
+        flash("不支持的批量操作。", "warning")
+    return redirect(url_for("manage_config"))
 
 
 def register_core_routes(flask_app, app_mod) -> None:
@@ -622,14 +880,23 @@ def register_core_routes(flask_app, app_mod) -> None:
                     flash("频道 ID 必须是整数；用户 ID 可以是整数或用户名。", "error")
 
             elif action == "delete":
-                channel_id_to_delete = int(request.form["channel_id"])
+                raw_cid = (request.form.get("channel_id") or "").strip()
+                try:
+                    channel_id_to_delete = int(raw_cid)
+                except (TypeError, ValueError):
+                    flash("频道 ID 无效。", "error")
+                    return redirect(url_for("manage_config"))
                 config["channels_to_forward"] = [
-                    entry for entry in config["channels_to_forward"] if entry["source_channel_id"] != channel_id_to_delete
+                    entry for entry in config.get("channels_to_forward", [])
+                    if entry.get("source_channel_id") != channel_id_to_delete
                 ]
                 app_mod.save_config(config)
+                _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=False)
+                should_restart_monitor = False
                 flash("配置删除成功！", "success")
 
             elif action == "add_restricted":
+                should_restart_monitor = False
                 resp = _handle_config_add_restricted(app_mod, config)
                 if resp is not None:
                     return resp
@@ -641,11 +908,19 @@ def register_core_routes(flask_app, app_mod) -> None:
                     return resp
 
             elif action == "delete_restricted":
-                channel_id_to_delete = int(request.form["restricted_channel_id"])
+                should_restart_monitor = False
+                raw_cid = (request.form.get("restricted_channel_id") or "").strip()
+                try:
+                    channel_id_to_delete = int(raw_cid)
+                except (TypeError, ValueError):
+                    flash("频道 ID 无效。", "error")
+                    return redirect(url_for("manage_config"))
                 config["restricted_channels"] = [
-                    entry for entry in config["restricted_channels"] if entry["channel_id"] != channel_id_to_delete
+                    entry for entry in config.get("restricted_channels", [])
+                    if entry.get("channel_id") != channel_id_to_delete
                 ]
                 app_mod.save_config(config)
+                _sync_monitor_after_channel_change(app_mod, config, start_if_stopped=False)
                 flash("受限频道配置删除成功！", "success")
 
             elif action == "update_proxy":
@@ -676,38 +951,58 @@ def register_core_routes(flask_app, app_mod) -> None:
             elif action == "reorder_groups":
                 group_order_str = request.form.get("group_order", "[]")
                 try:
-                    config["group_order"] = json.loads(group_order_str)
+                    parsed_order = json.loads(group_order_str)
+                    if not isinstance(parsed_order, list):
+                        return jsonify({"error": "group_order 必须是数组"}), 400
+                    config["group_order"] = _normalize_group_order_with_channels(
+                        parsed_order, config.get("restricted_channels", [])
+                    )
                     app_mod.save_config(config)
                     return jsonify({"success": True})
                 except json.JSONDecodeError as exc:
                     return jsonify({"error": f"JSON解析错误: {exc}"}), 400
 
             elif action == "update_bot":
+                should_restart_monitor = False
                 apply_bot_form(app_mod, config)
 
             elif action == "update_guangya":
+                should_restart_monitor = False
                 apply_guangya_form(app_mod, config, restart_bot_if_running=True)
 
             elif action == "import_guangya_flash_json":
+                should_restart_monitor = False
                 apply_guangya_flash_import_form(app_mod, config, include_progress_hint=False)
 
             elif action == "update_filename_blacklist":
+                should_restart_monitor = False
                 blacklist_str = request.form.get("filename_blacklist_keywords", "")
-                config["filename_blacklist"] = [k.strip() for k in blacklist_str.split(",") if k.strip()]
+                items, _ = _parse_keyword_rules(blacklist_str, validate_regex=False)
+                config["filename_blacklist"] = items
                 app_mod.save_config(config)
-                flash("文件名清理频率配置已更新！", "success")
+                flash("文件名清理规则已更新！", "success")
 
             elif action == "update_global_blacklist":
+                should_restart_monitor = False
                 global_blacklist_str = request.form.get("global_blacklist_keywords", "")
-                config["global_blacklist_keywords"] = [
-                    k.strip() for k in global_blacklist_str.split(",") if k.strip()
-                ]
+                items, bad_regex = _parse_keyword_rules(global_blacklist_str, validate_regex=True)
+                config["global_blacklist_keywords"] = items
                 app_mod.save_config(config)
-                flash("全局黑名单关键词已更新！", "success")
+                if bad_regex:
+                    flash(
+                        f"全局黑名单已保存，但以下正则语法有误（仅按普通文本匹配）：{', '.join(bad_regex[:3])}",
+                        "warning",
+                    )
+                else:
+                    flash("全局黑名单关键词已更新！", "success")
 
             elif action == "update_monitor_settings":
                 raw_limit = (request.form.get("startup_tv_whitelist_scan_limit") or "").strip()
-                fallback_limit = int(config.get("startup_tv_whitelist_scan_limit", 20) or 20)
+                raw_existing = config.get("startup_tv_whitelist_scan_limit", 20)
+                try:
+                    fallback_limit = 20 if raw_existing is None or str(raw_existing).strip() == "" else int(raw_existing)
+                except (TypeError, ValueError):
+                    fallback_limit = 20
                 try:
                     limit = int(raw_limit) if raw_limit != "" else fallback_limit
                 except Exception:
@@ -718,6 +1013,7 @@ def register_core_routes(flask_app, app_mod) -> None:
                 flash("监控启动回溯设置已更新！", "success")
 
             elif action == "bulk_manage_restricted":
+                should_restart_monitor = False
                 resp = _handle_config_bulk_manage_restricted(app_mod, config)
                 if resp is not None:
                     return resp
@@ -728,12 +1024,8 @@ def register_core_routes(flask_app, app_mod) -> None:
 
             return redirect(url_for("manage_config"))
 
-        return render_template(
-            "config.html",
-            config=config,
-            hdhive_open_api_relay_stats=app_mod._get_hdhive_open_api_relay_stats(),
-            symedia_relay_stats=app_mod._get_hdhive_symedia_bridge_relay_stats(),
-        )
+        tg_view = _build_telegram_config_view(app_mod, config)
+        return render_template("config.html", config=config, tg_view=tg_view)
 
     @flask_app.route("/config/rules", methods=["GET", "POST"])
     @app_mod.login_required
@@ -743,25 +1035,29 @@ def register_core_routes(flask_app, app_mod) -> None:
             action = (request.form.get("action") or "").strip()
             if action == "update_filename_blacklist":
                 blacklist_str = request.form.get("filename_blacklist_keywords", "")
-                config["filename_blacklist"] = [k.strip() for k in blacklist_str.split(",") if k.strip()]
+                items, _ = _parse_keyword_rules(blacklist_str, validate_regex=False)
+                config["filename_blacklist"] = items
                 app_mod.save_config(config)
-                flash("文件名清理规则已更新！", "success")
+                flash("文件名清理规则已更新！（运行中的监控将在约 5 秒内自动热加载）", "success")
             elif action == "update_global_blacklist":
                 global_blacklist_str = request.form.get("global_blacklist_keywords", "")
-                config["global_blacklist_keywords"] = [
-                    k.strip() for k in global_blacklist_str.split(",") if k.strip()
-                ]
+                items, bad_regex = _parse_keyword_rules(global_blacklist_str, validate_regex=True)
+                config["global_blacklist_keywords"] = items
                 app_mod.save_config(config)
-                flash("全局黑名单关键词已更新！", "success")
+                if bad_regex:
+                    flash(
+                        f"全局黑名单已保存，但以下正则语法有误（仅按普通文本匹配）：{', '.join(bad_regex[:3])}",
+                        "warning",
+                    )
+                else:
+                    flash("全局黑名单关键词已更新！（运行中的监控将在约 5 秒内自动热加载）", "success")
             else:
                 flash("未知的规则操作。", "warning")
 
-            if app_mod.get_monitor_status() == "运行中":
-                app_mod.stop_monitor_process()
-                app_mod.start_monitor_process()
             return redirect(url_for("telegram_rules"))
 
-        return render_template("telegram_rules.html", config=config)
+        tg_view = _build_telegram_config_view(app_mod, config)
+        return render_template("telegram_rules.html", config=config, tg_view=tg_view)
 
     @flask_app.route("/web_login", methods=["GET", "POST"])
     async def web_login():

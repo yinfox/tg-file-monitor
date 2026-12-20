@@ -26,7 +26,10 @@
                         </span>
                     </div>
                 </div>
-                <div class="d-flex align-items-start gap-2">
+                <div class="d-flex align-items-start gap-2 flex-wrap">
+                    <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('emby_manage_log') }}">
+                        <i class="bi bi-journal-code me-1"></i>管理日志
+                    </a>
                     <a class="btn btn-outline-secondary btn-sm" href="{{ url_for('emby_manage', tab='settings') }}">
                         <i class="bi bi-gear me-1"></i>Emby 配置
                     </a>
@@ -250,13 +253,15 @@
                     <div class="text-muted small">最近 {{ reporting_stats.days }} 天，蓝色为播放次数，绿色为播放时长。</div>
                     {% if reporting_stats.trend %}
                     <div class="emby-trend-chart">
+                        {% set trend_count_axis = reporting_stats.get('count_axis') or ['5', '4', '3', '2', '1', '0'] %}
+                        {% set trend_time_axis = reporting_stats.get('time_axis') or ['5', '4', '3', '2', '1', '0'] %}
                         <div class="emby-trend-y-title is-left">次数</div>
                         <div class="emby-trend-y-title is-right">小时</div>
                         <div class="emby-trend-y-left">
-                            <span>180</span><span>150</span><span>120</span><span>90</span><span>60</span><span>30</span><span>0</span>
+                            {% for tick in trend_count_axis %}<span>{{ tick }}</span>{% endfor %}
                         </div>
                         <div class="emby-trend-y-right">
-                            <span>25</span><span>20</span><span>15</span><span>10</span><span>5</span><span>0</span>
+                            {% for tick in trend_time_axis %}<span>{{ tick }}</span>{% endfor %}
                         </div>
                         <div class="emby-trend-plot">
                             <div class="emby-trend-bars">
@@ -399,7 +404,7 @@
                     <h2 class="emby-panel-title">📡 实时播放</h2>
                     <div class="text-muted small">来自 Emby 当前会话，显示正在播放或暂停的媒体。</div>
                 </div>
-                <a class="btn btn-outline-secondary btn-sm align-self-start" href="{{ url_for('emby_manage', tab='playback') }}">
+                <a class="btn btn-outline-secondary btn-sm align-self-start" href="{{ url_for('emby_manage', tab='playback', days=reporting_days) }}">
                     <i class="bi bi-arrow-clockwise me-1"></i>刷新
                 </a>
             </div>
@@ -533,23 +538,25 @@
                 </div>
             </form>
 
-            <div class="emby-poster-guide">
-                <span><i class="bi bi-shuffle"></i>随机换图不限次数</span>
-                <span><i class="bi bi-person-bounding-box"></i>智能优先人脸和人物</span>
-                <span title="优先沿用 Emby 海报比例；无比例时电影、剧集使用竖屏，普通视频使用视频方向。客户端仍可自行设置显示方式。"><i class="bi bi-display"></i>默认跟随 Emby 媒体信息</span>
-                <span><i class="bi bi-crop"></i>竖屏 1000 × 1500 / 横屏 1920 × 1080</span>
-                <span><i class="bi bi-folder-check"></i>横竖屏均保存为 poster.jpg</span>
-                <span><i class="bi bi-shield-check"></i>已有 poster.jpg 可选择覆盖或跳过</span>
-                <span><i class="bi bi-collection-play"></i>剧集和文件夹自动选取可播放视频</span>
-                <span><i class="bi bi-pause-circle"></i>扫描中可暂停，先补全已找到结果</span>
-                <span><i class="bi bi-arrow-left-right"></i>切换页面后保留本次扫描和预览</span>
-            </div>
-
-            <div class="text-muted small mt-2">
-                Emby 与本程序使用不同挂载路径时，请在
-                <a href="{{ url_for('emby_manage', tab='settings') }}">Emby 配置</a>
-                中设置“海报落盘路径映射”。
-            </div>
+            <details class="emby-advanced mt-2">
+                <summary><i class="bi bi-info-circle"></i>使用说明与落盘规则</summary>
+                <div class="emby-poster-guide mt-2">
+                    <span><i class="bi bi-shuffle"></i>随机换图不限次数</span>
+                    <span><i class="bi bi-person-bounding-box"></i>智能优先人脸和人物</span>
+                    <span title="优先沿用 Emby 海报比例；无比例时电影、剧集使用竖屏，普通视频使用视频方向。客户端仍可自行设置显示方式。"><i class="bi bi-display"></i>默认跟随 Emby 媒体信息</span>
+                    <span><i class="bi bi-crop"></i>竖屏 1000 × 1500 / 横屏 1920 × 1080</span>
+                    <span><i class="bi bi-folder-check"></i>横竖屏均保存为 poster.jpg</span>
+                    <span><i class="bi bi-shield-check"></i>已有 poster.jpg 可选择覆盖或跳过</span>
+                    <span><i class="bi bi-collection-play"></i>剧集和文件夹自动选取可播放视频</span>
+                    <span><i class="bi bi-pause-circle"></i>扫描中可暂停，先补全已找到结果</span>
+                    <span><i class="bi bi-arrow-left-right"></i>切换页面后保留本次扫描和预览</span>
+                </div>
+                <div class="text-muted small mt-2">
+                    Emby 与本程序使用不同挂载路径时，请在
+                    <a href="{{ url_for('emby_manage', tab='settings') }}">Emby 配置</a>
+                    中设置“海报落盘路径映射”。
+                </div>
+            </details>
 
             {% if not poster_ready %}
             <div class="alert alert-warning mt-3 mb-0">
@@ -661,7 +668,15 @@
                         <input type="hidden" name="action" value="update_emby_settings">
 
                         <div class="emby-field-group">
-                            <div class="emby-group-head"><i class="bi bi-plug"></i>连接与范围</div>
+                            <div class="emby-group-head justify-content-between">
+                                <span><i class="bi bi-plug me-1"></i>连接与范围</span>
+                                <div class="d-flex align-items-center gap-2 flex-wrap">
+                                    <span class="emby-conn-result" id="embyTestConnectionResult" role="status" aria-live="polite"></span>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm py-0 px-2" id="embyTestConnectionBtn">
+                                        <i class="bi bi-wifi me-1"></i>测试连接
+                                    </button>
+                                </div>
+                            </div>
                             <div class="row g-2">
                             <div class="col-md-6">
                                 <label class="form-label small" for="drama_emby_base_url">Emby 地址</label>
@@ -832,7 +847,7 @@
                         <div class="emby-field-group">
                             <div id="poster-protection" class="poster-scheduler-section">
                             <details class="emby-advanced is-group" id="posterProtectionDetails">
-                                <summary><i class="bi bi-images"></i>海报补全：定时任务与请求保护</summary>
+                                <summary><i class="bi bi-images"></i>海报补全：定时任务与请求保护{% if emby_cfg.get('poster_scheduler_enabled') %}<span class="emby-tag-on">定时已启用</span>{% endif %}</summary>
                                 <div class="row g-2 mt-1">
                                     <div class="col-12"><div class="form-text mb-2">手动与自动分别使用下面的参数，两者共享读取冷却；间隔设为 0 表示不等待。已生成海报的保存与写入不受这些参数影响。</div></div>
                                     {% for mode, title in [('auto', '自动补全请求保护'), ('manual', '手动补全请求保护')] %}
@@ -872,8 +887,9 @@
                         </div>
 
                         <div class="emby-field-group">
+                            {% set dup_guard_custom = (emby_cfg.get('duplicate_scan_enrich_timeout_seconds', 0) or emby_cfg.get('duplicate_scan_max_enrich_items', 0) or emby_cfg.get('duplicate_scan_max_items', 0) or emby_cfg.get('duplicate_scan_max_scan_seconds', 0)) %}
                             <details class="emby-advanced is-group">
-                                <summary><i class="bi bi-shield-check"></i>去重扫描保护参数</summary>
+                                <summary><i class="bi bi-shield-check"></i>去重扫描保护参数{% if dup_guard_custom %}<span class="emby-tag-on">已自定义</span>{% endif %}</summary>
                                 <div class="row g-2 mt-1">
                                     <div class="col-md-6 col-xl-3">
                                         <label class="form-label small" for="drama_emby_duplicate_scan_enrich_timeout_seconds">去重详情超时秒数</label>
@@ -924,105 +940,133 @@
 
                     <form method="post" action="{{ url_for('emby_manage') }}">
                         <input type="hidden" name="action" value="update_danmu_auto_download_settings">
-                        <div class="row g-2">
-                            <div class="col-12 pt-2">
-                                <div class="form-check form-switch">
-                                    <input class="form-check-input" type="checkbox" id="drama_danmu_api_enabled" name="drama_danmu_api_enabled"
-                                        {% if danmu_cfg.get('danmu_api_enabled') %}checked{% endif %}>
-                                    <label class="form-check-label small" for="drama_danmu_api_enabled">开启「详情页/播放」触发弹幕自动下载</label>
-                                </div>
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_api_base_url">弹幕 API 地址</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_danmu_api_base_url" name="drama_danmu_api_base_url"
-                                    value="{{ danmu_cfg.get('danmu_api_base_url', '') }}" placeholder="http://127.0.0.1:7768">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_api_key">弹幕 API Key（外部控制）</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_danmu_api_key" name="drama_danmu_api_key"
-                                    value="{{ danmu_cfg.get('danmu_api_key', '') }}" placeholder="来自弹幕服务 外部控制 设置">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_webhook_api_key">Webhook 鉴权 Key（本项目）</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_danmu_webhook_api_key" name="drama_danmu_webhook_api_key"
-                                    value="{{ danmu_cfg.get('danmu_webhook_api_key', '') }}" placeholder="用于 Emby/Jellyfin 回调鉴权">
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label small" for="drama_danmu_api_timeout_seconds">弹幕 API 超时秒数</label>
-                                <input type="number" min="3" max="120" step="1" class="form-control form-control-sm" id="drama_danmu_api_timeout_seconds" name="drama_danmu_api_timeout_seconds"
-                                    value="{{ danmu_cfg.get('danmu_api_timeout_seconds', 20) }}">
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label small" for="drama_danmu_webhook_cooldown_minutes">同一剧冷却分钟</label>
-                                <input type="number" min="0" max="43200" step="1" class="form-control form-control-sm" id="drama_danmu_webhook_cooldown_minutes" name="drama_danmu_webhook_cooldown_minutes"
-                                    value="{{ danmu_cfg.get('danmu_webhook_cooldown_minutes', 360) }}" placeholder="0 表示不冷却">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_trigger_detail_events">详情页触发事件（逗号分隔）</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_danmu_trigger_detail_events" name="drama_danmu_trigger_detail_events"
-                                    value="{{ danmu_cfg.get('danmu_trigger_detail_events', 'item.viewed,itemviewed,iteminfoviewed,detail.opened') }}"
-                                    placeholder="例如: item.viewed,ItemViewed">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_trigger_play_events">播放触发事件（逗号分隔）</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_danmu_trigger_play_events" name="drama_danmu_trigger_play_events"
-                                    value="{{ danmu_cfg.get('danmu_trigger_play_events', 'playback.start,playbackstart,playbackstarted,PlaybackStart') }}"
-                                    placeholder="例如: playback.start,PlaybackStart">
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_tv_download_scope">电视剧下载范围</label>
-                                <select class="form-select form-select-sm" id="drama_danmu_tv_download_scope" name="drama_danmu_tv_download_scope">
-                                    <option value="all_seasons" {% if danmu_cfg.get('danmu_tv_download_scope', 'all_seasons') == 'all_seasons' %}selected{% endif %}>整剧逐季</option>
-                                    <option value="current_season" {% if danmu_cfg.get('danmu_tv_download_scope') == 'current_season' %}selected{% endif %}>仅当前季</option>
-                                    <option value="single_episode" {% if danmu_cfg.get('danmu_tv_download_scope') == 'single_episode' %}selected{% endif %}>仅当前集</option>
-                                </select>
-                                <div class="form-text">“仅当前集”依赖 webhook 提供季集号，建议主要用于播放事件。</div>
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_danmu_trigger_progress_events">进度触发事件（逗号分隔）</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_danmu_trigger_progress_events" name="drama_danmu_trigger_progress_events"
-                                    value="{{ danmu_cfg.get('danmu_trigger_progress_events', 'playback.progress,playbackprogress,progress') }}"
-                                    placeholder="例如: playback.progress,PlaybackProgress">
-                            </div>
-                            <div class="col-md-6 pt-1">
-                                <div class="form-check form-switch mt-3">
-                                    <input class="form-check-input" type="checkbox" id="drama_danmu_next_episode_enabled" name="drama_danmu_next_episode_enabled"
-                                        {% if danmu_cfg.get('danmu_next_episode_enabled') %}checked{% endif %}>
-                                    <label class="form-check-label small" for="drama_danmu_next_episode_enabled">开启播放进度阈值触发下一集弹幕预下载</label>
-                                </div>
-                                <div class="form-text">达到阈值后自动推断下一集（跨季自动衔接，最后一集会自动跳过）。</div>
-                            </div>
-                            <div class="col-md-3">
-                                <label class="form-label small" for="drama_danmu_next_episode_progress_percent">下一集触发阈值（%）</label>
-                                <input type="number" min="1" max="99" step="1" class="form-control form-control-sm" id="drama_danmu_next_episode_progress_percent" name="drama_danmu_next_episode_progress_percent"
-                                    value="{{ danmu_cfg.get('danmu_next_episode_progress_percent', 85) }}">
-                            </div>
-                            <div class="col-12">
-                                <label class="form-label small">排除媒体库</label>
-                                {% set danmu_excluded_list = danmu_cfg.get('danmu_excluded_library_ids', '').split(',') if danmu_cfg.get('danmu_excluded_library_ids') else [] %}
-                                {% if emby_libraries %}
-                                <div class="border rounded p-2 d-flex flex-wrap gap-3">
-                                    {% for library in emby_libraries %}
-                                    <div class="form-check">
-                                        <input class="form-check-input" type="checkbox" name="drama_danmu_excluded_library_id" id="danmuExcludeLibrary{{ loop.index }}" value="{{ library['id'] }}" {% if library['id'] in danmu_excluded_list %}checked{% endif %}>
-                                        <label class="form-check-label small" for="danmuExcludeLibrary{{ loop.index }}">{{ library['name'] }}</label>
+                        {% set danmu_excluded_list = danmu_cfg.get('danmu_excluded_library_ids', '').split(',') if danmu_cfg.get('danmu_excluded_library_ids') else [] %}
+                        {% set danmu_excluded_clean = danmu_excluded_list|reject('equalto', '')|list %}
+                        <div class="emby-field-group">
+                            <div class="emby-group-head"><i class="bi bi-plug"></i>核心接入与 Webhook</div>
+                            <div class="row g-2">
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="drama_danmu_api_enabled" name="drama_danmu_api_enabled"
+                                            {% if danmu_cfg.get('danmu_api_enabled') %}checked{% endif %}>
+                                        <label class="form-check-label small" for="drama_danmu_api_enabled">开启「详情页/播放」触发弹幕自动下载</label>
                                     </div>
-                                    {% endfor %}
                                 </div>
-                                {% else %}
-                                <div class="form-control form-control-sm text-muted">未读取到媒体库，请先检查 Emby 连接配置。</div>
-                                {% endif %}
-                                <div class="form-text">选中的媒体库不会因详情页、播放或播放进度事件触发弹幕下载。</div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_danmu_api_base_url">弹幕 API 地址</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_danmu_api_base_url" name="drama_danmu_api_base_url"
+                                        value="{{ danmu_cfg.get('danmu_api_base_url', '') }}" placeholder="http://127.0.0.1:7768">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_danmu_api_key">弹幕 API Key（外部控制）</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_danmu_api_key" name="drama_danmu_api_key"
+                                        value="{{ danmu_cfg.get('danmu_api_key', '') }}" placeholder="来自弹幕服务 外部控制 设置">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_danmu_webhook_api_key">Webhook 鉴权 Key（本项目）</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_danmu_webhook_api_key" name="drama_danmu_webhook_api_key"
+                                        value="{{ danmu_cfg.get('danmu_webhook_api_key', '') }}" placeholder="用于 Emby/Jellyfin 回调鉴权">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_danmu_tv_download_scope">电视剧下载范围</label>
+                                    <select class="form-select form-select-sm" id="drama_danmu_tv_download_scope" name="drama_danmu_tv_download_scope">
+                                        <option value="all_seasons" {% if danmu_cfg.get('danmu_tv_download_scope', 'all_seasons') == 'all_seasons' %}selected{% endif %}>整剧逐季</option>
+                                        <option value="current_season" {% if danmu_cfg.get('danmu_tv_download_scope') == 'current_season' %}selected{% endif %}>仅当前季</option>
+                                        <option value="single_episode" {% if danmu_cfg.get('danmu_tv_download_scope') == 'single_episode' %}selected{% endif %}>仅当前集</option>
+                                    </select>
+                                    <div class="form-text">“仅当前集”依赖 webhook 提供季集号，建议主要用于播放事件。</div>
+                                </div>
+                                {% set webhook_key = danmu_cfg.get('danmu_webhook_api_key', '') %}
+                                <div class="col-12">
+                                    <label class="form-label small">Webhook 接口地址（填到 Emby/Jellyfin）</label>
+                                    <div class="input-group input-group-sm mb-2">
+                                        <span class="input-group-text">Emby</span>
+                                        <input type="text" class="form-control" id="danmuWebhookEmbyUrl"
+                                            value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='emby') }}{% if webhook_key %}?api_key={{ webhook_key }}{% endif %}" readonly>
+                                        <button type="button" class="btn btn-outline-secondary" data-copy-target="danmuWebhookEmbyUrl">
+                                            <i class="bi bi-clipboard me-1"></i>复制
+                                        </button>
+                                    </div>
+                                    <div class="input-group input-group-sm">
+                                        <span class="input-group-text">Jellyfin</span>
+                                        <input type="text" class="form-control" id="danmuWebhookJellyfinUrl"
+                                            value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='jellyfin') }}{% if webhook_key %}?api_key={{ webhook_key }}{% endif %}" readonly>
+                                        <button type="button" class="btn btn-outline-secondary" data-copy-target="danmuWebhookJellyfinUrl">
+                                            <i class="bi bi-clipboard me-1"></i>复制
+                                        </button>
+                                    </div>
+                                    <div class="form-text">建议在媒体服务器中勾选“详情页查看 / 播放开始 / 播放进度”相关事件；若事件名不同，可在下方高级设置中自定义。</div>
+                                </div>
                             </div>
-                            {% set webhook_key = danmu_cfg.get('danmu_webhook_api_key', '') %}
-                            <div class="col-12">
-                                <label class="form-label small">Webhook 接口地址（填到 Emby/Jellyfin）</label>
-                                <input type="text" class="form-control form-control-sm mb-2"
-                                    value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='emby') }}{% if webhook_key %}?api_key={{ webhook_key }}{% endif %}" readonly>
-                                <input type="text" class="form-control form-control-sm"
-                                    value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='jellyfin') }}{% if webhook_key %}?api_key={{ webhook_key }}{% endif %}" readonly>
-                                <div class="form-text">建议在媒体服务器中勾选“详情页查看 / 播放开始 / 播放进度”相关事件；若事件名不同，可在上方自定义触发事件。</div>
-                            </div>
+                        </div>
+                        <div class="emby-field-group">
+                            <details class="emby-advanced is-group">
+                                <summary>
+                                    <i class="bi bi-sliders2"></i>预下载、排除库与触发事件高级设置
+                                    {% if danmu_cfg.get('danmu_next_episode_enabled') %}<span class="emby-tag-on">下一集预下载</span>{% endif %}
+                                    {% if danmu_excluded_clean %}<span class="emby-tag-on">排除 {{ danmu_excluded_clean|length }} 库</span>{% endif %}
+                                </summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-md-6 pt-1">
+                                        <div class="form-check form-switch mt-2">
+                                            <input class="form-check-input" type="checkbox" id="drama_danmu_next_episode_enabled" name="drama_danmu_next_episode_enabled"
+                                                {% if danmu_cfg.get('danmu_next_episode_enabled') %}checked{% endif %}>
+                                            <label class="form-check-label small" for="drama_danmu_next_episode_enabled">开启播放进度阈值触发下一集弹幕预下载</label>
+                                        </div>
+                                        <div class="form-text">达到阈值后自动推断下一集（跨季自动衔接，最后一集会自动跳过）。</div>
+                                    </div>
+                                    <div class="col-md-2">
+                                        <label class="form-label small" for="drama_danmu_next_episode_progress_percent">触发阈值（%）</label>
+                                        <input type="number" min="1" max="99" step="1" class="form-control form-control-sm" id="drama_danmu_next_episode_progress_percent" name="drama_danmu_next_episode_progress_percent"
+                                            value="{{ danmu_cfg.get('danmu_next_episode_progress_percent', 85) }}">
+                                    </div>
+                                    <div class="col-md-2">
+                                        <label class="form-label small" for="drama_danmu_api_timeout_seconds">超时秒数</label>
+                                        <input type="number" min="3" max="120" step="1" class="form-control form-control-sm" id="drama_danmu_api_timeout_seconds" name="drama_danmu_api_timeout_seconds"
+                                            value="{{ danmu_cfg.get('danmu_api_timeout_seconds', 20) }}">
+                                    </div>
+                                    <div class="col-md-2">
+                                        <label class="form-label small" for="drama_danmu_webhook_cooldown_minutes">冷却分钟</label>
+                                        <input type="number" min="0" max="43200" step="1" class="form-control form-control-sm" id="drama_danmu_webhook_cooldown_minutes" name="drama_danmu_webhook_cooldown_minutes"
+                                            value="{{ danmu_cfg.get('danmu_webhook_cooldown_minutes', 360) }}" placeholder="0 表示不冷却">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small" for="drama_danmu_trigger_detail_events">详情页触发事件</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_danmu_trigger_detail_events" name="drama_danmu_trigger_detail_events"
+                                            value="{{ danmu_cfg.get('danmu_trigger_detail_events', 'item.viewed,itemviewed,iteminfoviewed,detail.opened') }}"
+                                            placeholder="例如: item.viewed,ItemViewed">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small" for="drama_danmu_trigger_play_events">播放触发事件</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_danmu_trigger_play_events" name="drama_danmu_trigger_play_events"
+                                            value="{{ danmu_cfg.get('danmu_trigger_play_events', 'playback.start,playbackstart,playbackstarted,PlaybackStart') }}"
+                                            placeholder="例如: playback.start,PlaybackStart">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label small" for="drama_danmu_trigger_progress_events">进度触发事件</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_danmu_trigger_progress_events" name="drama_danmu_trigger_progress_events"
+                                            value="{{ danmu_cfg.get('danmu_trigger_progress_events', 'playback.progress,playbackprogress,progress') }}"
+                                            placeholder="例如: playback.progress,PlaybackProgress">
+                                    </div>
+                                    <div class="col-12">
+                                        <label class="form-label small">排除媒体库</label>
+                                        {% if emby_libraries %}
+                                        <input type="hidden" name="drama_danmu_excluded_library_scope_present" value="1">
+                                        <div class="border rounded p-2 d-flex flex-wrap gap-3">
+                                            {% for library in emby_libraries %}
+                                            <div class="form-check">
+                                                <input class="form-check-input" type="checkbox" name="drama_danmu_excluded_library_id" id="danmuExcludeLibrary{{ loop.index }}" value="{{ library['id'] }}" {% if library['id'] in danmu_excluded_clean %}checked{% endif %}>
+                                                <label class="form-check-label small" for="danmuExcludeLibrary{{ loop.index }}">{{ library['name'] }}</label>
+                                            </div>
+                                            {% endfor %}
+                                        </div>
+                                        {% else %}
+                                        <div class="form-control form-control-sm text-muted">未读取到媒体库（保存时会保留既有排除配置），请先检查 Emby 连接。</div>
+                                        {% endif %}
+                                        <div class="form-text">选中的媒体库不会因详情页、播放或播放进度事件触发弹幕下载。</div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                         <div class="text-end mt-3">
                             <button type="submit" class="btn btn-primary btn-sm">
@@ -1071,7 +1115,7 @@
                             </button>
                             <button type="submit" class="btn btn-outline-success btn-sm" form="embyGapFillSettingsForm"
                                 name="gap_fill_submit_action" value="run_emby_gap_fill"
-                                onclick="return confirm('确认保存当前配置并立即执行 Emby 自动查漏补缺吗？');">
+                                data-confirm-text="确认保存当前配置并立即执行 Emby 自动查漏补缺吗？">
                                 <i class="bi bi-collection-play me-1"></i>立即补缺
                             </button>
                             {% endif %}
@@ -1080,166 +1124,199 @@
                     <form method="post" action="{{ url_for('emby_manage') }}" id="embyGapFillSettingsForm">
                         <input type="hidden" name="action" value="update_emby_gap_fill_settings">
                         <input type="hidden" name="drama_emby_gap_fill_form_present" value="1">
-                        <div class="form-check mb-3">
-                            <input class="form-check-input" type="checkbox" id="drama_emby_gap_fill_enabled" name="drama_emby_gap_fill_enabled"
-                                {% if emby_gap_enabled %}checked{% endif %}>
-                            <label class="form-check-label small" for="drama_emby_gap_fill_enabled">开启 Emby 自动查漏补缺</label>
-                        </div>
-                        <div class="row g-2">
-                            <div class="col-md-6">
-                                <label class="form-label small">查漏媒体库</label>
-                                <div class="btn-group w-100">
-                                    <button class="btn btn-outline-secondary btn-sm dropdown-toggle text-start" type="button"
-                                        data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
-                                        <i class="bi bi-collection me-1"></i>
-                                        <span id="embyGapFillLibraryLabel">{% if gap_fill_library_ids|length == 1 %}{{ (gap_fill_libraries|selectattr('id', 'equalto', gap_fill_library_ids[0])|map(attribute='name')|first) or '已选 1 个媒体库' }}{% elif gap_fill_library_ids %}已选 {{ gap_fill_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}</span>
-                                    </button>
-                                    <div class="dropdown-menu w-100 emby-library-menu">
-                                    {% if gap_fill_libraries %}
-                                        <input type="hidden" name="drama_emby_gap_fill_library_scope_present" value="1">
-                                        <div class="small fw-semibold text-muted px-2 mb-1">选择查漏媒体库</div>
-                                        {% for library in gap_fill_libraries %}
-                                        <label class="emby-library-option">
-                                            <input class="form-check-input" type="checkbox" name="drama_emby_gap_fill_library_id"
-                                                value="{{ library['id'] }}" data-library-name="{{ library['name'] }}"
-                                                {% if library['id'] in gap_fill_library_ids %}checked{% endif %}>
-                                            <span>{{ library['name'] }}{% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}{% if library.get('locations') %}<small class="d-block text-muted">{{ library['locations']|join('，') }}</small>{% endif %}</span>
-                                        </label>
+                        {% set emby_gap_resource_provider = emby_cfg.get('resource_provider', 'self_service') %}
+                        {% set emby_ignore_lines = (emby_cfg.get('ignore_list', '') or '').splitlines()|map('trim')|reject('equalto', '')|list %}
+                        <div class="emby-field-group">
+                            <div class="emby-group-head"><i class="bi bi-sliders"></i>核心查漏配置</div>
+                            <div class="form-check form-switch mb-2">
+                                <input class="form-check-input" type="checkbox" id="drama_emby_gap_fill_enabled" name="drama_emby_gap_fill_enabled"
+                                    {% if emby_gap_enabled %}checked{% endif %}>
+                                <label class="form-check-label small fw-semibold" for="drama_emby_gap_fill_enabled">开启 Emby 自动查漏补缺</label>
+                            </div>
+                            <div class="row g-2">
+                                <div class="col-md-6">
+                                    <label class="form-label small">查漏媒体库</label>
+                                    <div class="btn-group w-100" data-emby-library-picker="embyGapFillLibraryLabel">
+                                        <button class="btn btn-outline-secondary btn-sm dropdown-toggle text-start" type="button"
+                                            data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                                            <i class="bi bi-collection me-1"></i>
+                                            <span id="embyGapFillLibraryLabel">{% if gap_fill_library_ids|length == 1 %}{{ (gap_fill_libraries|selectattr('id', 'equalto', gap_fill_library_ids[0])|map(attribute='name')|first) or '已选 1 个媒体库' }}{% elif gap_fill_library_ids %}已选 {{ gap_fill_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}</span>
+                                        </button>
+                                        <div class="dropdown-menu w-100 emby-library-menu">
+                                        {% if gap_fill_libraries %}
+                                            <input type="hidden" name="drama_emby_gap_fill_library_scope_present" value="1">
+                                            <div class="small fw-semibold text-muted px-2 mb-1">选择查漏媒体库</div>
+                                            {% for library in gap_fill_libraries %}
+                                            <label class="emby-library-option">
+                                                <input class="form-check-input" type="checkbox" name="drama_emby_gap_fill_library_id"
+                                                    value="{{ library['id'] }}" data-library-name="{{ library['name'] }}"
+                                                    {% if library['id'] in gap_fill_library_ids %}checked{% endif %}>
+                                                <span>{{ library['name'] }}{% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}{% if library.get('locations') %}<small class="d-block text-muted">{{ library['locations']|join('，') }}</small>{% endif %}</span>
+                                            </label>
+                                            {% endfor %}
+                                            <div class="dropdown-divider"></div>
+                                            <div class="small text-muted px-2">不勾选时扫描全部媒体库。</div>
+                                        {% else %}
+                                            <div class="emby-library-empty">未读取到媒体库，请检查 Emby 连接。</div>
+                                        {% endif %}
+                                        </div>
+                                    </div>
+                                    <div class="form-text">选择后请保存配置；不勾选表示全部媒体库。</div>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_emby_resource_provider">补缺资源库</label>
+                                    <select class="form-select form-select-sm" id="drama_emby_resource_provider" name="drama_emby_resource_provider">
+                                        <option value="self_service" {% if emby_gap_resource_provider == 'self_service' %}selected{% endif %}>跟随自助观影配置</option>
+                                        <option value="hdhive" {% if emby_gap_resource_provider == 'hdhive' %}selected{% endif %}>影巢</option>
+                                        <option value="moviepilot" {% if emby_gap_resource_provider == 'moviepilot' %}selected{% endif %}>MoviePilot 搜索下载</option>
+                                    </select>
+                                </div>
+                                <div class="col-12">
+                                    <label class="form-label small" for="drama_emby_path_prefixes">入库比对路径白名单</label>
+                                    <div class="d-flex flex-wrap gap-1 mb-2" role="group" aria-label="快捷指定网盘（可多选）">
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" data-emby-prefix-preset="" aria-pressed="false">全部网盘</button>
+                                        {% if duplicate_source_rules %}
+                                        {% for rule in duplicate_source_rules %}
+                                        <button type="button" class="btn btn-outline-secondary btn-sm" data-emby-prefix-preset="{{ rule.path }}" aria-pressed="false">{{ rule.label }}</button>
                                         {% endfor %}
-                                        <div class="dropdown-divider"></div>
-                                        <div class="small text-muted px-2">不勾选时扫描全部媒体库。</div>
-                                    {% else %}
-                                        <div class="emby-library-empty">未读取到媒体库，请检查 Emby 连接。</div>
-                                    {% endif %}
+                                        {% endif %}
+                                    </div>
+                                    <input type="text" class="form-control form-control-sm" id="drama_emby_path_prefixes" name="drama_emby_path_prefixes"
+                                        value="{{ emby_cfg.get('path_prefixes', '') }}" placeholder="留空不过滤；按 Emby 里看到的真实路径填，如 /media/115open/">
+                                    <div class="form-text">支持多选网盘，再点一次取消；留空表示统计全部网盘。只统计文件路径以此前缀开头的剧集/电影（同步生效于追剧配置、追剧日历与查漏补缺）。{% set gap_libs_with_loc = gap_fill_libraries|selectattr('locations')|list %}{% if gap_libs_with_loc %}<br>各媒体库实际路径：{% for lib in gap_libs_with_loc %}{{ lib['name'] }} = {{ lib['locations']|join('，') }}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}</div>
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_emby_auto_sync_interval_minutes">扫描间隔分钟</label>
+                                    <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_auto_sync_interval_minutes" name="drama_emby_auto_sync_interval_minutes"
+                                        value="{{ emby_cfg.get('auto_sync_interval_minutes', 360) }}">
+                                </div>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_emby_auto_sync_cron_expr">Cron 表达式</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_emby_auto_sync_cron_expr" name="drama_emby_auto_sync_cron_expr"
+                                        value="{{ emby_cfg.get('auto_sync_cron_expr', '') }}" placeholder="15 */6 * * *">
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-check mt-1">
+                                        <input class="form-check-input" type="checkbox" id="drama_emby_only_aired" name="drama_emby_only_aired"
+                                            {% if emby_gap_only_aired %}checked{% endif %}>
+                                        <label class="form-check-label small" for="drama_emby_only_aired">仅处理已播出的缺失剧集</label>
                                     </div>
                                 </div>
-                                <div class="form-text">选择后请保存配置；不勾选表示全部媒体库。</div>
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_emby_resource_provider">补缺资源库</label>
-                                {% set emby_gap_resource_provider = emby_cfg.get('resource_provider', 'self_service') %}
-                                <select class="form-select form-select-sm" id="drama_emby_resource_provider" name="drama_emby_resource_provider">
-                                    <option value="self_service" {% if emby_gap_resource_provider == 'self_service' %}selected{% endif %}>跟随自助观影配置</option>
-                                    <option value="hdhive" {% if emby_gap_resource_provider == 'hdhive' %}selected{% endif %}>影巢</option>
-                                    <option value="moviepilot" {% if emby_gap_resource_provider == 'moviepilot' %}selected{% endif %}>MoviePilot 搜索下载</option>
-                                </select>
-                            </div>
-                            <div class="col-md-6">
-                                <label class="form-label small" for="drama_emby_notify_user_ids">运行通知用户</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_notify_user_ids" name="drama_emby_notify_user_ids"
-                                    value="{{ emby_cfg.get('notify_user_ids', '') }}" placeholder="留空复用自助观影通知用户">
-                            </div>
-                            <div class="col-12">
-                                <label class="form-label small" for="drama_emby_path_prefixes">入库比对路径白名单</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_path_prefixes" name="drama_emby_path_prefixes"
-                                    value="{{ emby_cfg.get('path_prefixes', '') }}" placeholder="留空不过滤；按 Emby 里看到的真实路径填，如 /media/115open/">
-                                <div class="form-text">只统计文件路径以此前缀开头的剧集/电影（Emby 把多网盘合并成同一部剧时，避免光鸭等其它盘的集数被算作已入库）。多个前缀用逗号分隔；前缀不匹配时会自动按最后一段目录名整段匹配，兼容 Emby 挂载根与本机不同。{% set gap_libs_with_loc = gap_fill_libraries|selectattr('locations')|list %}{% if gap_libs_with_loc %}<br>各媒体库实际路径：{% for lib in gap_libs_with_loc %}{{ lib['name'] }} = {{ lib['locations']|join('，') }}{% if not loop.last %}；{% endif %}{% endfor %}{% endif %}</div>
-                            </div>
-                            <div class="col-12">
-                                <label class="form-label small" for="drama_emby_ignore_list">忽略名单</label>
-                                <textarea class="form-control form-control-sm" id="drama_emby_ignore_list" name="drama_emby_ignore_list" rows="3"
-                                    placeholder="每行一条，例如：series-1 或 Slow Horses:S03">{{ emby_cfg.get('ignore_list', '') }}</textarea>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_auto_sync_interval_minutes">扫描间隔分钟</label>
-                                <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_auto_sync_interval_minutes" name="drama_emby_auto_sync_interval_minutes"
-                                    value="{{ emby_cfg.get('auto_sync_interval_minutes', 360) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_auto_sync_cron_expr">Cron 表达式</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_auto_sync_cron_expr" name="drama_emby_auto_sync_cron_expr"
-                                    value="{{ emby_cfg.get('auto_sync_cron_expr', '') }}" placeholder="15 */6 * * *">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_max_series">扫描剧集上限</label>
-                                {% set emby_max_series_value = emby_cfg.get('max_series', 0) %}
-                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_emby_max_series" name="drama_emby_max_series"
-                                    value="{{ '' if (emby_max_series_value|string) in ['0', ''] else emby_max_series_value }}" placeholder="0 表示全部">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_series_workers">查漏并发数</label>
-                                <input type="number" min="1" max="12" step="1" class="form-control form-control-sm" id="drama_emby_series_workers" name="drama_emby_series_workers"
-                                    value="{{ emby_cfg.get('series_workers', 6) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_max_missing_requests">单次提交上限</label>
-                                <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_max_missing_requests" name="drama_emby_max_missing_requests"
-                                    value="{{ emby_cfg.get('max_missing_requests', 3) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_request_cooldown_hours">同季冷却小时</label>
-                                <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_emby_request_cooldown_hours" name="drama_emby_request_cooldown_hours"
-                                    value="{{ emby_cfg.get('request_cooldown_hours', 24) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_max_torrent_size_gb">MP 单次下载大小上限（GB）</label>
-                                <input type="number" min="1" max="1000" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_max_torrent_size_gb" name="drama_emby_moviepilot_max_torrent_size_gb"
-                                    value="{{ emby_cfg.get('moviepilot_max_torrent_size_gb', 50) }}">
-                                <div class="form-text">MP 每轮最多提交 1 个补缺项；整季包大小未知或总下载超过此值时不自动下载。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_downloader">MP 下载器</label>
-                                {% set emby_mp_downloader = emby_cfg.get('moviepilot_downloader', '') %}
-                                <select class="form-select form-select-sm" id="drama_emby_moviepilot_downloader" name="drama_emby_moviepilot_downloader">
-                                    <option value="__default__" {% if emby_mp_downloader == '__default__' %}selected{% endif %}>跟随 MP 默认下载器</option>
-                                    <option value="" {% if not emby_mp_downloader %}selected{% endif %}>不指定（跟随种子站点下载器）</option>
-                                    {% if emby_mp_downloader and emby_mp_downloader != '__default__' %}
-                                    <option value="{{ emby_mp_downloader }}" selected>{{ emby_mp_downloader }}</option>
-                                    {% endif %}
-                                </select>
-                                <div class="form-text">MP 搜索到的种子自带「站点下载器」，不指定时补缺会落到它上面；选「跟随 MP 默认下载器」可强制走 MP 的默认下载器，也可直接指定某个下载器实例。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_save_path">MP 补缺下载目录</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_moviepilot_save_path" name="drama_emby_moviepilot_save_path"
-                                    value="{{ emby_cfg.get('moviepilot_save_path', '') }}" placeholder="留空使用 MP 默认目录，如：/downloads/补缺">
-                                <div class="form-text">补缺下载在下载器中的保存目录（随提交传给 MP 的 save_path），留空则不干预、走 MP 默认。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_min_seeders">MP 最低做种数</label>
-                                <input type="number" min="0" max="100000" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_seeders" name="drama_emby_moviepilot_min_seeders"
-                                    value="{{ emby_cfg.get('moviepilot_min_seeders', 0) }}">
-                                <div class="form-text">做种数低于该值的资源不参与挑选（0 表示不过滤），避免抓到没人做种的死种。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_prefer_keywords">MP 版本偏好关键词</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_moviepilot_prefer_keywords" name="drama_emby_moviepilot_prefer_keywords"
-                                    value="{{ emby_cfg.get('moviepilot_prefer_keywords', '') }}" placeholder="如：1080p, WEB-DL, BluRay">
-                                <div class="form-text">逗号分隔，越靠前越优先；命中资源标题/描述的版本优先入选，留空则不干预。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_min_speed_kbps">MP 低速换种阈值（KB/s）</label>
-                                <input type="number" min="0" max="1048576" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_speed_kbps" name="drama_emby_moviepilot_min_speed_kbps"
-                                    value="{{ emby_cfg.get('moviepilot_min_speed_kbps', 0) }}">
-                                <div class="form-text">补缺下载速度持续低于该值时自动删种并换选做种更多的候选（0 表示关闭）。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_stall_grace_minutes">低速宽限（分钟）</label>
-                                <input type="number" min="1" max="1440" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_stall_grace_minutes" name="drama_emby_moviepilot_stall_grace_minutes"
-                                    value="{{ emby_cfg.get('moviepilot_stall_grace_minutes', 30) }}">
-                                <div class="form-text">速度需持续低于阈值满该时长才触发换种，避免误伤临时慢速。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-4">
-                                <label class="form-label small" for="drama_emby_moviepilot_max_swaps">最多换种次数</label>
-                                <input type="number" min="0" max="10" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_max_swaps" name="drama_emby_moviepilot_max_swaps"
-                                    value="{{ emby_cfg.get('moviepilot_max_swaps', 2) }}">
-                                <div class="form-text">同一缺集最多自动换种次数，用尽后放弃并等下轮查漏重新发现。</div>
                             </div>
                         </div>
-                        <div class="form-check mt-3">
-                            <input class="form-check-input" type="checkbox" id="drama_emby_only_aired" name="drama_emby_only_aired"
-                                {% if emby_gap_only_aired %}checked{% endif %}>
-                            <label class="form-check-label small" for="drama_emby_only_aired">仅处理已播出的缺失剧集</label>
+
+                        <div class="emby-field-group">
+                            <details class="emby-advanced is-group" id="embyGapMpAdvanced" {% if emby_gap_resource_provider == 'moviepilot' %}open{% endif %}>
+                                <summary>
+                                    <i class="bi bi-cloud-download"></i>MoviePilot 补缺与换种参数
+                                    {% if emby_gap_resource_provider == 'moviepilot' %}<span class="emby-tag-on">当前使用 MP</span>{% elif emby_cfg.get('moviepilot_downloader') or emby_cfg.get('moviepilot_save_path') or emby_cfg.get('moviepilot_min_speed_kbps') %}<span class="emby-tag-on">已配置</span>{% endif %}
+                                </summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_max_torrent_size_gb">MP 单次下载大小上限（GB）</label>
+                                        <input type="number" min="1" max="1000" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_max_torrent_size_gb" name="drama_emby_moviepilot_max_torrent_size_gb"
+                                            value="{{ emby_cfg.get('moviepilot_max_torrent_size_gb', 50) }}">
+                                        <div class="form-text">MP 每轮最多提交 1 个补缺项；超限时不自动下载。</div>
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_downloader">MP 下载器</label>
+                                        {% set emby_mp_downloader = emby_cfg.get('moviepilot_downloader', '') %}
+                                        <select class="form-select form-select-sm" id="drama_emby_moviepilot_downloader" name="drama_emby_moviepilot_downloader">
+                                            <option value="__default__" {% if emby_mp_downloader == '__default__' %}selected{% endif %}>跟随 MP 默认下载器</option>
+                                            <option value="" {% if not emby_mp_downloader %}selected{% endif %}>不指定（跟随种子站点下载器）</option>
+                                            {% if emby_mp_downloader and emby_mp_downloader != '__default__' %}
+                                            <option value="{{ emby_mp_downloader }}" selected>{{ emby_mp_downloader }}</option>
+                                            {% endif %}
+                                        </select>
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_save_path">MP 补缺下载目录</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_emby_moviepilot_save_path" name="drama_emby_moviepilot_save_path"
+                                            value="{{ emby_cfg.get('moviepilot_save_path', '') }}" placeholder="留空使用 MP 默认目录">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_min_seeders">MP 最低做种数</label>
+                                        <input type="number" min="0" max="100000" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_seeders" name="drama_emby_moviepilot_min_seeders"
+                                            value="{{ emby_cfg.get('moviepilot_min_seeders', 0) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_prefer_keywords">MP 版本偏好关键词</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_emby_moviepilot_prefer_keywords" name="drama_emby_moviepilot_prefer_keywords"
+                                            value="{{ emby_cfg.get('moviepilot_prefer_keywords', '') }}" placeholder="如：1080p, WEB-DL, BluRay">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_min_speed_kbps">低速换种阈值（KB/s）</label>
+                                        <input type="number" min="0" max="1048576" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_min_speed_kbps" name="drama_emby_moviepilot_min_speed_kbps"
+                                            value="{{ emby_cfg.get('moviepilot_min_speed_kbps', 0) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_stall_grace_minutes">低速宽限（分钟）</label>
+                                        <input type="number" min="1" max="1440" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_stall_grace_minutes" name="drama_emby_moviepilot_stall_grace_minutes"
+                                            value="{{ emby_cfg.get('moviepilot_stall_grace_minutes', 30) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_moviepilot_max_swaps">最多换种次数</label>
+                                        <input type="number" min="0" max="10" step="1" class="form-control form-control-sm" id="drama_emby_moviepilot_max_swaps" name="drama_emby_moviepilot_max_swaps"
+                                            value="{{ emby_cfg.get('moviepilot_max_swaps', 2) }}">
+                                    </div>
+                                </div>
+                            </details>
                         </div>
-                        <div class="form-check mt-2">
-                            <input class="form-check-input" type="checkbox" id="drama_emby_strict_missing_markers_only" name="drama_emby_strict_missing_markers_only"
-                                {% if emby_gap_strict_missing_markers_only %}checked{% endif %}>
-                            <label class="form-check-label small" for="drama_emby_strict_missing_markers_only">严格模式：仅认 Emby 明确缺失标记</label>
-                            <div class="form-text small text-warning">
-                                <i class="bi bi-exclamation-triangle me-1"></i>
-                                新版 Emby（4.9 及以上）已移除「缺失剧集」标记，开启本项后将无法发现任何缺集（扫出 0 集）。仅在旧版 Emby 且已在媒体库/用户两处开启缺失剧集时使用。
-                            </div>
+
+                        <div class="emby-field-group">
+                            <details class="emby-advanced is-group">
+                                <summary>
+                                    <i class="bi bi-shield-exclamation"></i>高级限制、忽略名单与严格模式
+                                    {% if emby_ignore_lines %}<span class="emby-tag-on">忽略 {{ emby_ignore_lines|length }} 项</span>{% endif %}
+                                    {% if emby_gap_strict_missing_markers_only %}<span class="emby-tag-on">严格模式</span>{% endif %}
+                                </summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-12">
+                                        <label class="form-label small" for="drama_emby_ignore_list">忽略名单</label>
+                                        <textarea class="form-control form-control-sm" id="drama_emby_ignore_list" name="drama_emby_ignore_list" rows="3"
+                                            placeholder="每行一条，例如：series-1 或 Slow Horses:S03">{{ emby_cfg.get('ignore_list', '') }}</textarea>
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_notify_user_ids">运行通知用户</label>
+                                        <input type="text" class="form-control form-control-sm" id="drama_emby_notify_user_ids" name="drama_emby_notify_user_ids"
+                                            value="{{ emby_cfg.get('notify_user_ids', '') }}" placeholder="留空复用自助观影通知用户">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_max_series">扫描剧集上限</label>
+                                        {% set emby_max_series_value = emby_cfg.get('max_series', 0) %}
+                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_emby_max_series" name="drama_emby_max_series"
+                                            value="{{ '' if (emby_max_series_value|string) in ['0', ''] else emby_max_series_value }}" placeholder="0 表示全部">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_series_workers">查漏并发数</label>
+                                        <input type="number" min="1" max="12" step="1" class="form-control form-control-sm" id="drama_emby_series_workers" name="drama_emby_series_workers"
+                                            value="{{ emby_cfg.get('series_workers', 6) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_max_missing_requests">单次提交上限</label>
+                                        <input type="number" min="1" step="1" class="form-control form-control-sm" id="drama_emby_max_missing_requests" name="drama_emby_max_missing_requests"
+                                            value="{{ emby_cfg.get('max_missing_requests', 3) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-4">
+                                        <label class="form-label small" for="drama_emby_request_cooldown_hours">同季冷却小时</label>
+                                        <input type="number" min="0" step="1" class="form-control form-control-sm" id="drama_emby_request_cooldown_hours" name="drama_emby_request_cooldown_hours"
+                                            value="{{ emby_cfg.get('request_cooldown_hours', 24) }}">
+                                    </div>
+                                    <div class="col-12">
+                                        <div class="form-check mt-1">
+                                            <input class="form-check-input" type="checkbox" id="drama_emby_strict_missing_markers_only" name="drama_emby_strict_missing_markers_only"
+                                                {% if emby_gap_strict_missing_markers_only %}checked{% endif %}>
+                                            <label class="form-check-label small" for="drama_emby_strict_missing_markers_only">严格模式：仅认 Emby 明确缺失标记</label>
+                                            <div class="form-text small text-warning">
+                                                <i class="bi bi-exclamation-triangle me-1"></i>
+                                                新版 Emby（4.9 及以上）已移除「缺失剧集」标记，开启本项后将无法发现任何缺集（扫出 0 集）。仅在旧版 Emby 且已在媒体库/用户两处开启缺失剧集时使用。
+                                            </div>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
+
                         <div class="text-end mt-3">
                             <button type="submit" class="btn btn-primary btn-sm">
                                 <i class="bi bi-save me-1"></i>保存查漏补缺配置
@@ -1274,14 +1351,15 @@
                             <a class="small" href="{{ url_for('emby_manage', tab='gap_fill', show_cooldown=1) }}">显示冷却中（{{ hidden_cooldown_count }}）</a>
                             {% endif %}
                         </div>
-                        <div class="list-group list-group-flush border rounded" style="max-height: 420px; overflow:auto;">
+                        <input type="search" class="form-control form-control-sm mb-2" id="embyGapMissingSearch" placeholder="按剧名筛选缺失列表…" aria-label="筛选缺失列表">
+                        <div class="list-group list-group-flush border rounded emby-missing-list" id="embyGapMissingList">
                             {% for item in missing_items %}
-                            <div class="list-group-item">
+                            <div class="list-group-item" data-missing-title="{{ (item.get('title', '未知剧集') ~ ' ' ~ item.get('season_label', ''))|lower }}">
                                 <div class="fw-semibold small">{{ item.get('title', '未知剧集') }}</div>
                                 <div class="text-muted small">
                                     {{ item.get('season_label', '') }} · 缺 {{ item.get('missing_episodes', 0) }} 集{% if item.get('missing_episode_label') %}（{{ item.get('missing_episode_label') }}）{% endif %}{% if item.get('cooldown_active') %} · 冷却中 {{ item.get('cooldown_remaining_hours', 0) }}h{% endif %}
                                 </div>
-                                <form action="{{ url_for('emby_manage') }}" method="POST" class="mt-2">
+                                <form action="{{ url_for('emby_manage') }}" method="POST" class="mt-2" {% if not item.get('cooldown_active') %}data-confirm-text="确认提交 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 的补缺申请吗？"{% endif %}>
                                     <input type="hidden" name="action" value="submit_emby_gap_item">
                                     <input type="hidden" name="emby_series_id" value="{{ item.get('series_id', '') }}">
                                     <input type="hidden" name="emby_title" value="{{ item.get('title', '') }}">
@@ -1290,18 +1368,18 @@
                                     <input type="hidden" name="emby_season_label" value="{{ item.get('season_label', '') }}">
                                     <input type="hidden" name="emby_missing_episodes" value="{{ item.get('missing_episodes', 0) }}">
                                     <input type="hidden" name="emby_missing_episode_numbers" value="{{ (item.get('missing_episode_numbers') or [])|join(',') }}">
-                                    <button type="submit" class="btn btn-outline-primary btn-sm w-100" {% if item.get('cooldown_active') %}disabled{% else %}onclick="return confirm('确认提交 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 的补缺申请吗？');"{% endif %}>
+                                    <button type="submit" class="btn btn-outline-primary btn-sm w-100" {% if item.get('cooldown_active') %}disabled{% endif %}>
                                         {% if item.get('cooldown_active') %}冷却中{% else %}提交补缺{% endif %}
                                     </button>
                                 </form>
                                 {% if item.get('cooldown_active') %}
-                                <form action="{{ url_for('emby_manage') }}" method="POST" class="mt-1">
+                                <form action="{{ url_for('emby_manage') }}" method="POST" class="mt-1" data-confirm-text="确认清除 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 的冷却状态吗？清除后可立即重新提交补缺。">
                                     <input type="hidden" name="action" value="clear_emby_gap_cooldown">
                                     <input type="hidden" name="emby_series_id" value="{{ item.get('series_id', '') }}">
                                     <input type="hidden" name="emby_title" value="{{ item.get('title', '') }}">
                                     <input type="hidden" name="emby_season" value="{{ item.get('season', '') }}">
                                     <input type="hidden" name="emby_season_label" value="{{ item.get('season_label', '') }}">
-                                    <button type="submit" class="btn btn-outline-warning btn-sm w-100" onclick="return confirm('确认清除 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 的冷却状态吗？清除后可立即重新提交补缺。');">清除冷却</button>
+                                    <button type="submit" class="btn btn-outline-warning btn-sm w-100">清除冷却</button>
                                 </form>
                                 {% endif %}
                             </div>
@@ -1329,9 +1407,9 @@
                         <div class="role-localization-actions">
                             <form method="post" action="{{ url_for('emby_manage') }}" class="role-localization-run-form" id="roleLocalizationRunForm">
                                 <input type="hidden" name="action" value="run_emby_role_localization">
-                                <div class="btn-group">
+                                <div class="btn-group" data-emby-library-picker="roleRunLibraryLabel" data-empty-label="选择库">
                                     <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
-                                        <i class="bi bi-collection me-1"></i>选择库
+                                        <i class="bi bi-collection me-1"></i><span id="roleRunLibraryLabel">选择库</span>
                                     </button>
                                     <div class="dropdown-menu dropdown-menu-end emby-library-menu">
                                         <div class="small fw-semibold text-muted px-2 mb-1">角色中文化媒体库</div>
@@ -1356,14 +1434,14 @@
                                     <option value="incremental" selected>增量模式</option>
                                     <option value="full">全量模式</option>
                                 </select>
-                                <button type="submit" class="btn btn-outline-primary btn-sm" onclick="return confirm('确认调用 AI 中文化 Emby 角色名并写回元数据吗？');">
+                                <button type="submit" class="btn btn-outline-primary btn-sm" data-confirm-text="确认调用 AI 中文化 Emby 角色名并写回元数据吗？">
                                     <i class="bi bi-translate me-1"></i>开始中文化
                                 </button>
                             </form>
                             {% if role_localization_state.get('running') %}
-                            <form method="post" action="{{ url_for('emby_manage') }}" class="role-localization-stop-form">
+                            <form method="post" action="{{ url_for('emby_manage') }}" class="role-localization-stop-form" data-confirm-text="确认停止当前角色中文化任务吗？">
                                 <input type="hidden" name="action" value="stop_emby_role_localization">
-                                <button type="submit" class="btn btn-outline-danger btn-sm" onclick="return confirm('确认停止当前角色中文化任务吗？');">
+                                <button type="submit" class="btn btn-outline-danger btn-sm">
                                     <i class="bi bi-stop-circle me-1"></i>停止
                                 </button>
                             </form>
@@ -1372,111 +1450,121 @@
                     </div>
                     <form method="post" action="{{ url_for('emby_manage') }}" id="roleLocalizationSettingsForm">
                         <input type="hidden" name="action" value="update_emby_role_localization_settings">
-                        <div class="row g-2">
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_localization_max_items">扫描条目上限</label>
-                                <input type="number" min="0" max="10000" step="1" class="form-control form-control-sm" id="drama_emby_role_localization_max_items" name="drama_emby_role_localization_max_items"
-                                    value="{{ role_localization_cfg.get('max_items', 0) }}" placeholder="0 表示全部">
-                                <div class="form-text">0 表示扫描全部媒体条目；非 0 时最多 10000。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_item_delay_ms">条目间隔(ms)</label>
-                                <input type="number" min="0" max="3000" step="50" class="form-control form-control-sm" id="drama_emby_role_item_delay_ms" name="drama_emby_role_item_delay_ms"
-                                    value="{{ role_localization_cfg.get('item_delay_ms', 200) }}">
-                                <div class="form-text">默认 200ms；调大可降低 Emby 压力。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_ai_model">AI 模型</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_role_ai_model" name="drama_emby_role_ai_model"
-                                    value="{{ role_localization_cfg.get('ai_model', 'gpt-4o-mini') }}" placeholder="gpt-4o-mini">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_ai_timeout_seconds">AI 超时(秒)</label>
-                                <input type="number" min="5" max="180" step="1" class="form-control form-control-sm" id="drama_emby_role_ai_timeout_seconds" name="drama_emby_role_ai_timeout_seconds"
-                                    value="{{ role_localization_cfg.get('ai_timeout_seconds', 30) }}">
-                                <div class="form-text">单次请求超时，默认 30 秒。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_ai_retry_times">AI 重试次数</label>
-                                <input type="number" min="0" max="8" step="1" class="form-control form-control-sm" id="drama_emby_role_ai_retry_times" name="drama_emby_role_ai_retry_times"
-                                    value="{{ role_localization_cfg.get('ai_retry_times', 3) }}">
-                                <div class="form-text">请求失败后自动重试次数，默认 3。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_english_strategy">英文角色策略</label>
-                                <select class="form-select form-select-sm" id="drama_emby_role_english_strategy" name="drama_emby_role_english_strategy">
-                                    <option value="keep" {% if role_localization_cfg.get('english_role_strategy', 'keep') != 'ai_transliterate' %}selected{% endif %}>保留英文</option>
-                                    <option value="ai_transliterate" {% if role_localization_cfg.get('english_role_strategy') == 'ai_transliterate' %}selected{% endif %}>AI 音译中文</option>
-                                </select>
-                                <div class="form-text">开启后要求 AI 把英文角色名转成中文音译。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_prefix_mode">角色前缀</label>
-                                <select class="form-select form-select-sm" id="drama_emby_role_prefix_mode" name="drama_emby_role_prefix_mode">
-                                    <option value="with_prefix" {% if role_localization_cfg.get('role_prefix_mode', 'with_prefix') != 'none' %}selected{% endif %}>加“饰”</option>
-                                    <option value="none" {% if role_localization_cfg.get('role_prefix_mode') == 'none' %}selected{% endif %}>不加“饰”</option>
-                                </select>
-                                <div class="form-text">控制写回格式，例如“饰 张三”或“张三”。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_ai_base_url">AI Base URL</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_role_ai_base_url" name="drama_emby_role_ai_base_url"
-                                    value="{{ role_localization_cfg.get('ai_base_url', '') }}" placeholder="默认 https://api.openai.com/v1">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_ai_api_key">AI API Key</label>
-                                <input type="password" class="form-control form-control-sm" id="drama_emby_role_ai_api_key" name="drama_emby_role_ai_api_key"
-                                    value="{{ role_localization_cfg.get('ai_api_key', '') }}" placeholder="也可用 OPENAI_API_KEY">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_ai_skip_tls_verify">忽略 AI 接口证书校验</label>
-                                <div class="form-check form-switch mt-1">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="drama_emby_role_ai_skip_tls_verify" name="drama_emby_role_ai_skip_tls_verify" {% if role_localization_cfg.get('ai_skip_tls_verify') %}checked{% endif %}>
-                                    <label class="form-check-label small" for="drama_emby_role_ai_skip_tls_verify">自签证书时开启</label>
+                        {% set auto_excluded_ids = role_localization_cfg.get('auto_excluded_library_ids', '') %}
+                        {% set auto_excluded_list = (auto_excluded_ids.split(',') if auto_excluded_ids else [])|reject('equalto', '')|list %}
+                        <div class="emby-field-group">
+                            <div class="emby-group-head"><i class="bi bi-cpu"></i>AI 接口与翻译策略</div>
+                            <div class="row g-2">
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_emby_role_ai_base_url">AI Base URL</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_emby_role_ai_base_url" name="drama_emby_role_ai_base_url"
+                                        value="{{ role_localization_cfg.get('ai_base_url', '') }}" placeholder="默认 https://api.openai.com/v1">
                                 </div>
-                                <div class="form-text">AI 接口用自签/不受信任证书时开启，否则会报 <code>certificate verify failed</code>。</div>
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_auto_enabled">入库自动中文化</label>
-                                <div class="form-check form-switch mt-1">
-                                    <input class="form-check-input" type="checkbox" role="switch" id="drama_emby_role_auto_enabled" name="drama_emby_role_auto_enabled" {% if role_localization_cfg.get('auto_enabled') %}checked{% endif %}>
-                                    <label class="form-check-label small" for="drama_emby_role_auto_enabled">新片入库后自动执行</label>
+                                <div class="col-md-6">
+                                    <label class="form-label small" for="drama_emby_role_ai_api_key">AI API Key</label>
+                                    <input type="password" class="form-control form-control-sm" id="drama_emby_role_ai_api_key" name="drama_emby_role_ai_api_key"
+                                        value="{{ role_localization_cfg.get('ai_api_key', '') }}" placeholder="也可用 OPENAI_API_KEY">
                                 </div>
-                                <div class="form-text">启用后只处理新检测到的入库条目。</div>
+                                <div class="col-md-4">
+                                    <label class="form-label small" for="drama_emby_role_ai_model">AI 模型</label>
+                                    <input type="text" class="form-control form-control-sm" id="drama_emby_role_ai_model" name="drama_emby_role_ai_model"
+                                        value="{{ role_localization_cfg.get('ai_model', 'gpt-4o-mini') }}" placeholder="gpt-4o-mini">
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label small" for="drama_emby_role_english_strategy">英文角色策略</label>
+                                    <select class="form-select form-select-sm" id="drama_emby_role_english_strategy" name="drama_emby_role_english_strategy">
+                                        <option value="keep" {% if role_localization_cfg.get('english_role_strategy', 'keep') != 'ai_transliterate' %}selected{% endif %}>保留英文</option>
+                                        <option value="ai_transliterate" {% if role_localization_cfg.get('english_role_strategy') == 'ai_transliterate' %}selected{% endif %}>AI 音译中文</option>
+                                    </select>
+                                </div>
+                                <div class="col-md-4">
+                                    <label class="form-label small" for="drama_emby_role_prefix_mode">角色前缀</label>
+                                    <select class="form-select form-select-sm" id="drama_emby_role_prefix_mode" name="drama_emby_role_prefix_mode">
+                                        <option value="with_prefix" {% if role_localization_cfg.get('role_prefix_mode', 'with_prefix') != 'none' %}selected{% endif %}>加“饰”</option>
+                                        <option value="none" {% if role_localization_cfg.get('role_prefix_mode') == 'none' %}selected{% endif %}>不加“饰”</option>
+                                    </select>
+                                </div>
                             </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_auto_interval_minutes">检测间隔分钟</label>
-                                <input type="number" min="1" max="1440" step="1" class="form-control form-control-sm" id="drama_emby_role_auto_interval_minutes" name="drama_emby_role_auto_interval_minutes"
-                                    value="{{ role_localization_cfg.get('auto_interval_minutes', 5) }}">
-                            </div>
-                            <div class="col-md-6 col-xl-3">
-                                <label class="form-label small" for="drama_emby_role_auto_recent_limit">最近条目检测数</label>
-                                <input type="number" min="5" max="200" step="1" class="form-control form-control-sm" id="drama_emby_role_auto_recent_limit" name="drama_emby_role_auto_recent_limit"
-                                    value="{{ role_localization_cfg.get('auto_recent_limit', 30) }}">
-                            </div>
-                            <div class="col-md-12 col-xl-6">
-                                <label class="form-label small">自动中文化排除库</label>
-                                <div class="btn-group w-100">
-                                    <button class="btn btn-outline-secondary btn-sm dropdown-toggle text-start" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
-                                        <i class="bi bi-funnel me-1"></i>选择要排除的媒体库
-                                    </button>
-                                    <div class="dropdown-menu w-100 emby-library-menu">
-                                        {% set auto_excluded_ids = role_localization_cfg.get('auto_excluded_library_ids', '') %}
-                                        {% set auto_excluded_list = auto_excluded_ids.split(',') if auto_excluded_ids else [] %}
-                                        {% if emby_libraries %}
-                                            {% for library in emby_libraries %}
-                                            <label class="emby-library-option">
-                                                <input class="form-check-input" type="checkbox" name="drama_emby_role_auto_excluded_library_id" value="{{ library['id'] }}" {% if library['id'] in auto_excluded_list %}checked{% endif %}>
-                                                <span>{{ library['name'] }}{% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}</span>
-                                            </label>
-                                            {% endfor %}
-                                        {% else %}
-                                            <div class="small text-muted px-2">当前无法读取媒体库，稍后重试。</div>
-                                        {% endif %}
+                        </div>
+                        <div class="emby-field-group">
+                            <div class="emby-group-head"><i class="bi bi-magic"></i>新片入库自动中文化</div>
+                            <div class="row g-2">
+                                <div class="col-md-6 col-xl-3">
+                                    <div class="form-check form-switch mt-2">
+                                        <input class="form-check-input" type="checkbox" role="switch" id="drama_emby_role_auto_enabled" name="drama_emby_role_auto_enabled" {% if role_localization_cfg.get('auto_enabled') %}checked{% endif %}>
+                                        <label class="form-check-label small" for="drama_emby_role_auto_enabled">新片入库后自动执行</label>
                                     </div>
                                 </div>
-                                <div class="form-text">仅对“入库自动中文化”生效；手动任务不受影响。</div>
+                                <div class="col-md-6 col-xl-3">
+                                    <label class="form-label small" for="drama_emby_role_auto_interval_minutes">检测间隔分钟</label>
+                                    <input type="number" min="1" max="1440" step="1" class="form-control form-control-sm" id="drama_emby_role_auto_interval_minutes" name="drama_emby_role_auto_interval_minutes"
+                                        value="{{ role_localization_cfg.get('auto_interval_minutes', 5) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-3">
+                                    <label class="form-label small" for="drama_emby_role_auto_recent_limit">最近条目检测数</label>
+                                    <input type="number" min="5" max="200" step="1" class="form-control form-control-sm" id="drama_emby_role_auto_recent_limit" name="drama_emby_role_auto_recent_limit"
+                                        value="{{ role_localization_cfg.get('auto_recent_limit', 30) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-3">
+                                    <label class="form-label small">自动排除库</label>
+                                    <div class="btn-group w-100" data-emby-library-picker="roleAutoExcludedLabel" data-empty-label="不排除" data-count-prefix="已排除 " data-count-suffix=" 库">
+                                        <button class="btn btn-outline-secondary btn-sm dropdown-toggle text-start" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
+                                            <i class="bi bi-funnel me-1"></i><span id="roleAutoExcludedLabel">{% if auto_excluded_list %}已排除 {{ auto_excluded_list|length }} 库{% else %}不排除{% endif %}</span>
+                                        </button>
+                                        <div class="dropdown-menu dropdown-menu-end w-100 emby-library-menu">
+                                            {% if emby_libraries %}
+                                                <input type="hidden" name="drama_emby_role_auto_excluded_library_scope_present" value="1">
+                                                {% for library in emby_libraries %}
+                                                <label class="emby-library-option">
+                                                    <input class="form-check-input" type="checkbox" name="drama_emby_role_auto_excluded_library_id" value="{{ library['id'] }}" {% if library['id'] in auto_excluded_list %}checked{% endif %}>
+                                                    <span>{{ library['name'] }}{% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}</span>
+                                                </label>
+                                                {% endfor %}
+                                            {% else %}
+                                                <div class="small text-muted px-2">当前无法读取媒体库（保存时保留既有排除配置）。</div>
+                                            {% endif %}
+                                        </div>
+                                    </div>
+                                </div>
                             </div>
+                        </div>
+                        <div class="emby-field-group">
+                            <details class="emby-advanced is-group">
+                                <summary>
+                                    <i class="bi bi-speedometer"></i>扫描限速与连接调优
+                                    {% if role_localization_cfg.get('ai_skip_tls_verify') %}<span class="emby-tag-on">忽略证书校验</span>{% endif %}
+                                    {% if role_localization_cfg.get('max_items', 0) %}<span class="emby-tag-on">上限 {{ role_localization_cfg.get('max_items') }}</span>{% endif %}
+                                </summary>
+                                <div class="row g-2 mt-1">
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_role_localization_max_items">扫描条目上限</label>
+                                        <input type="number" min="0" max="10000" step="1" class="form-control form-control-sm" id="drama_emby_role_localization_max_items" name="drama_emby_role_localization_max_items"
+                                            value="{{ role_localization_cfg.get('max_items', 0) }}" placeholder="0 表示全部">
+                                        <div class="form-text">0 表示扫描全部；非 0 最多 10000。</div>
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_role_item_delay_ms">条目间隔(ms)</label>
+                                        <input type="number" min="0" max="3000" step="50" class="form-control form-control-sm" id="drama_emby_role_item_delay_ms" name="drama_emby_role_item_delay_ms"
+                                            value="{{ role_localization_cfg.get('item_delay_ms', 200) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_role_ai_timeout_seconds">AI 超时(秒)</label>
+                                        <input type="number" min="5" max="180" step="1" class="form-control form-control-sm" id="drama_emby_role_ai_timeout_seconds" name="drama_emby_role_ai_timeout_seconds"
+                                            value="{{ role_localization_cfg.get('ai_timeout_seconds', 30) }}">
+                                    </div>
+                                    <div class="col-md-6 col-xl-3">
+                                        <label class="form-label small" for="drama_emby_role_ai_retry_times">AI 重试次数</label>
+                                        <input type="number" min="0" max="8" step="1" class="form-control form-control-sm" id="drama_emby_role_ai_retry_times" name="drama_emby_role_ai_retry_times"
+                                            value="{{ role_localization_cfg.get('ai_retry_times', 3) }}">
+                                    </div>
+                                    <div class="col-12">
+                                        <div class="form-check form-switch mt-1">
+                                            <input class="form-check-input" type="checkbox" role="switch" id="drama_emby_role_ai_skip_tls_verify" name="drama_emby_role_ai_skip_tls_verify" {% if role_localization_cfg.get('ai_skip_tls_verify') %}checked{% endif %}>
+                                            <label class="form-check-label small" for="drama_emby_role_ai_skip_tls_verify">忽略 AI 接口 TLS 证书校验（自签证书时开启）</label>
+                                        </div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                         <div class="d-flex flex-column flex-md-row align-items-md-center justify-content-between gap-2 mt-3">
                             <div class="role-ai-test-result" id="roleLocalizationAiTestResult" role="status" aria-live="polite"></div>
@@ -1484,9 +1572,9 @@
                                 <button type="button" class="btn btn-outline-secondary btn-sm" id="roleLocalizationAiTestBtn">
                                     <i class="bi bi-cpu me-1"></i>测试 AI 翻译
                                 </button>
-                            <button type="submit" class="btn btn-primary btn-sm">
-                                <i class="bi bi-save me-1"></i>保存角色中文化配置
-                            </button>
+                                <button type="submit" class="btn btn-primary btn-sm">
+                                    <i class="bi bi-save me-1"></i>保存角色中文化配置
+                                </button>
                             </div>
                         </div>
                     </form>
@@ -1500,11 +1588,11 @@
                     <div class="table-responsive mt-3">
                         <table class="table table-sm align-middle mb-0">
                             <tbody>
-                                <tr><th class="text-muted">状态</th><td>{{ '运行中' if role_localization_state.get('running') else (role_localization_state.get('last_status') or '空闲') }}</td></tr>
-                                <tr><th class="text-muted">说明</th><td>{{ role_localization_state.get('last_message') or '暂无执行记录' }}</td></tr>
+                                <tr><th class="text-muted">状态</th><td id="roleLocalizationLiveStatus">{{ '运行中' if role_localization_state.get('running') else (role_localization_state.get('last_status') or '空闲') }}</td></tr>
+                                <tr><th class="text-muted">说明</th><td id="roleLocalizationLiveMessage">{{ role_localization_state.get('last_message') or '暂无执行记录' }}</td></tr>
                                 <tr><th class="text-muted">上次运行</th><td>{{ role_localization_state.get('last_run_at') or '-' }}</td></tr>
                                 <tr><th class="text-muted">模式</th><td>{{ '全量模式' if role_summary.get('mode') == 'full' else '增量模式' }}</td></tr>
-                                <tr><th class="text-muted">统计</th><td>扫描 {{ role_summary.get('scanned', 0) or 0 }}，更新 {{ role_summary.get('updated_items', 0) or 0 }}，角色 {{ role_summary.get('translated_roles', 0) or 0 }}</td></tr>
+                                <tr><th class="text-muted">统计</th><td id="roleLocalizationLiveSummary">扫描 {{ role_summary.get('scanned', 0) or 0 }}，更新 {{ role_summary.get('updated_items', 0) or 0 }}，角色 {{ role_summary.get('translated_roles', 0) or 0 }}</td></tr>
                                 <tr><th class="text-muted">失败列表</th><td>{{ role_failures | length }} 个{% if role_summary.get('failure_list_added') %} · 新增 {{ role_summary.get('failure_list_added') }}{% endif %}{% if role_summary.get('failure_list_cleared') %} · 清理 {{ role_summary.get('failure_list_cleared') }}{% endif %}</td></tr>
                                 <tr><th class="text-muted">自动入库</th><td>{{ '已启用' if role_auto.get('enabled') else '未启用' }}{% if role_auto.get('next_check_at') %} · 下次 {{ role_auto.get('next_check_at') }}{% endif %}</td></tr>
                                 <tr><th class="text-muted">自动说明</th><td>{{ role_auto.get('last_message') or '-' }}</td></tr>
@@ -1513,15 +1601,15 @@
                     </div>
                     {% if role_failures %}
                     <div class="d-flex gap-2 mt-3">
-                        <form method="post" action="{{ url_for('emby_manage') }}" class="flex-fill">
+                        <form method="post" action="{{ url_for('emby_manage') }}" class="flex-fill" data-confirm-text="确认重试失败列表中的角色中文化条目吗？">
                             <input type="hidden" name="action" value="run_emby_role_localization_failures">
-                            <button type="submit" class="btn btn-outline-primary btn-sm w-100" onclick="return confirm('确认重试失败列表中的角色中文化条目吗？');">
+                            <button type="submit" class="btn btn-outline-primary btn-sm w-100">
                                 <i class="bi bi-arrow-repeat me-1"></i>重试失败列表
                             </button>
                         </form>
-                        <form method="post" action="{{ url_for('emby_manage') }}">
+                        <form method="post" action="{{ url_for('emby_manage') }}" data-confirm-text="确认清空角色中文化失败列表吗？">
                             <input type="hidden" name="action" value="clear_emby_role_localization_failures">
-                            <button type="submit" class="btn btn-outline-danger btn-sm" onclick="return confirm('确认清空角色中文化失败列表吗？');">
+                            <button type="submit" class="btn btn-outline-danger btn-sm">
                                 <i class="bi bi-trash me-1"></i>清空
                             </button>
                         </form>
@@ -1571,9 +1659,9 @@
                 <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2 flex-wrap" id="embyScanForm" data-emby-scan-form>
                     <input type="hidden" name="action" value="scan_duplicates">
                     <input type="hidden" name="tab" value="low_rating">
-                    <div class="btn-group">
+                    <div class="btn-group" data-emby-library-picker="embyLowRatingLibraryLabel" data-empty-label="全部媒体库" data-count-suffix=" 个媒体库">
                         <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside">
-                            <i class="bi bi-collection me-1"></i>{% if selected_duplicate_library_ids %}{{ selected_duplicate_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}
+                            <i class="bi bi-collection me-1"></i><span id="embyLowRatingLibraryLabel">{% if selected_duplicate_library_ids %}{{ selected_duplicate_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}</span>
                         </button>
                         <div class="dropdown-menu dropdown-menu-end emby-library-menu">
                             <div class="small fw-semibold text-muted px-2 mb-1">筛选媒体库</div>
@@ -1608,9 +1696,20 @@
             </div>
             <div class="alert {% if delete_auth_configured %}alert-success{% else %}alert-warning{% endif %} mt-3 mb-0 py-2 small">
                 {% if delete_auth_configured %}
-                <i class="bi bi-shield-check me-1"></i>已配置 Emby 用户删除认证，可以删除筛选结果中的媒体。
+                <i class="bi bi-shield-check me-1"></i>已配置 Emby 用户删除认证（{{ delete_user_name or '已配置用户' }}），可以删除筛选结果中的媒体。
                 {% else %}
-                <i class="bi bi-shield-exclamation me-1"></i>删除前请先在“媒体整理”页配置 Emby 用户名和密码，保存后才能删除媒体。
+                <div class="d-flex flex-column flex-xl-row justify-content-between align-items-xl-center gap-2">
+                    <span><i class="bi bi-shield-exclamation me-1"></i>删除前请先配置 Emby 用户名和密码获取删除 Token。</span>
+                    <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex flex-column flex-md-row gap-2">
+                        <input type="hidden" name="action" value="save_emby_delete_auth">
+                        <input type="hidden" name="tab" value="low_rating">
+                        <input type="text" class="form-control form-control-sm" name="emby_delete_username" placeholder="Emby 用户名" autocomplete="username" required>
+                        <input type="password" class="form-control form-control-sm" name="emby_delete_password" placeholder="Emby 密码" autocomplete="current-password" required>
+                        <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap">
+                            <i class="bi bi-key me-1"></i>保存认证
+                        </button>
+                    </form>
+                </div>
                 {% endif %}
             </div>
             {% if duplicate_scan_error %}<div class="alert alert-warning mt-3 mb-0">{{ duplicate_scan_error }}</div>{% endif %}
@@ -1638,7 +1737,7 @@
                     <thead><tr><th style="width:2rem;"></th><th>媒体</th><th>类型</th><th>年份</th><th>社区评分</th><th>影评人评分</th><th>路径</th><th class="text-end">操作</th></tr></thead>
                     <tbody>
                     {% for item in duplicate_groups %}
-                    <tr>
+                    <tr data-emby-version-row>
                         <td><input class="form-check-input" type="checkbox" form="embyLowRatingBulkDeleteForm" name="selected_version" value='{{ {"action": "item", "item_id": item.id, "label": item.name}|tojson }}' data-low-rating-checkbox {% if not delete_auth_configured %}disabled{% endif %}></td>
                         <td>
                             <div class="d-flex align-items-center gap-2">
@@ -1706,10 +1805,9 @@
 	                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2" id="embyScanForm" data-emby-scan-form>
                     <input type="hidden" name="action" value="scan_duplicates">
                     <input type="hidden" name="tab" value="{{ active_tab }}">
-                    <div class="btn-group">
+                    <div class="btn-group" data-emby-library-picker="embyDupLibraryLabel" data-empty-label="全部媒体库" data-count-suffix=" 个媒体库">
                         <button class="btn btn-outline-secondary btn-sm dropdown-toggle" type="button" data-bs-toggle="dropdown" data-bs-auto-close="outside" aria-expanded="false">
-                            <i class="bi bi-collection me-1"></i>
-                            {% if selected_duplicate_library_ids %}{{ selected_duplicate_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}
+                            <i class="bi bi-collection me-1"></i><span id="embyDupLibraryLabel">{% if selected_duplicate_library_ids %}{{ selected_duplicate_library_ids|length }} 个媒体库{% else %}全部媒体库{% endif %}</span>
                         </button>
                         <div class="dropdown-menu dropdown-menu-end emby-library-menu">
                             <div class="small fw-semibold text-muted px-2 mb-1">扫描媒体库</div>
@@ -1760,7 +1858,7 @@
                     </button>
                 </form>
                 {% if duplicate_scan_status == 'running' %}
-                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2">
+                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2" data-confirm-text="确认停止当前 Emby 扫描吗？">
                     <input type="hidden" name="action" value="stop_emby_scan">
                     <input type="hidden" name="tab" value="{{ active_tab }}">
                     <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode or '' }}">
@@ -1787,7 +1885,7 @@
                     <input type="hidden" name="organize_audio_codec" value="{{ organize_filter.audio_codec or '' }}">
                     <input type="hidden" name="organize_container" value="{{ organize_filter.container or '' }}">
                     {% endif %}
-                    <button type="submit" class="btn btn-outline-danger btn-sm" onclick="return confirm('确认停止当前 Emby 扫描吗？');">
+                    <button type="submit" class="btn btn-outline-danger btn-sm">
                         <i class="bi bi-stop-circle me-1"></i>停止
                     </button>
                 </form>
@@ -1812,16 +1910,27 @@
             </div>
 
             <div class="alert {% if delete_auth_configured %}alert-success{% else %}alert-warning{% endif %} mt-3 mb-0">
+                {% if delete_auth_configured %}
+                <div class="d-flex flex-column flex-md-row justify-content-between align-items-md-center gap-2">
+                    <div class="small"><i class="bi bi-shield-check me-1"></i><strong>删除认证已就绪</strong>：当前使用 Emby 用户 Token（{{ delete_user_name or '已配置用户' }}）。</div>
+                    <details class="emby-auth-collapse">
+                        <summary class="btn btn-sm btn-outline-secondary py-0 px-2">更换认证</summary>
+                        <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex flex-column flex-md-row gap-2 mt-2">
+                            <input type="hidden" name="action" value="save_emby_delete_auth">
+                            <input type="hidden" name="tab" value="{{ active_tab }}">
+                            <input type="text" class="form-control form-control-sm" name="emby_delete_username" placeholder="Emby 用户名" autocomplete="username" required>
+                            <input type="password" class="form-control form-control-sm" name="emby_delete_password" placeholder="Emby 密码" autocomplete="current-password" required>
+                            <button type="submit" class="btn btn-sm btn-outline-primary text-nowrap">
+                                <i class="bi bi-key me-1"></i>保存认证
+                            </button>
+                        </form>
+                    </details>
+                </div>
+                {% else %}
                 <div class="d-flex flex-column flex-xl-row justify-content-between gap-2">
                     <div>
                         <div class="fw-bold">🔐 删除认证</div>
-                        <div class="small">
-                            {% if delete_auth_configured %}
-                            已使用 Emby 用户 Token 删除：{{ delete_user_name or '已配置用户' }}。
-                            {% else %}
-                            删除需要 Emby 用户 AccessToken；API Key 通常只能查库，不能可靠触发删除/神医插件。
-                            {% endif %}
-                        </div>
+                        <div class="small">删除需要 Emby 用户 AccessToken；API Key 通常只能查库，不能可靠触发删除/神医插件。</div>
                     </div>
                     <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex flex-column flex-md-row gap-2">
                         <input type="hidden" name="action" value="save_emby_delete_auth">
@@ -1833,6 +1942,7 @@
                         </button>
                     </form>
                 </div>
+                {% endif %}
             </div>
 
 	            {% if duplicate_scan_error %}
@@ -1974,14 +2084,19 @@
                     <div class="small text-muted">
                         已选 <span class="fw-bold text-danger" id="embySelectedVersionCount">0</span> 个版本
                     </div>
-                    <button type="submit" class="btn btn-outline-danger btn-sm" id="embyBulkDeleteButton" disabled>
-                        <i class="bi bi-trash me-1"></i>批量删除所选
-                    </button>
+                    <div class="d-flex align-items-center gap-2 flex-wrap">
+                        <input type="search" class="form-control form-control-sm emby-dup-search" id="embyDuplicateSearch" placeholder="按片名/剧名快速搜索…" aria-label="搜索结果组">
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupExpandAll">全部展开</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupCollapseAll">全部收起</button>
+                        <button type="submit" class="btn btn-outline-danger btn-sm" id="embyBulkDeleteButton" disabled>
+                            <i class="bi bi-trash me-1"></i>批量删除所选
+                        </button>
+                    </div>
                 </div>
             </form>
 	            <div class="accordion mt-3" id="embyDuplicateAccordion">
                 {% for group in duplicate_groups %}
-                <div class="accordion-item">
+                <div class="accordion-item" data-emby-group-title="{{ (group['title'] or '')|lower }}">
                     <h2 class="accordion-header" id="dupHeading{{ loop.index }}">
                         <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#dupCollapse{{ loop.index }}" aria-expanded="false" aria-controls="dupCollapse{{ loop.index }}">
                             <span class="fw-bold me-2">{{ group['title'] }}</span>
@@ -1998,7 +2113,7 @@
                             </span>
                         </button>
                     </h2>
-	                    <div id="dupCollapse{{ loop.index }}" class="accordion-collapse collapse" aria-labelledby="dupHeading{{ loop.index }}" data-bs-parent="#embyDuplicateAccordion">
+	                    <div id="dupCollapse{{ loop.index }}" class="accordion-collapse collapse" aria-labelledby="dupHeading{{ loop.index }}">
 	                        <div class="accordion-body">
 	                            <div class="d-flex justify-content-between align-items-center gap-2 mb-2 flex-wrap">
 	                                <div class="d-flex gap-2 align-items-center flex-wrap">
@@ -2165,8 +2280,11 @@
 <script id="embyManageBootData" type="application/json">
 {{ {
   "initialRunning": (scheduler_state.get('running', False) if active_tab == 'gap_fill' else False),
+  "roleLocalizationRunning": (role_localization_state.get('running', False) if (active_tab == 'role_localization' and role_localization_state is defined and role_localization_state) else False),
   "gapFillStatusUrl": url_for('emby_gap_fill_status'),
+  "roleLocalizationStatusUrl": url_for('api_emby_role_localization_status'),
   "roleLocalizationTestAiUrl": url_for('api_test_emby_role_localization_ai'),
+  "testConnectionUrl": url_for('api_emby_test_connection'),
   "activeTab": active_tab,
   "duplicateScanState": duplicate_scan_state or {},
   "embyManageUrl": url_for('emby_manage'),

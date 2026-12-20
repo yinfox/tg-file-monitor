@@ -885,6 +885,9 @@ document.addEventListener('DOMContentLoaded', () => {
             try {
                 const payload = await postFormJson(form);
                 const removed = removeVersionRow(findVersionRowForForm(form));
+                if (removed && typeof updateLowRatingBulkState === 'function') {
+                    updateLowRatingBulkState();
+                }
                 const successMessage = payload.message || '已删除版本';
                 showInlineStatus(
                     removed ? successMessage : `${successMessage} 请刷新列表确认。`,
@@ -3130,4 +3133,253 @@ document.addEventListener('DOMContentLoaded', () => {
     };
     openPosterProtection();
     window.addEventListener('hashchange', openPosterProtection);
+})();
+
+// 入库比对路径白名单快捷预设（全部网盘 / 多选 115 / 123 / 光鸭）
+(function () {
+    const input = document.getElementById('drama_emby_path_prefixes');
+    if (!input) return;
+    const buttons = Array.from(document.querySelectorAll('[data-emby-prefix-preset]'));
+    const normPrefix = (raw) => String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+    const parsePrefixes = (raw) => {
+        const seen = new Set();
+        const out = [];
+        String(raw || '').split(/[,，;\r\n]+/).forEach((part) => {
+            const cleaned = part.trim();
+            const norm = normPrefix(cleaned);
+            if (!norm || seen.has(norm)) return;
+            seen.add(norm);
+            out.push(cleaned);
+        });
+        return out;
+    };
+    const syncButtons = () => {
+        const currentNorms = new Set(parsePrefixes(input.value).map(normPrefix));
+        buttons.forEach((btn) => {
+            const raw = btn.getAttribute('data-emby-prefix-preset') || '';
+            const isActive = raw ? currentNorms.has(normPrefix(raw)) : currentNorms.size === 0;
+            btn.classList.toggle('active', isActive);
+            btn.classList.toggle('btn-primary', isActive);
+            btn.classList.toggle('btn-outline-secondary', !isActive);
+            btn.setAttribute('aria-pressed', String(isActive));
+        });
+    };
+    buttons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            const raw = (btn.getAttribute('data-emby-prefix-preset') || '').trim();
+            if (!raw) {
+                input.value = '';
+            } else {
+                const targetNorm = normPrefix(raw);
+                const items = parsePrefixes(input.value);
+                const idx = items.findIndex((item) => normPrefix(item) === targetNorm);
+                if (idx >= 0) {
+                    items.splice(idx, 1);
+                } else {
+                    items.push(raw);
+                }
+                input.value = items.join(', ');
+            }
+            syncButtons();
+            input.focus();
+        });
+    });
+    input.addEventListener('input', syncButtons);
+    syncButtons();
+})();
+
+// 通用表单提交确认委托（替代含动态变量的内联 onclick，避免含单引号剧名破坏 JS）
+document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (!(form instanceof HTMLFormElement)) return;
+    if (form.hasAttribute('data-emby-delete-form')) return;
+    const submitter = event.submitter;
+    const confirmText = (submitter && submitter.getAttribute('data-confirm-text'))
+        || form.getAttribute('data-confirm-text')
+        || '';
+    if (confirmText && !window.confirm(confirmText)) {
+        event.preventDefault();
+    }
+});
+
+// 通用媒体库多选下拉文案同步
+(() => {
+    document.querySelectorAll('[data-emby-library-picker]').forEach((picker) => {
+        const labelId = picker.getAttribute('data-emby-library-picker') || '';
+        const labelEl = labelId ? document.getElementById(labelId) : null;
+        const inputs = Array.from(picker.querySelectorAll('input[type="checkbox"]'));
+        if (!labelEl || !inputs.length) return;
+        const emptyLabel = picker.getAttribute('data-empty-label') || '全部媒体库';
+        const prefix = picker.getAttribute('data-count-prefix') || '';
+        const suffix = picker.getAttribute('data-count-suffix') || ' 个媒体库';
+        const sync = () => {
+            const count = inputs.filter((el) => el.checked).length;
+            if (!count) {
+                labelEl.textContent = emptyLabel;
+            } else if (count === 1 && !prefix && inputs[0].dataset.libraryName) {
+                const picked = inputs.find((el) => el.checked);
+                labelEl.textContent = picked?.dataset.libraryName || `已选 1${suffix}`;
+            } else {
+                labelEl.textContent = `${prefix}${count}${suffix}`;
+            }
+        };
+        inputs.forEach((el) => el.addEventListener('change', sync));
+        sync();
+    });
+})();
+
+// Emby 设置页：测试连接
+(() => {
+    const btn = document.getElementById('embyTestConnectionBtn');
+    const resultEl = document.getElementById('embyTestConnectionResult');
+    if (!btn || !resultEl) return;
+    btn.addEventListener('click', async () => {
+        const baseUrl = (document.getElementById('drama_emby_base_url')?.value || '').trim();
+        const apiKey = (document.getElementById('drama_emby_api_key')?.value || '').trim();
+        const userId = (document.getElementById('drama_emby_user_id')?.value || '').trim();
+        resultEl.className = 'emby-conn-result is-loading';
+        resultEl.textContent = '正在测试连接…';
+        btn.disabled = true;
+        try {
+            const response = await fetch(EMBY_BOOT.testConnectionUrl || '/api/emby/test_connection', {
+                method: 'POST',
+                headers: {
+                    'Content-Type': 'application/json',
+                    'Accept': 'application/json',
+                    'X-Requested-With': 'XMLHttpRequest',
+                },
+                body: JSON.stringify({ base_url: baseUrl, api_key: apiKey, user_id: userId }),
+            });
+            const data = await response.json().catch(() => ({}));
+            if (!response.ok || !data.success) {
+                throw new Error(data.message || `HTTP ${response.status}`);
+            }
+            resultEl.className = 'emby-conn-result is-success';
+            resultEl.textContent = data.message || '连接成功';
+        } catch (error) {
+            resultEl.className = 'emby-conn-result is-danger';
+            resultEl.textContent = String(error?.message || error);
+        } finally {
+            btn.disabled = false;
+        }
+    });
+})();
+
+// 查漏补缺：切换资源库自动展开 MP 参数折叠区 + 缺失列表实时搜索
+(() => {
+    const providerSelect = document.getElementById('drama_emby_resource_provider');
+    const mpDetails = document.getElementById('embyGapMpAdvanced');
+    if (providerSelect && mpDetails) {
+        providerSelect.addEventListener('change', () => {
+            if (providerSelect.value === 'moviepilot') {
+                mpDetails.open = true;
+            }
+        });
+    }
+    const missingSearch = document.getElementById('embyGapMissingSearch');
+    const missingList = document.getElementById('embyGapMissingList');
+    if (missingSearch && missingList) {
+        const items = Array.from(missingList.querySelectorAll('[data-missing-title]'));
+        missingSearch.addEventListener('input', () => {
+            const q = String(missingSearch.value || '').trim().toLowerCase();
+            items.forEach((item) => {
+                const text = item.getAttribute('data-missing-title') || '';
+                item.classList.toggle('d-none', Boolean(q) && !text.includes(q));
+            });
+        });
+    }
+})();
+
+// 角色中文化：任务运行中自动轮询状态
+(() => {
+    if (!EMBY_BOOT.roleLocalizationRunning) return;
+    const statusEl = document.getElementById('roleLocalizationLiveStatus');
+    const msgEl = document.getElementById('roleLocalizationLiveMessage');
+    const summaryEl = document.getElementById('roleLocalizationLiveSummary');
+    let polling = false;
+    let timer = null;
+    const tick = async () => {
+        if (polling) return;
+        polling = true;
+        try {
+            const resp = await fetch(EMBY_BOOT.roleLocalizationStatusUrl || '/api/emby/role_localization/status', {
+                headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+                cache: 'no-store',
+            });
+            const data = await resp.json().catch(() => ({}));
+            if (!resp.ok) return;
+            if (statusEl) statusEl.textContent = data.running ? '运行中' : (data.status || '空闲');
+            if (msgEl) msgEl.textContent = data.message || '暂无执行记录';
+            if (summaryEl && data.summary) {
+                summaryEl.textContent = `扫描 ${data.summary.scanned || 0}，更新 ${data.summary.updated_items || 0}，角色 ${data.summary.translated_roles || 0}`;
+            }
+            if (!data.running) {
+                if (timer) window.clearInterval(timer);
+                window.location.reload();
+            }
+        } catch (_) {
+            // 静默重试
+        } finally {
+            polling = false;
+        }
+    };
+    timer = window.setInterval(tick, 1500);
+    window.addEventListener('pagehide', () => {
+        if (timer) window.clearInterval(timer);
+    }, { once: true });
+})();
+
+// 弹幕下载：Webhook 地址一键复制
+(() => {
+    document.querySelectorAll('[data-copy-target]').forEach((btn) => {
+        btn.addEventListener('click', async () => {
+            const targetId = btn.getAttribute('data-copy-target') || '';
+            const input = targetId ? document.getElementById(targetId) : null;
+            if (!input) return;
+            const text = input.value || '';
+            try {
+                if (navigator.clipboard && navigator.clipboard.writeText) {
+                    await navigator.clipboard.writeText(text);
+                } else {
+                    input.select();
+                    document.execCommand('copy');
+                }
+                const orig = btn.innerHTML;
+                btn.innerHTML = '<i class="bi bi-check2 me-1"></i>已复制';
+                window.setTimeout(() => { btn.innerHTML = orig; }, 1600);
+            } catch (_) {
+                input.select();
+            }
+        });
+    });
+})();
+
+// 媒体去重 / 媒体整理：结果组快速搜索与全部展开/收起
+(() => {
+    const accordion = document.getElementById('embyDuplicateAccordion');
+    if (!accordion) return;
+    const searchInput = document.getElementById('embyDuplicateSearch');
+    const expandAllBtn = document.getElementById('embyDupExpandAll');
+    const collapseAllBtn = document.getElementById('embyDupCollapseAll');
+    if (searchInput) {
+        searchInput.addEventListener('input', () => {
+            const q = String(searchInput.value || '').trim().toLowerCase();
+            accordion.querySelectorAll('.accordion-item').forEach((item) => {
+                const title = item.getAttribute('data-emby-group-title') || '';
+                item.classList.toggle('d-none', Boolean(q) && !title.includes(q));
+            });
+        });
+    }
+    const toggleAll = (expand) => {
+        accordion.querySelectorAll('.accordion-collapse').forEach((collapseEl) => {
+            if (window.bootstrap?.Collapse) {
+                const inst = window.bootstrap.Collapse.getOrCreateInstance(collapseEl, { toggle: false });
+                if (expand) inst.show(); else inst.hide();
+            } else {
+                collapseEl.classList.toggle('show', expand);
+            }
+        });
+    };
+    expandAllBtn?.addEventListener('click', () => toggleAll(true));
+    collapseAllBtn?.addEventListener('click', () => toggleAll(false));
 })();

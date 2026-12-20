@@ -7,51 +7,35 @@
 {% endblock %}
 
 {% block content %}
-{% set group_order = config.get('group_order', []) %}
-{% set summary = namespace(group_count=0, forwarding_count=0) %}
-{% for g_name in group_order %}
-{% set g_list = config.restricted_channels | selectattr('group_name', 'equalto', g_name) | list %}
-{% if g_list %}
-{% set summary.group_count = summary.group_count + 1 %}
-{% endif %}
-{% endfor %}
-{% for entry in config.restricted_channels %}
-{% set entry_types = entry.monitor_types or [] %}
-{% if entry.keep_video_message or entry.force_forward_all or entry.forward_only or ('all' in entry_types) %}
-{% set summary.forwarding_count = summary.forwarding_count + 1 %}
-{% endif %}
-{% endfor %}
-{% set hdhive_enabled = config.get('hdhive_open_api_key') or config.get('hdhive_open_api_relay_token') or config.get('hdhive_symedia_bridge_enabled') %}
-{% set bot_token_ready = config.get('bot', {}).get('token') %}
 <div class="tg-rules-page">
     <div class="tg-config-topbar">
         <div class="p-3">
             <h3 class="tg-config-title"><i class="bi bi-gear-fill me-2"></i>Telegram 配置中心</h3>
             <div class="tg-config-chip-row">
-                <span class="tg-config-chip {% if hdhive_enabled %}is-on{% endif %}">HDHive</span>
-                <span class="tg-config-chip {% if bot_token_ready %}is-on{% endif %}">Bot Token</span>
+                <span class="tg-config-chip {% if tg_view.monitor_running %}is-on{% endif %}">监控{{ '运行中' if tg_view.monitor_running else '未启动' }}</span>
+                <span class="tg-config-chip {% if tg_view.hdhive_enabled %}is-on{% endif %}">HDHive</span>
+                <span class="tg-config-chip {% if tg_view.bot_token_ready %}is-on{% endif %}">Bot Token</span>
             </div>
-            {% set tg_metric_max = [config.restricted_channels | length, summary.group_count, summary.forwarding_count, 1] | max %}
             <div class="tg-config-metrics">
                 <div class="tg-config-metric">
-                    <div class="tg-config-metric-pie" style="--metric-percent: {{ ((config.restricted_channels | length) / tg_metric_max * 100) | round(1) }}%; --metric-accent: #496b86;">
-                        <div class="tg-config-metric-value">{{ config.restricted_channels | length }}</div>
+                    <div class="tg-config-metric-pie tg-rules-accent-primary" style="--metric-percent: {{ tg_view.total_pct }}%;">
+                        <div class="tg-config-metric-value">{{ tg_view.total_count }}</div>
                     </div>
                     <div class="min-w-0">
                         <div class="tg-config-metric-label" data-help-content="当前已经接入监控和转发流程的频道数量。">频道总数</div>
                     </div>
                 </div>
                 <div class="tg-config-metric">
-                    <div class="tg-config-metric-pie" style="--metric-percent: {{ (summary.group_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #0d9488;">
-                        <div class="tg-config-metric-value">{{ summary.group_count }}</div>
+                    <div class="tg-config-metric-pie tg-rules-accent-teal" style="--metric-percent: {{ tg_view.group_pct }}%;">
+                        <div class="tg-config-metric-value">{{ tg_view.group_count }}</div>
                     </div>
                     <div class="min-w-0">
                         <div class="tg-config-metric-label" data-help-content="按你现在的顺序整理出的有效频道分组。">分组数量</div>
                     </div>
                 </div>
                 <div class="tg-config-metric">
-                    <div class="tg-config-metric-pie" style="--metric-percent: {{ (summary.forwarding_count / tg_metric_max * 100) | round(1) }}%; --metric-accent: #ea580c;">
-                        <div class="tg-config-metric-value">{{ summary.forwarding_count }}</div>
+                    <div class="tg-config-metric-pie tg-rules-accent-orange" style="--metric-percent: {{ tg_view.forwarding_pct }}%;">
+                        <div class="tg-config-metric-value">{{ tg_view.forwarding_count }}</div>
                     </div>
                     <div class="min-w-0">
                         <div class="tg-config-metric-label" data-help-content="开启消息转发或全类型转发的频道任务数。">转发任务</div>
@@ -62,6 +46,7 @@
     </div>
 
     <div class="tg-config-nav">
+        <a href="{{ url_for('manage_config') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-arrow-left me-1"></i>配置中心</a>
         <a href="{{ url_for('manage_config') }}#section-editor" class="btn btn-outline-secondary btn-sm"><i class="bi bi-plus-circle me-1"></i>新增频道</a>
         <a href="/config/rules" class="btn btn-primary btn-sm"><i class="bi bi-sliders me-1"></i>规则</a>
         <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>日志</a>
@@ -71,14 +56,6 @@
         <div>
             <h2 class="tg-rules-title"><i class="bi bi-sliders"></i>全局过滤与清理规则</h2>
         </div>
-        <div class="tg-rules-actions">
-            <a href="{{ url_for('manage_config') }}" class="btn btn-outline-secondary btn-sm">
-                <i class="bi bi-arrow-left me-1"></i>配置中心
-            </a>
-            <a href="{{ url_for('monitor_log') }}" class="btn btn-outline-secondary btn-sm">
-                <i class="bi bi-journal-text me-1"></i>日志
-            </a>
-        </div>
     </div>
 
     <div class="tg-rules-grid">
@@ -86,7 +63,7 @@
             <div class="tg-rule-card-head">
                 <div>
                     <h3 class="tg-rule-card-title">文件名清理规则</h3>
-                    <p class="tg-rule-card-desc">下载与转发前从文件名中剔除指定词汇，多个词用逗号分隔。</p>
+                    <p class="tg-rule-card-desc">下载与转发前从文件名中剔除指定词汇，支持中英文逗号或换行分隔，保存后运行中的监控会自动热加载。</p>
                 </div>
                 <span class="tg-rule-icon"><i class="bi bi-filter-square"></i></span>
             </div>
@@ -95,9 +72,10 @@
                     <input type="hidden" name="action" value="update_filename_blacklist">
                     <textarea class="form-control form-control-sm" id="filename_blacklist_keywords"
                         name="filename_blacklist_keywords"
-                        placeholder="剔除词汇 (逗号分隔)">{{ config.get('filename_blacklist', []) | join(', ') }}</textarea>
+                        placeholder="剔除词汇（逗号或换行分隔）">{{ config.get('filename_blacklist', []) | join(', ') }}</textarea>
                     <div class="tg-rule-token-row">
                         <span class="tg-rule-token">{{ config.get('filename_blacklist', []) | length }} 条规则</span>
+                        <span class="tg-rule-token">支持换行/逗号</span>
                     </div>
                     <button type="submit" class="btn btn-secondary btn-sm w-100 mt-3">保存规则</button>
                 </form>
@@ -108,7 +86,7 @@
             <div class="tg-rule-card-head">
                 <div>
                     <h3 class="tg-rule-card-title">全局黑名单关键词</h3>
-                    <p class="tg-rule-card-desc">匹配到的消息将被全局过滤，不会下载或转发，支持正则表达式。</p>
+                    <p class="tg-rule-card-desc">匹配到的消息将被全局过滤，不会下载或转发；支持正则、逗号或换行分隔，保存时自动校验正则语法。</p>
                 </div>
                 <span class="tg-rule-icon is-danger"><i class="bi bi-ban"></i></span>
             </div>
@@ -117,10 +95,11 @@
                     <input type="hidden" name="action" value="update_global_blacklist">
                     <textarea class="form-control form-control-sm" id="global_blacklist_keywords"
                         name="global_blacklist_keywords"
-                        placeholder="广告,赌场,^垃圾内容.* (逗号分隔)">{{ config.get('global_blacklist_keywords', []) | join(', ') }}</textarea>
+                        placeholder="广告,赌场,^垃圾内容.*（逗号或换行分隔）">{{ config.get('global_blacklist_keywords', []) | join(', ') }}</textarea>
                     <div class="tg-rule-token-row">
                         <span class="tg-rule-token">{{ config.get('global_blacklist_keywords', []) | length }} 条关键词</span>
                         <span class="tg-rule-token">支持正则</span>
+                        <span class="tg-rule-token">自动校验语法</span>
                     </div>
                     <button type="submit" class="btn btn-danger btn-sm w-100 mt-3">保存黑名单</button>
                 </form>

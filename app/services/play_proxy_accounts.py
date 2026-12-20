@@ -96,10 +96,7 @@ class _DirCidStore:
             return {}
 
     def _save_locked(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self._data, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        _pp()._atomic_write_json(self.path, self._data, indent=2)
 
     def get(self, account: str, dir_lower: str):
         """返回 (cid, 剩余秒数)；不存在或已过期返回 None。"""
@@ -908,10 +905,10 @@ class PlayAccount123:
             pass
 
     def _save_token(self):
+        if not self._token_file:
+            return
         try:
-            os.makedirs(self._token_dir, exist_ok=True)
-            with open(self._token_file, "w", encoding="utf-8") as f:
-                json.dump({"token": self._token, "expire_ts": self._token_expire_ts}, f)
+            _pp()._atomic_write_json(self._token_file, {"token": self._token, "expire_ts": self._token_expire_ts})
         except Exception as exc:
             _pp().logger.debug("[PlayProxy] 123 token 缓存写入失败: %s", exc)
 
@@ -1481,10 +1478,7 @@ class PlayCopyRegistry:
             return []
 
     def _save(self):
-        tmp = self.path + ".tmp"
-        with open(tmp, "w", encoding="utf-8") as f:
-            json.dump(self._records, f, ensure_ascii=False, indent=2)
-        os.replace(tmp, self.path)
+        _pp()._atomic_write_json(self.path, self._records, indent=2)
 
     def add(self, account: str, file_id: str, name: str):
         if not file_id:
@@ -1603,11 +1597,7 @@ class PlayAccessLog:
 
     def _save(self):
         try:
-            os.makedirs(os.path.dirname(self._path), exist_ok=True)
-            tmp = self._path + ".tmp"
-            with open(tmp, "w", encoding="utf-8") as f:
-                json.dump(self._records, f, ensure_ascii=False, indent=1)
-            os.replace(tmp, self._path)
+            _pp()._atomic_write_json(self._path, self._records, indent=1)
         except Exception as exc:
             _pp().logger.debug("[PlayProxy] 访问记录落盘失败: %s", exc)
 

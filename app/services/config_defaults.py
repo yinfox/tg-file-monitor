@@ -59,6 +59,35 @@ def _normalize_cron_expr(expr: str) -> str:
     return (expr or "").strip()
 
 
+def _cron_expr_valid(expr: str) -> bool:
+    """Validate a standard 5-field cron expression using croniter."""
+    normalized = _normalize_cron_expr(expr)
+    if not normalized or len(normalized.split()) != 5:
+        return False
+    try:
+        from croniter import croniter
+
+        return bool(croniter.is_valid(normalized))
+    except Exception:
+        return False
+
+
+def _next_run_by_cron(expr: str, base_ts: Optional[float] = None) -> float:
+    """Compute the next execution unix timestamp for a 5-field cron expression."""
+    import time as _time
+
+    normalized = _normalize_cron_expr(expr)
+    now_ts = _time.time() if base_ts is None else float(base_ts)
+    if not normalized or len(normalized.split()) != 5:
+        return now_ts + 3600
+    try:
+        from croniter import croniter
+
+        return float(croniter(normalized, now_ts).get_next(float))
+    except Exception:
+        return now_ts + 3600
+
+
 def _is_retired_huangguo_category_url(value: str) -> bool:
     text = str(value or "").lower()
     return any(slug in text for slug in _HUANGGUO_RETIRED_CATEGORY_SLUGS)
@@ -385,6 +414,7 @@ def _default_playback_proxy_config() -> dict:
             os.environ.get("PLAY_PROXY_PREWARM_NEXT_EPISODE", "1").strip().lower()
             not in ("0", "false", "no", "off")
         ),
+        "log_level": "INFO",
     }
 
 
@@ -1299,7 +1329,9 @@ __all__ = [
     "_emby_duplicate_source_rules_text",
     "_emby_poster_path_mappings_text",
     "_huangguo_category_key",
+    "_cron_expr_valid",
     "_normalize_cron_expr",
+    "_next_run_by_cron",
     "_normalize_danmu_auto_download_config",
     "_normalize_emby_duplicate_source_rules",
     "_normalize_emby_gap_fill_config",

@@ -7,26 +7,29 @@
 {% endblock %}
 
 {% block content %}
-<div class="watch-calendar-page" data-initial-month="{{ initial_month }}">
+<div class="watch-calendar-page"
+     data-initial-month="{{ initial_month }}"
+     data-api-url="{{ url_for('watch_calendar_data') }}"
+     data-settings-url="{{ url_for('drama_calendar_settings') }}">
     <section class="watch-calendar-toolbar">
         <div class="watch-calendar-heading">
             <h1 class="watch-calendar-title"><i class="bi bi-calendar-week"></i>追剧日历</h1>
             <div class="watch-calendar-subtitle" id="watchCalendarSubtitle">自动选择订阅源 · TMDB 播出日期 · 实时入库进度</div>
         </div>
         <div class="watch-calendar-nav">
-            <button type="button" class="watch-calendar-icon-btn" id="watchCalendarPrevious" aria-label="上个月">
+            <button type="button" class="watch-calendar-icon-btn" id="watchCalendarPrevious" aria-label="上个月" title="上个月（←）">
                 <i class="bi bi-chevron-left"></i>
             </button>
             <div class="watch-calendar-month" id="watchCalendarMonth">加载中</div>
-            <button type="button" class="watch-calendar-icon-btn" id="watchCalendarNext" aria-label="下个月">
+            <button type="button" class="watch-calendar-icon-btn" id="watchCalendarNext" aria-label="下个月" title="下个月（→）">
                 <i class="bi bi-chevron-right"></i>
             </button>
         </div>
         <div class="watch-calendar-actions">
-            <input type="search" class="form-control form-control-sm watch-calendar-search" id="watchCalendarSearch" placeholder="筛选剧名…">
+            <input type="search" class="form-control form-control-sm watch-calendar-search" id="watchCalendarSearch" placeholder="筛选剧名…" aria-label="筛选剧名">
             <button type="button" class="btn btn-outline-secondary btn-sm rounded-pill" id="watchCalendarToday">本月</button>
-            <button type="button" class="btn btn-outline-primary btn-sm rounded-pill" id="watchCalendarRefresh" title="刷新订阅与日历数据">
-                <i class="bi bi-arrow-clockwise"></i>
+            <button type="button" class="btn btn-outline-primary btn-sm rounded-pill" id="watchCalendarRefresh" title="强制刷新订阅与日历数据" aria-label="刷新日历">
+                <i class="bi bi-arrow-clockwise" id="watchCalendarRefreshIcon"></i>
             </button>
             <a class="btn btn-primary btn-sm rounded-pill" href="{{ url_for('drama_calendar_settings') }}">
                 <i class="bi bi-gear me-1"></i>配置
@@ -34,15 +37,29 @@
         </div>
     </section>
 
+    <div class="watch-calendar-warning d-none" id="watchCalendarWarning" role="alert">
+        <i class="bi bi-exclamation-triangle-fill"></i>
+        <span id="watchCalendarWarningText"></span>
+    </div>
+
     <div class="watch-calendar-summary" id="watchCalendarSummary"></div>
 
-    <section class="watch-calendar-shell">
+    <div class="watch-calendar-filter-empty d-none" id="watchCalendarFilterEmpty">
+        <i class="bi bi-funnel"></i>
+        <span id="watchCalendarFilterEmptyText">当前筛选条件下暂无更新</span>
+        <button type="button" class="btn btn-outline-secondary btn-sm rounded-pill" id="watchCalendarClearFilters">清空筛选</button>
+    </div>
+
+    <section class="watch-calendar-feedback" id="watchCalendarFeedback">
         <div class="watch-calendar-loading" id="watchCalendarLoading">
             <div class="spinner-border text-primary mb-3" role="status"></div>
-            <span>正在读取 MoviePilot 订阅和 TMDB 播出日期…</span>
+            <span>正在加载追剧日历与入库状态…</span>
         </div>
         <div class="watch-calendar-state d-none" id="watchCalendarError"></div>
-        <div class="watch-calendar-scroll d-none" id="watchCalendarScroll">
+    </section>
+
+    <section class="watch-calendar-shell d-none" id="watchCalendarShell">
+        <div class="watch-calendar-scroll" id="watchCalendarScroll">
             <div class="watch-calendar-grid" id="watchCalendarWeekdays"></div>
             <div class="watch-calendar-grid" id="watchCalendarGrid"></div>
         </div>
@@ -50,199 +67,54 @@
 
     <section class="watch-calendar-mobile" id="watchCalendarMobile"></section>
 </div>
+
+<div class="modal fade" id="watchCalendarDetailModal" tabindex="-1" aria-labelledby="watchCalendarDetailTitle" aria-hidden="true">
+    <div class="modal-dialog modal-dialog-centered">
+        <div class="modal-content watch-calendar-modal">
+            <div class="modal-header">
+                <h5 class="modal-title" id="watchCalendarDetailTitle">剧集详情</h5>
+                <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
+            </div>
+            <div class="modal-body">
+                <div class="watch-calendar-detail-head">
+                    <div class="watch-calendar-detail-poster" id="watchCalendarDetailPoster"></div>
+                    <div class="watch-calendar-detail-meta">
+                        <div class="watch-calendar-detail-name" id="watchCalendarDetailName"></div>
+                        <div class="watch-calendar-detail-sub" id="watchCalendarDetailSub"></div>
+                        <div class="watch-calendar-detail-badge" id="watchCalendarDetailBadge"></div>
+                    </div>
+                </div>
+                <dl class="watch-calendar-detail-list">
+                    <dt>播出日期</dt>
+                    <dd id="watchCalendarDetailDate">-</dd>
+                    <dt>更新集数</dt>
+                    <dd id="watchCalendarDetailEpisodes">-</dd>
+                    <dt id="watchCalendarDetailEpTitleLabel">单集标题</dt>
+                    <dd id="watchCalendarDetailEpTitle">-</dd>
+                    <dt id="watchCalendarDetailRuntimeLabel">单集时长</dt>
+                    <dd id="watchCalendarDetailRuntime">-</dd>
+                    <dt>当日入库</dt>
+                    <dd id="watchCalendarDetailLibrary">-</dd>
+                    <dt id="watchCalendarDetailMissingLabel">当日缺集</dt>
+                    <dd id="watchCalendarDetailMissing">-</dd>
+                    <dt id="watchCalendarDetailScopeLabel">统计网盘</dt>
+                    <dd id="watchCalendarDetailScope">-</dd>
+                </dl>
+            </div>
+            <div class="modal-footer">
+                <a class="btn btn-outline-primary btn-sm rounded-pill d-none" id="watchCalendarDetailTmdb" target="_blank" rel="noopener noreferrer">
+                    <i class="bi bi-box-arrow-up-right me-1"></i>查看 TMDB
+                </a>
+                <a class="btn btn-outline-secondary btn-sm rounded-pill" href="{{ url_for('drama_calendar_settings') }}">
+                    <i class="bi bi-gear me-1"></i>追剧配置
+                </a>
+                <button type="button" class="btn btn-primary btn-sm rounded-pill" data-bs-dismiss="modal">关闭</button>
+            </div>
+        </div>
+    </div>
+</div>
 {% endblock %}
 
 {% block scripts %}
-<script>
-(() => {
-    const page = document.querySelector('.watch-calendar-page');
-    if (!page) return;
-
-    const state = {
-        month: page.dataset.initialMonth,
-        payload: null,
-        query: '',
-        expandedDays: new Set(),
-    };
-    const monthLabel = document.getElementById('watchCalendarMonth');
-    const summary = document.getElementById('watchCalendarSummary');
-    const subtitle = document.getElementById('watchCalendarSubtitle');
-    const loading = document.getElementById('watchCalendarLoading');
-    const scroll = document.getElementById('watchCalendarScroll');
-    const errorState = document.getElementById('watchCalendarError');
-    const weekdays = document.getElementById('watchCalendarWeekdays');
-    const grid = document.getElementById('watchCalendarGrid');
-    const mobile = document.getElementById('watchCalendarMobile');
-    const search = document.getElementById('watchCalendarSearch');
-
-    const escapeHtml = value => String(value ?? '')
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#039;');
-
-    const eventMatches = event => !state.query || String(event.title || '').toLowerCase().includes(state.query);
-
-    function libraryText(event) {
-        if (event.state === 'unknown') return 'Emby 状态未知';
-        if (!event.total_episode) {
-            return event.state === 'complete' ? '已入库' : event.state === 'partial' ? '部分入库' : '未入库';
-        }
-        const label = event.state === 'complete' ? '已入库' : event.state === 'partial' ? '部分入库' : '未入库';
-        return `${label} (${event.library_episode}/${event.total_episode})`;
-    }
-
-    function eventCard(event) {
-        const poster = event.poster
-            ? `<img src="${escapeHtml(event.poster)}" alt="" loading="lazy" referrerpolicy="no-referrer">`
-            : '<span class="watch-calendar-poster-placeholder"><i class="bi bi-film"></i></span>';
-        const check = event.state === 'complete'
-            ? '<span class="watch-calendar-library-check"><i class="bi bi-check-lg"></i></span>'
-            : '';
-        const tooltip = [event.title, event.episode_label, event.episode_title, libraryText(event)]
-            .filter(Boolean).join(' · ');
-        const update = event.updated_text
-            ? `<div class="watch-calendar-card-line"><i class="bi bi-clock"></i><span>${escapeHtml(event.updated_text)}</span></div>`
-            : '';
-        const statusIcon = event.state === 'none'
-            ? 'bi-dash-circle'
-            : event.state === 'unknown'
-                ? 'bi-question-circle'
-                : 'bi-check-circle';
-        return `
-            <article class="watch-calendar-card" title="${escapeHtml(tooltip)}">
-                <div class="watch-calendar-poster">${poster}${check}</div>
-                <div class="watch-calendar-card-content">
-                    <div class="watch-calendar-card-title">${escapeHtml(event.title)}</div>
-                    <div class="watch-calendar-card-line"><i class="bi bi-calendar3"></i><span>${escapeHtml(event.episode_label || `第${event.season}季`)}</span></div>
-                    <div class="watch-calendar-card-line is-${escapeHtml(event.state)}"><i class="bi ${statusIcon}"></i><span>${escapeHtml(libraryText(event))}</span></div>
-                    ${update}
-                </div>
-            </article>`;
-    }
-
-    function renderSummary(payload) {
-        const data = payload.summary || {};
-        summary.innerHTML = `
-            <span class="watch-calendar-summary-chip"><i class="bi bi-database"></i>来源 <strong>${escapeHtml(payload.source_label || '未配置')}</strong></span>
-            <span class="watch-calendar-summary-chip"><i class="bi bi-collection-play"></i>订阅 <strong>${Number(data.subscriptions || 0)}</strong></span>
-            <span class="watch-calendar-summary-chip"><i class="bi bi-calendar-event"></i>本页更新 <strong>${Number(data.events || 0)}</strong></span>
-            <span class="watch-calendar-summary-chip"><i class="bi bi-check-circle"></i>已入库 <strong>${Number(data.in_library || 0)}</strong></span>
-            <span class="watch-calendar-summary-chip"><i class="bi bi-hourglass-split"></i>今日起 <strong>${Number(data.upcoming || 0)}</strong></span>`;
-    }
-
-    function stateMessage(icon, title, detail, action = '') {
-        return `<div class="watch-calendar-state"><i class="bi ${icon}"></i><strong>${escapeHtml(title)}</strong><span class="mt-2">${escapeHtml(detail)}</span>${action}</div>`;
-    }
-
-    function renderDesktop(payload) {
-        weekdays.innerHTML = (payload.weekdays || []).map(day => `<div class="watch-calendar-weekday">${escapeHtml(day)}</div>`).join('');
-        grid.innerHTML = (payload.days || []).map(day => {
-            const events = (day.events || []).filter(eventMatches);
-            const expanded = state.expandedDays.has(day.date);
-            const visible = expanded ? events : events.slice(0, 5);
-            const more = !expanded && events.length > visible.length
-                ? `<button type="button" class="watch-calendar-more" data-expand-day="${escapeHtml(day.date)}">+${events.length - visible.length} 展开</button>`
-                : '';
-            return `
-                <div class="watch-calendar-day ${day.in_month ? '' : 'is-outside'} ${day.is_today ? 'is-today' : ''}">
-                    <div class="watch-calendar-day-head"><span class="watch-calendar-day-number">${Number(day.day || 0)}</span></div>
-                    <div class="watch-calendar-events">${visible.map(eventCard).join('')}${more}</div>
-                </div>`;
-        }).join('');
-    }
-
-    function renderMobile(payload) {
-        const weekdayNames = payload.weekdays || [];
-        const days = (payload.days || []).map(day => ({...day, events: (day.events || []).filter(eventMatches)}))
-            .filter(day => day.events.length > 0);
-        if (!days.length) {
-            mobile.innerHTML = stateMessage('bi-calendar-x', '当前月份没有匹配更新', state.query ? '请更换筛选关键词。' : 'MoviePilot 订阅在本月暂无 TMDB 播出日期。');
-            return;
-        }
-        mobile.innerHTML = days.map(day => `
-            <div class="watch-calendar-mobile-day">
-                <div class="watch-calendar-mobile-date">${escapeHtml(day.date.slice(5).replace('-', '/'))}<small>${escapeHtml(weekdayNames[day.weekday] || '')} · ${day.events.length} 条</small></div>
-                ${day.events.map(eventCard).join('')}
-            </div>`).join('');
-    }
-
-    function render(payload) {
-        state.payload = payload;
-        state.month = payload.month || state.month;
-        monthLabel.textContent = payload.month_label || state.month;
-        subtitle.textContent = `${payload.source_label || '自动选择订阅源'} · TMDB 播出日期 · ${!String(payload.source_label || '').includes('Emby') ? '入库状态需联动 Emby' : '实时入库进度'}`;
-        renderSummary(payload);
-        loading.classList.add('d-none');
-        errorState.classList.add('d-none');
-        if (!payload.success) {
-            scroll.classList.add('d-none');
-            errorState.classList.remove('d-none');
-            errorState.innerHTML = stateMessage(
-                payload.configured ? 'bi-exclamation-triangle' : 'bi-sliders',
-                payload.configured ? '日历读取失败' : '追剧日历尚未配置',
-                payload.error || '请检查 MoviePilot 与 TMDB 配置。',
-                `<a class="btn btn-primary btn-sm rounded-pill mt-3" href="{{ url_for('drama_calendar_settings') }}"><i class="bi bi-gear me-1"></i>前往配置</a>`
-            );
-            mobile.innerHTML = '';
-            return;
-        }
-        scroll.classList.remove('d-none');
-        renderDesktop(payload);
-        renderMobile(payload);
-        const url = new URL(window.location.href);
-        url.searchParams.set('month', state.month);
-        window.history.replaceState({}, '', url);
-    }
-
-    async function loadCalendar(month, force = false) {
-        state.expandedDays.clear();
-        loading.classList.remove('d-none');
-        scroll.classList.add('d-none');
-        errorState.classList.add('d-none');
-        mobile.innerHTML = '';
-        monthLabel.textContent = '加载中';
-        try {
-            const url = new URL("{{ url_for('watch_calendar_data') }}", window.location.origin);
-            url.searchParams.set('month', month || state.month);
-            if (force) url.searchParams.set('refresh', '1');
-            const response = await fetch(url, {headers: {'Accept': 'application/json'}});
-            if (!response.ok) throw new Error(`HTTP ${response.status}`);
-            render(await response.json());
-        } catch (error) {
-            loading.classList.add('d-none');
-            errorState.classList.remove('d-none');
-            errorState.innerHTML = stateMessage('bi-wifi-off', '无法加载追剧日历', String(error?.message || error));
-        }
-    }
-
-    document.getElementById('watchCalendarPrevious').addEventListener('click', () => {
-        if (state.payload?.previous_month) loadCalendar(state.payload.previous_month);
-    });
-    document.getElementById('watchCalendarNext').addEventListener('click', () => {
-        if (state.payload?.next_month) loadCalendar(state.payload.next_month);
-    });
-    document.getElementById('watchCalendarToday').addEventListener('click', () => {
-        const now = new Date();
-        loadCalendar(`${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}`);
-    });
-    document.getElementById('watchCalendarRefresh').addEventListener('click', () => loadCalendar(state.month, true));
-    search.addEventListener('input', event => {
-        state.query = String(event.target.value || '').trim().toLowerCase();
-        if (state.payload?.success) {
-            renderDesktop(state.payload);
-            renderMobile(state.payload);
-        }
-    });
-    grid.addEventListener('click', event => {
-        const button = event.target.closest('[data-expand-day]');
-        if (!button) return;
-        state.expandedDays.add(button.dataset.expandDay);
-        renderDesktop(state.payload);
-    });
-
-    loadCalendar(state.month);
-})();
-</script>
+<script src="{{ url_for('static', filename='pages/watch_calendar.js') }}"></script>
 {% endblock %}

@@ -712,7 +712,9 @@ from app.services.config_defaults import (
     _emby_duplicate_source_rules_text,
     _emby_poster_path_mappings_text,
     _huangguo_category_key,
+    _cron_expr_valid,
     _normalize_cron_expr,
+    _next_run_by_cron,
     _normalize_danmu_auto_download_config,
     _normalize_emby_duplicate_source_rules,
     _normalize_emby_gap_fill_config,
@@ -1042,6 +1044,7 @@ DRAMA_SOURCE_CHOICES = (
 from app.services.drama_calendar_service import (
     _normalize_drama_sources,
     _drama_sources_csv,
+    _drama_cfg_int,
     _parse_drama_form_int,
     _drama_linkage_cfg_from_form,
     _load_drama_calendar_state,
@@ -1658,14 +1661,17 @@ def _ensure_drama_scheduler_started():
         cron_expr = _normalize_cron_expr(str(cfg.get('auto_sync_cron_expr', '') or ''))
         if enabled:
             start_drama_scheduler()
-            _set_drama_scheduler_state(
-                enabled=True,
-                running=False,
-                schedule_mode=('cron' if cron_expr else 'interval'),
-                next_run_at='即将启动',
-            )
+            state_updates = {
+                'enabled': True,
+                'schedule_mode': ('cron' if cron_expr else 'interval'),
+                'next_run_at': '即将启动',
+            }
+            if not _DRAMA_RUN_LOCK.locked():
+                state_updates['running'] = False
+            _set_drama_scheduler_state(**state_updates)
         else:
-            _set_drama_scheduler_state(enabled=False, running=False, schedule_mode='interval', next_run_at='未启用')
+            # 定时调度未启用时不要覆盖手动后台任务的 running 状态。
+            _set_drama_scheduler_state(enabled=False, schedule_mode='interval', next_run_at='未启用')
     except Exception:
         pass
 
@@ -1764,9 +1770,12 @@ def _ensure_avdb_scheduler_started():
         avdb_cfg = normalize_avdb_config(config.get('avdb') if isinstance(config, dict) else {})
         if avdb_cfg.get('enabled'):
             start_avdb_scheduler()
-            _set_avdb_scheduler_state(enabled=True, running=False, next_run_at='即将启动')
+            state_updates = {'enabled': True, 'next_run_at': '即将启动'}
         else:
-            _set_avdb_scheduler_state(enabled=False, running=False, next_run_at='未启用')
+            state_updates = {'enabled': False, 'next_run_at': '未启用'}
+        if not _AVDB_RUN_LOCK.locked():
+            state_updates['running'] = False
+        _set_avdb_scheduler_state(**state_updates)
     except Exception as exc:
         app.logger.warning("[Scheduler] 检查 AVdb 定时任务状态失败: %s", exc)
 
@@ -2894,18 +2903,20 @@ def _downloader_log_cache_key(max_lines: int, max_bytes: int) -> str:
     try:
         import hashlib
         dl = _get_downloader()
-        logs = dl.download_logs or []
+        logs = dl.get_logs_snapshot() if hasattr(dl, "get_logs_snapshot") else list(dl.download_logs or [])
+        status = dl.get_status_snapshot() if hasattr(dl, "get_status_snapshot") else {}
         tail = logs[-1] if logs else ''
         summary = dl.get_last_download_summary() or {}
         summary_sig = f"{summary.get('file_path','')}|{summary.get('title','')}|{summary.get('resolution','')}"
-        raw = f"{len(logs)}|{tail}|{summary_sig}|{max_lines}|{max_bytes}"
+        raw = f"{status.get('log_seq', len(logs))}|{status.get('active_tasks', 0)}|{len(logs)}|{tail}|{summary_sig}|{max_lines}|{max_bytes}"
         return hashlib.md5(raw.encode('utf-8', errors='ignore')).hexdigest()
     except Exception:
         return f"downloader:{max_lines}:{max_bytes}"
 
 
 def _downloader_log_output(max_lines: int, max_bytes: int) -> str:
-    logs = list(_get_downloader().download_logs or [])
+    dl = _get_downloader()
+    logs = dl.get_logs_snapshot() if hasattr(dl, "get_logs_snapshot") else list(dl.download_logs or [])
     if max_lines:
         logs = logs[-max_lines:]
     if max_bytes:
@@ -3329,12 +3340,11 @@ def _queue_emby_status_prefetch(base_url, api_key, user_id_cfg, entries, force=F
     global _EMBY_STATUS_PREFETCH_STARTED
     jobs = []
     with _EMBY_STATUS_PREFETCH_LOCK:
-        # 有任务在途时强制刷新也直接跳过：133 条全量批 3 分钟级，叠批会把 Emby CPU 打满。
-        if force and _EMBY_STATUS_PREFETCH_PENDING:
-            return False
+        # 按 cache_key 粒度去重：避免单条在途任务（如新入库靶向刷新）吞掉整批全量刷新，
+        # 同时防止同一条目重复入队打爆 Emby。
         for entry in entries:
             cache_key = entry[2]
-            if not force and cache_key in _EMBY_STATUS_PREFETCH_PENDING:
+            if cache_key in _EMBY_STATUS_PREFETCH_PENDING:
                 continue
             _EMBY_STATUS_PREFETCH_PENDING.add(cache_key)
             jobs.append(entry)
@@ -3505,7 +3515,7 @@ def _update_file_global_settings_from_request(config):
         config['file_monitor_rar_max_workers'] = file_monitor_rar_max_workers
         save_config(config)
         flash(
-            f"浏览与追踪设置已更新！并行同步: {file_monitor_max_workers}；RAR 解压: {file_monitor_rar_max_workers}；媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
+            f"浏览与追踪设置已更新！并行同步: {file_monitor_max_workers}；本地复制并行: {file_monitor_local_workers}；RAR 解压: {file_monitor_rar_max_workers}；媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
             "success"
         )
     else:

@@ -512,13 +512,28 @@ def _emby_status_prefetch_worker():
     """单后台线程成批查 Emby：剧集整批清单匹配，电影逐条定向查，结果随到随缓存。"""
     user_id_cache = {}
 
-    def _cache_status(cache_key, status):
-        # 只要条目还在追剧名单里就一直缓存（7 天上限防僵尸条目）：刷新由「调度自动跑完一轮
-        # 全量重查」+「Emby 新入库通知」靶向失效驱动，页面接口纯读缓存不触发查询。
-        ttl = 7 * 24 * 3600 if status.get('state') != 'unknown' else 120
+    def _cache_status(cache_key, status, item=None):
+        # 已齐条目缓存 7 天；未齐/未入库缩短至 6 小时避免跨机部署（无新入库事件）长期滞后；
+        # 未知/失败保持 120 秒快速重试。
+        state = status.get('state')
+        if state == 'complete':
+            ttl = 7 * 24 * 3600
+        elif state == 'unknown':
+            ttl = 120
+        else:
+            ttl = 6 * 3600
         try:
             _app()._cache_set(_app()._DRAMA_SUBSCRIPTIONS_CACHE, _app()._DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key,
                        status, max_items=2048, ttl=ttl)
+            if isinstance(item, dict) and _app().drama_subscriptions.positive_int(item.get('tmdb_id')) and item.get('title'):
+                legacy_key = (
+                    'emby-library',
+                    cache_key[1],
+                    f"{item.get('media_type', '')}:0:0:{_app().drama_subscriptions._norm(item.get('title'))}",
+                )
+                if legacy_key != cache_key:
+                    with _app()._DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
+                        _app()._DRAMA_SUBSCRIPTIONS_CACHE.pop(legacy_key, None)
             _app()._mark_drama_status_cache_dirty()
         except Exception:
             pass
@@ -561,14 +576,20 @@ def _emby_status_prefetch_worker():
                     statuses = {}
                     _app()._append_drama_calendar_log([
                         f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [EMBY-STATUS] 剧集批量解析异常: {exc!r}"])
+                filtered_notes = []
                 for item, key, cache_key in tv_entries:
                     status = statuses.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
-                    _cache_status(cache_key, status)
+                    _cache_status(cache_key, status, item=item)
+                    if status.get('filtered_by_path'):
+                        filtered_notes.append(f"{item.get('title') or key}(过滤{status['filtered_by_path']}集)")
                     if status.get('gap_suspect'):
                         # 集号中间有空洞（如 1..6,9..20 缺 7/8）：多半是 strm 重命名窗口
                         # 瞬时漏集，短延时复核一次把漏集兜回来。
                         _app()._schedule_gap_recheck(base_url, api_key, user_id_cfg, item, key, cache_key,
                                               tmdb_api_key, tmdb_language)
+                if filtered_notes:
+                    _app()._append_drama_calendar_log([
+                        f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 路径白名单过滤了部分分集: {'、'.join(filtered_notes[:12])}"])
                 _app()._append_drama_calendar_log([
                     f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 剧集批完成 {len(statuses)} 条，耗时 {_app().time.time()-started_at:.1f}s"])
                 try:
@@ -587,12 +608,17 @@ def _emby_status_prefetch_worker():
                         f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [EMBY-STATUS] 电影批量解析异常: {exc!r}"])
                 for item, key, cache_key in movie_entries:
                     status = mstatuses.get(key) or {'state': 'unknown', 'label': 'Emby 状态未知', 'episodes': [], 'count': 0}
-                    _cache_status(cache_key, status)
+                    _cache_status(cache_key, status, item=item)
                 _app()._append_drama_calendar_log([
                     f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 电影批完成 {len(movie_entries)} 条，耗时 {_app().time.time()-started_at:.1f}s"])
                 try:
                     _movie_cfg = _app().load_config()
-                    _movie_days = int(((_movie_cfg.get('drama_calendar') or {}).get('movie_finish_after_days', 14)) or 14)
+                    _movie_days = _app()._drama_cfg_int(
+                        (_movie_cfg.get('drama_calendar') or {}),
+                        'movie_finish_after_days',
+                        14,
+                        min_value=0,
+                    )
                 except Exception:
                     _movie_days = 14
                 try:
@@ -604,9 +630,13 @@ def _emby_status_prefetch_worker():
         except Exception as exc:
             _app()._append_drama_calendar_log([
                 f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [EMBY-STATUS] 批量解析失败: {exc!r}"])
-            for _item, _key, cache_key in entries:
-                _cache_status(cache_key, {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0})
+            for item, _key, cache_key in entries:
+                _cache_status(cache_key, {'state': 'unknown', 'label': 'Emby 暂时无法连接', 'episodes': [], 'count': 0}, item=item)
         finally:
+            try:
+                _app()._save_drama_poster_disk_cache(force=True)
+            except Exception:
+                pass
             with _app()._EMBY_STATUS_PREFETCH_LOCK:
                 for cache_key in cache_keys:
                     _app()._EMBY_STATUS_PREFETCH_PENDING.discard(cache_key)
@@ -623,11 +653,12 @@ def _poster_cache_key_str(key) -> str:
         return repr(key)
 
 
-def _drama_library_keys_for_emby_items(emby_items):
+def _drama_library_keys_for_emby_items(emby_items, *, series_meta_resolver=None):
     """把 Emby 新入库条目映射到追剧名单条目的角标缓存键（library_key）。
 
     电影/剧集级条目可按自身 TMDB ID 精确匹配；单集（Episode）的 ProviderIds.Tmdb 是集级 ID，
-    只能用 SeriesName 归一化后对名单标题/别名。匹配不到说明新入库不在追剧名单，无需动角标。
+    优先用 SeriesName 归一化对名单标题/别名；若未命中且带 SeriesId，可通过 series_meta_resolver
+    查回父 Series 的 ProviderIds.Tmdb / Name / OriginalTitle 再二次匹配。
     """
     try:
         library_data = _app().drama_library.load_library(_app().DRAMA_LIBRARY_FILE)
@@ -650,18 +681,23 @@ def _drama_library_keys_for_emby_items(emby_items):
             norm = _app().drama_subscriptions._norm(name)
             if norm:
                 by_norm[kind][norm] = key
+
+    def _entry_tmdb(item_dict):
+        return _app().drama_subscriptions._entry_tmdb_id(item_dict)
+
     targets = set()
+    unmatched_series_ids = []
+    seen_series_ids = set()
     for item in emby_items:
         if not isinstance(item, dict):
             continue
         etype = str(item.get('Type') or '')
-        providers = item.get('ProviderIds') or {}
         if etype == 'Movie':
             kind, title = 'movie', item.get('Name')
-            tid = _app().drama_subscriptions.positive_int(providers.get('Tmdb') or providers.get('TMDB'))
+            tid = _entry_tmdb(item)
         elif etype == 'Series':
             kind, title = 'tv', item.get('Name')
-            tid = _app().drama_subscriptions.positive_int(providers.get('Tmdb') or providers.get('TMDB'))
+            tid = _entry_tmdb(item)
         elif etype == 'Episode':
             kind, title, tid = 'tv', item.get('SeriesName') or item.get('Name'), 0
         else:
@@ -672,6 +708,31 @@ def _drama_library_keys_for_emby_items(emby_items):
         norm = _app().drama_subscriptions._norm(title)
         if norm and norm in by_norm[kind]:
             targets.add(by_norm[kind][norm])
+            continue
+        if etype == 'Episode' and series_meta_resolver:
+            sid = str(item.get('SeriesId') or '').strip()
+            if sid and sid not in seen_series_ids:
+                seen_series_ids.add(sid)
+                unmatched_series_ids.append(sid)
+
+    if unmatched_series_ids and series_meta_resolver:
+        try:
+            meta_map = series_meta_resolver(unmatched_series_ids) or {}
+        except Exception:
+            meta_map = {}
+        for sid in unmatched_series_ids:
+            series = meta_map.get(sid)
+            if not isinstance(series, dict):
+                continue
+            tid = _entry_tmdb(series)
+            if tid and ('tv', tid) in by_tmdb:
+                targets.add(by_tmdb[('tv', tid)])
+                continue
+            for name in (series.get('Name'), series.get('OriginalTitle')):
+                norm = _app().drama_subscriptions._norm(name)
+                if norm and norm in by_norm['tv']:
+                    targets.add(by_norm['tv'][norm])
+                    break
     return targets
 
 
@@ -693,8 +754,14 @@ def _drama_library_items_by_library_key():
             continue
         key = _app().drama_subscriptions.library_key({
             'media_type': kind, 'tmdb_id': it.get('tmdbid') or 0, 'season': 0, 'title': it.get('title')})
-        items_by_key[key] = {'media_type': kind, 'tmdb_id': _app().drama_subscriptions.positive_int(it.get('tmdbid')),
-                             'season': 0, 'total_episode': 0, 'title': it.get('title') or ''}
+        items_by_key[key] = {
+            'media_type': kind,
+            'tmdb_id': _app().drama_subscriptions.positive_int(it.get('tmdbid')),
+            'season': 0,
+            'total_episode': 0,
+            'title': it.get('title') or '',
+            'aliases': list(it.get('aliases') or []),
+        }
     return items_by_key
 
 
@@ -705,9 +772,43 @@ def _invalidate_emby_library_status_cache(new_emby_items=None):
     新入库不在追剧名单则完全不动；传 None 表示全量标记（保留给手动场景）。
     """
     try:
+        _app()._load_drama_poster_disk_cache()
+        config = _app().load_config()
+        emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
+        base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
+        api_key = str(emby_cfg.get('api_key') or '').strip()
+
+        def _resolve_series_meta(series_ids):
+            if not base_url or not api_key or not series_ids:
+                return {}
+            ok, payload, _err = _app()._emby_request_json(
+                base_url,
+                api_key,
+                '/Items',
+                params={
+                    'Ids': ','.join(str(sid) for sid in series_ids[:50]),
+                    'Fields': 'ProviderIds,Name,OriginalTitle',
+                },
+                timeout=12,
+            )
+            if not ok or not isinstance(payload, dict):
+                return {}
+            return {
+                str(entry.get('Id') or '').strip(): entry
+                for entry in (payload.get('Items') or [])
+                if isinstance(entry, dict) and str(entry.get('Id') or '').strip()
+            }
+
         target_keys = None
         if new_emby_items is not None:
-            target_keys = _app()._drama_library_keys_for_emby_items(new_emby_items)
+            try:
+                target_keys = _app()._drama_library_keys_for_emby_items(
+                    new_emby_items,
+                    series_meta_resolver=(_resolve_series_meta if base_url and api_key else None),
+                )
+            except TypeError:
+                # 兼容仅接受单参数的测试 mock/override。
+                target_keys = _app()._drama_library_keys_for_emby_items(new_emby_items)
             if not target_keys:
                 return  # 新入库条目均不在追剧名单
         with _app()._DRAMA_SUBSCRIPTIONS_CACHE_LOCK:
@@ -726,10 +827,6 @@ def _invalidate_emby_library_status_cache(new_emby_items=None):
             f"[{_app().time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [EMBY-STATUS] 检测到 Emby 新入库，{scope}标记 {len(stale)} 条角标缓存待重查（旧值继续展示）"])
         # 立即后台重查：在播剧每天来新集时角标静默更新，不再出现「查询中」空窗
         try:
-            config = _app().load_config()
-            emby_cfg = (config.get('drama_calendar') or {}).get('emby_gap_fill') or {}
-            base_url = str(emby_cfg.get('base_url') or '').strip().rstrip('/')
-            api_key = str(emby_cfg.get('api_key') or '').strip()
             if not base_url or not api_key:
                 return
             signature = hashlib.sha256(json.dumps([base_url, api_key, emby_cfg.get('user_id'), emby_cfg.get('path_prefixes') or '']).encode()).hexdigest()

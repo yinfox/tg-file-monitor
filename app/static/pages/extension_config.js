@@ -109,14 +109,39 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
         function renderDirectoryItems() {
             const keyword = (filter?.value || '').trim().toLocaleLowerCase();
             tree.innerHTML = '';
-            directoryItems.filter(item => !keyword || item.name.toLocaleLowerCase().includes(keyword)).forEach(item => {
+            const currentPath = chosen || input?.value || (EC_BOOT.allowedBrowsePath || '/');
+            const sep = currentPath.includes('/') ? '/' : '\\';
+            const trimmed = currentPath.length > 1 ? currentPath.replace(/[\\/]+$/, '') : currentPath;
+            const lastSep = trimmed.lastIndexOf(sep);
+            const parentPath = lastSep === 0 ? sep : (lastSep > 0 ? trimmed.substring(0, lastSep) : '');
+            if (trimmed !== sep && parentPath && !keyword) {
+                const upRow = document.createElement('button');
+                upRow.type = 'button';
+                upRow.className = 'list-group-item list-group-item-action text-start';
+                const upIcon = document.createElement('i');
+                upIcon.className = 'bi bi-folder-symlink me-2';
+                upRow.appendChild(upIcon);
+                upRow.appendChild(document.createTextNode('.. (上级目录)'));
+                upRow.addEventListener('click', () => browseDirectory(parentPath).catch(err => { tree.textContent = err.message; }));
+                tree.appendChild(upRow);
+            }
+            directoryItems.filter(item => !keyword || (item.name || '').toLocaleLowerCase().includes(keyword)).forEach(item => {
                 const row = document.createElement('button');
-                row.type = 'button'; row.className = 'list-group-item list-group-item-action text-start';
-                row.innerHTML = `<i class="bi bi-folder me-2"></i>${item.name}`;
+                row.type = 'button';
+                row.className = 'list-group-item list-group-item-action text-start';
+                const icon = document.createElement('i');
+                icon.className = 'bi bi-folder me-2';
+                row.appendChild(icon);
+                row.appendChild(document.createTextNode(item.name || ''));
                 row.addEventListener('click', () => browseDirectory(item.path).catch(err => { tree.textContent = err.message; }));
                 tree.appendChild(row);
             });
-            if (!tree.children.length) tree.innerHTML = '<div class="text-muted small p-2">没有匹配的目录</div>';
+            if (!tree.children.length) {
+                const empty = document.createElement('div');
+                empty.className = 'text-muted small p-2';
+                empty.textContent = '没有匹配的目录';
+                tree.appendChild(empty);
+            }
         }
         filter?.addEventListener('input', renderDirectoryItems);
         browse?.addEventListener('click', () => { if (!modal) return; browseDirectory(input.value || (EC_BOOT.allowedBrowsePath || '/')).catch(err => { tree.textContent = err.message; }); modal.show(); });
@@ -148,7 +173,32 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
                 const data = await response.json();
                 if (!response.ok || !data.success) throw new Error(data.message || '预览失败');
                 previewBox.style.display = ''; previewCount.textContent = `${data.items.length} 个文件`;
-                previewList.innerHTML = data.items.length ? data.items.map(item => `<div class="py-1 border-bottom d-flex align-items-center"><span class="text-body text-truncate" style="width:42%;">${item.source}</span><i class="bi bi-arrow-right mx-2 flex-shrink-0"></i><span class="${item.conflict ? 'text-danger' : item.changed ? 'text-success' : 'text-body-secondary'} text-truncate" style="width:58%;">${item.target || '跳过'}${item.conflict ? '（目标已存在）' : ''}</span></div>`).join('') : '<div class="text-body-secondary">暂无预览内容</div>';
+                previewList.innerHTML = '';
+                if (!data.items.length) {
+                    const empty = document.createElement('div');
+                    empty.className = 'text-body-secondary';
+                    empty.textContent = '暂无预览内容';
+                    previewList.appendChild(empty);
+                } else {
+                    data.items.forEach(item => {
+                        const row = document.createElement('div');
+                        row.className = 'py-1 border-bottom d-flex align-items-center';
+                        const src = document.createElement('span');
+                        src.className = 'text-body text-truncate';
+                        src.style.width = '42%';
+                        src.textContent = item.source || '';
+                        const arrow = document.createElement('i');
+                        arrow.className = 'bi bi-arrow-right mx-2 flex-shrink-0';
+                        const dst = document.createElement('span');
+                        dst.className = `${item.conflict ? 'text-danger' : item.changed ? 'text-success' : 'text-body-secondary'} text-truncate`;
+                        dst.style.width = '58%';
+                        dst.textContent = `${item.target || '跳过'}${item.conflict ? '（目标已存在）' : ''}`;
+                        row.appendChild(src);
+                        row.appendChild(arrow);
+                        row.appendChild(dst);
+                        previewList.appendChild(row);
+                    });
+                }
             } catch (error) { previewBox.style.display = ''; previewCount.textContent = '错误'; previewList.textContent = error.message; }
             finally { previewButton.disabled = false; }
         });
@@ -176,41 +226,79 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
                 guangyaFlashImportButton.textContent = running ? `后台导入中 ${processed}/${total}` : '导入秒传 JSON';
             }
         };
+        let huangguoStatusTimer = null;
+        let activePanelId = '';
+        const isPanelVisible = (panelId) => {
+            const el = document.getElementById(panelId);
+            return Boolean(el && !el.hidden);
+        };
+        const stopGuangyaPoll = () => {
+            if (guangyaFlashStatusTimer) {
+                window.clearTimeout(guangyaFlashStatusTimer);
+                guangyaFlashStatusTimer = null;
+            }
+        };
+        const stopHuangguoPoll = () => {
+            if (huangguoStatusTimer) {
+                window.clearTimeout(huangguoStatusTimer);
+                huangguoStatusTimer = null;
+            }
+        };
         const pollGuangyaFlashStatus = async () => {
+            stopGuangyaPoll();
+            if (!guangyaFlashImportForm || !isPanelVisible('section-guangya')) return;
             try {
                 const response = await fetch((EC_BOOT.guangyaFlashImportStatusUrl || '/api/guangya/flash_import/status'), { cache: 'no-store' });
                 if (response.ok) {
                     const state = await response.json();
                     renderGuangyaFlashStatus(state);
-                    if (state.running) {
+                    if (state.running && isPanelVisible('section-guangya')) {
                         guangyaFlashStatusTimer = window.setTimeout(pollGuangyaFlashStatus, 1500);
                     }
                 }
             } catch (err) {
-                guangyaFlashStatusTimer = window.setTimeout(pollGuangyaFlashStatus, 3000);
+                if (isPanelVisible('section-guangya')) {
+                    guangyaFlashStatusTimer = window.setTimeout(pollGuangyaFlashStatus, 3000);
+                }
             }
         };
         if (guangyaFlashImportForm) {
             guangyaFlashImportForm.addEventListener('submit', () => {
-                if (guangyaFlashStatusTimer) window.clearTimeout(guangyaFlashStatusTimer);
+                stopGuangyaPoll();
                 if (guangyaFlashImportButton) {
                     guangyaFlashImportButton.disabled = true;
                     guangyaFlashImportButton.textContent = '正在提交...';
                 }
             });
-            pollGuangyaFlashStatus();
         }
 
         const hub = document.getElementById('extensionHub');
         const panels = Array.from(document.querySelectorAll('.extension-panel'));
         const cards = Array.from(document.querySelectorAll('.plugin-card'));
         const filterButtons = Array.from(document.querySelectorAll('[data-extension-filter]'));
+        const searchInput = document.getElementById('extensionSearchInput');
+        const searchEmpty = document.getElementById('extensionSearchEmpty');
         let activeFilter = 'all';
+
+        const onPanelActivated = (panelId) => {
+            activePanelId = panelId || '';
+            if (activePanelId === 'section-guangya') {
+                pollGuangyaFlashStatus();
+            } else {
+                stopGuangyaPoll();
+            }
+            if (activePanelId === 'section-huangguo-short-drama') {
+                if (typeof pollHuangguoStatus === 'function') pollHuangguoStatus();
+            } else {
+                stopHuangguoPoll();
+            }
+        };
 
         const showHub = (replaceHash = true) => {
             panels.forEach(panel => { panel.hidden = true; });
             if (hub) hub.classList.remove('is-hidden');
-            if (replaceHash && window.history) {
+            onPanelActivated('');
+            if (replaceHash && window.history && window.location.hash) {
                 window.history.pushState(null, '', window.location.pathname);
             }
         };
@@ -223,6 +311,7 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
             if (replaceHash && window.history) {
                 window.history.pushState(null, '', `#${panelId}`);
             }
+            onPanelActivated(panelId);
             window.scrollTo({ top: 0, behavior: 'smooth' });
             return true;
         };
@@ -241,11 +330,17 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
         });
 
         const applyFilters = () => {
+            const query = (searchInput?.value || '').trim().toLocaleLowerCase();
+            let visibleCount = 0;
             cards.forEach(card => {
                 const category = card.getAttribute('data-category') || 'all';
                 const matchCategory = activeFilter === 'all' || category === activeFilter;
-                card.classList.toggle('is-hidden', !matchCategory);
+                const matchSearch = !query || (card.textContent || '').toLocaleLowerCase().includes(query);
+                const visible = matchCategory && matchSearch;
+                card.classList.toggle('is-hidden', !visible);
+                if (visible) visibleCount += 1;
             });
+            if (searchEmpty) searchEmpty.classList.toggle('d-none', visibleCount > 0);
         };
 
         filterButtons.forEach(button => {
@@ -256,18 +351,26 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
                 applyFilters();
             });
         });
+        searchInput?.addEventListener('input', () => {
+            if (activePanelId) showHub();
+            applyFilters();
+        });
 
         const toggleSelfServiceFields = () => {
             const publicEnabledInput = document.getElementById('self_service_public_enabled');
             const publicOptions = document.getElementById('selfServicePublicOptions');
             const rateLimitEnabledInput = document.getElementById('self_service_public_rate_limit_enabled');
             const rateLimitFields = document.getElementById('selfServicePublicRateLimitFields');
+            const openApiSelect = document.getElementById('self_service_use_open_api');
+            const openApiOptions = document.getElementById('selfServiceOpenApiOptions');
             const publicEnabled = !!(publicEnabledInput && publicEnabledInput.checked);
             const rateEnabled = !!(rateLimitEnabledInput && rateLimitEnabledInput.checked);
+            const openApiEnabled = !!(openApiSelect && openApiSelect.value === 'on');
             if (publicOptions) publicOptions.style.display = publicEnabled ? '' : 'none';
             if (rateLimitFields) rateLimitFields.style.display = (publicEnabled && rateEnabled) ? '' : 'none';
+            if (openApiOptions) openApiOptions.style.display = openApiEnabled ? '' : 'none';
         };
-        ['self_service_public_enabled', 'self_service_public_rate_limit_enabled'].forEach(id => {
+        ['self_service_public_enabled', 'self_service_public_rate_limit_enabled', 'self_service_use_open_api'].forEach(id => {
             const item = document.getElementById(id);
             if (item) item.addEventListener('change', toggleSelfServiceFields);
         });
@@ -545,7 +648,16 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
                         const btn = document.createElement('button');
                         btn.type = 'button';
                         btn.className = 'list-group-item list-group-item-action d-flex justify-content-between align-items-center py-1';
-                        btn.innerHTML = `<span><i class="bi bi-folder me-1"></i>${d.name}</span><code class="text-muted">${d.cid}</code>`;
+                        const nameWrap = document.createElement('span');
+                        const icon = document.createElement('i');
+                        icon.className = 'bi bi-folder me-1';
+                        nameWrap.appendChild(icon);
+                        nameWrap.appendChild(document.createTextNode(d.name || ''));
+                        const cidCode = document.createElement('code');
+                        cidCode.className = 'text-muted';
+                        cidCode.textContent = d.cid || '';
+                        btn.appendChild(nameWrap);
+                        btn.appendChild(cidCode);
                         btn.addEventListener('click', () => {
                             state.stack.push({ cid: d.cid, name: d.name });
                             loadDirs();
@@ -590,8 +702,9 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
         }
 
         const huangguoStatusBox = document.getElementById('huangguoShortDramaStatus');
-        const pollHuangguoStatus = async () => {
-            if (!huangguoStatusBox) return;
+        async function pollHuangguoStatus() {
+            stopHuangguoPoll();
+            if (!huangguoStatusBox || !isPanelVisible('section-huangguo-short-drama')) return;
             try {
                 const response = await fetch((EC_BOOT.huangguoShortDramaStatusUrl || '/api/huangguo-short-drama/status'), { cache: 'no-store' });
                 if (response.ok) {
@@ -601,8 +714,6 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
                     const status = state.running ? '运行中' : (state.enabled ? '已启用' : '未启用');
                     const total = Number(progress.total || 0);
                     const processed = Number(progress.processed || 0);
-                    const completed = Number(progress.completed || 0);
-                    const failed = Number(progress.failed || 0);
                     const currentIndex = Number(progress.current_index || 0);
                     const currentPercent = Number(progress.current_percent || 0);
                     const batchDone = total ? Math.min(100, ((processed + (state.running ? currentPercent / 100 : 0)) / total) * 100) : 0;
@@ -627,11 +738,20 @@ const EC_BOOT = _ecBootNode ? JSON.parse(_ecBootNode.textContent || '{}') : {};
             } catch (err) {
                 // Status is informational; keep the last rendered state on transient failures.
             }
-            window.setTimeout(pollHuangguoStatus, 5000);
-        };
-        if (huangguoStatusBox) pollHuangguoStatus();
-
-        if (window.location.hash) {
-            showPanel(window.location.hash.slice(1), false);
+            if (isPanelVisible('section-huangguo-short-drama')) {
+                huangguoStatusTimer = window.setTimeout(pollHuangguoStatus, 5000);
+            }
         }
+
+        const syncFromLocationHash = () => {
+            const hashId = window.location.hash ? window.location.hash.slice(1) : '';
+            if (hashId && document.getElementById(hashId)) {
+                showPanel(hashId, false);
+            } else {
+                showHub(false);
+            }
+        };
+        window.addEventListener('popstate', syncFromLocationHash);
+        window.addEventListener('hashchange', syncFromLocationHash);
+        syncFromLocationHash();
     });

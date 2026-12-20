@@ -31,8 +31,13 @@ def _handle_emby_settings_action(app_mod, config: dict):
     config["drama_calendar"] = drama_cfg
     config["wxpusher"] = app_mod._wxpusher_cfg_from_form(config.get("wxpusher"))
     app_mod.save_config(config)
+    with app_mod._EMBY_SHORT_CACHE_LOCK:
+        app_mod._EMBY_SHORT_CACHE.clear()
+    with app_mod._WATCH_CALENDAR_CACHE_LOCK:
+        app_mod._WATCH_CALENDAR_CACHE.clear()
     app_mod._ensure_emby_gap_fill_scheduler_started()
     app_mod._ensure_emby_library_notify_scheduler_started()
+    app_mod._ensure_emby_poster_scheduler_started()
     if request.form.get("drama_emby_poster_scheduler_run_now") == "on":
         app_mod._append_emby_manage_log([app_mod._emby_manage_log_line(
             "INFO", "poster_scheduler", "已提交海报补全立即执行任务"
@@ -44,10 +49,11 @@ def _handle_emby_settings_action(app_mod, config: dict):
             daemon=True,
         ).start()
         flash("Emby 配置已保存，海报补全已开始后台执行。", "info")
+    else:
+        flash("Emby 配置已保存。", "success")
     app_mod._append_emby_manage_log([
         app_mod._emby_manage_log_line("INFO", "settings", "Emby 配置已保存")
     ])
-    flash("Emby 配置已保存。", "success")
     return redirect(url_for("emby_manage", tab="settings"))
 
 
@@ -61,6 +67,8 @@ def _handle_emby_gap_fill_action(app_mod, config: dict, action: str):
         app_mod._ensure_emby_gap_fill_scheduler_started()
         new_path_prefixes = str((drama_cfg["emby_gap_fill"] or {}).get("path_prefixes") or "").strip()
         if new_path_prefixes != old_path_prefixes:
+            with app_mod._WATCH_CALENDAR_CACHE_LOCK:
+                app_mod._WATCH_CALENDAR_CACHE.clear()
             # 比对口径变了：角标缓存签名随之失效，后台立刻全量重查，
             # 否则页面要干等下一轮调度（小时级）才摆脱「—」。
             threading.Thread(
@@ -855,10 +863,11 @@ def register_emby_routes(flask_app, app_mod):
             return jsonify({"ok": False, "message": "MoviePilot 同步未启用或未配置地址/API Token"}), 200
         timeout = max(5, min(30, int(runtime.get("timeout") or 15)))
         try:
-            response = requests.get(
+            response = app_mod._requests_get(
                 f"{base_url}/api/v1/download/clients",
                 params={"token": token},
                 timeout=timeout,
+                proxy_scope="service",
             )
             response.raise_for_status()
             payload = response.json()
@@ -871,10 +880,11 @@ def register_emby_routes(flask_app, app_mod):
                 names.append(name)
         default_name = ""
         try:
-            settings_response = requests.get(
+            settings_response = app_mod._requests_get(
                 f"{base_url}/api/v1/system/setting/Downloaders",
                 params={"token": token},
                 timeout=timeout,
+                proxy_scope="service",
             )
             settings_payload = settings_response.json()
             for instance in (((settings_payload or {}).get("data") or {}).get("value") or []):
@@ -887,6 +897,65 @@ def register_emby_routes(flask_app, app_mod):
             default_name = ""
         saved = app_mod._normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill")).get("moviepilot_downloader") or ""
         return jsonify({"ok": True, "downloaders": names, "default": default_name, "saved": saved})
+
+    @flask_app.route("/api/emby/test_connection", methods=["POST"])
+    @login_required
+    def api_emby_test_connection():
+        body = request.get_json(silent=True) or {}
+        if not isinstance(body, dict):
+            return jsonify({"success": False, "message": "无效的 JSON 请求"}), 400
+        base_url = str(body.get("base_url") or "").strip().rstrip("/")
+        api_key = str(body.get("api_key") or "").strip()
+        requested_user = str(body.get("user_id") or "").strip()
+        if not base_url or not api_key:
+            return jsonify({"success": False, "message": "请先填写 Emby 地址与 API Key"}), 400
+        ok, sys_info, err = app_mod._emby_request_json(base_url, api_key, "/System/Info", timeout=10)
+        if not ok or not isinstance(sys_info, dict):
+            return jsonify({"success": False, "message": f"Emby 连接失败：{err or '服务器无响应'}"}), 502
+        server_name = str(sys_info.get("ServerName") or sys_info.get("Name") or "Emby").strip()
+        version = str(sys_info.get("Version") or "").strip()
+        resolved_user_id, user_err = app_mod._emby_resolve_user_id(base_url, api_key, requested_user, timeout=8)
+        library_count = 0
+        if resolved_user_id:
+            libs, _ = app_mod._emby_fetch_library_items(base_url, api_key, resolved_user_id, timeout=8)
+            library_count = len(libs or [])
+        elif user_err:
+            return jsonify({
+                "success": True,
+                "server_name": server_name,
+                "version": version,
+                "user_id": "",
+                "library_count": 0,
+                "message": f"已连接 {server_name}{f' ({version})' if version else ''}，但用户解析失败：{user_err}",
+            })
+        return jsonify({
+            "success": True,
+            "server_name": server_name,
+            "version": version,
+            "user_id": resolved_user_id,
+            "library_count": library_count,
+            "message": f"连接成功：{server_name}{f' ({version})' if version else ''} · 用户 {resolved_user_id} · {library_count} 个媒体库",
+        })
+
+    @flask_app.route("/api/emby/role_localization/status")
+    @login_required
+    def api_emby_role_localization_status():
+        state = app_mod.get_emby_role_localization_state() or {}
+        summary = state.get("summary") if isinstance(state.get("summary"), dict) else {}
+        failures = app_mod.get_emby_role_localization_failure_items(limit=100) or []
+        return jsonify({
+            "running": bool(state.get("running")),
+            "status": str(state.get("last_status") or "idle"),
+            "message": str(state.get("last_message") or ""),
+            "last_run_at": str(state.get("last_run_at") or ""),
+            "summary": {
+                "mode": str(summary.get("mode") or "incremental"),
+                "scanned": int(summary.get("scanned", 0) or 0),
+                "updated_items": int(summary.get("updated_items", 0) or 0),
+                "translated_roles": int(summary.get("translated_roles", 0) or 0),
+            },
+            "failure_count": len(failures),
+        })
 
     @flask_app.route("/api/emby/poster/items", methods=["GET"])
     @login_required

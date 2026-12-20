@@ -683,6 +683,7 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "enabled": False,
     "url_cache_expire": 1800,
     "accounts_115": [],
+    "accounts_123": [],
     "accounts_guangya": [],
     "emby_servers": [],
     # 光鸭限速应急开关：命中光鸭账号出链前，先用该 115 账号按同相对路径
@@ -727,6 +728,22 @@ _HOP_BY_HOP_HEADERS = {
 }
 
 
+def _atomic_write_json(path: str, data, *, indent=None) -> None:
+    """进程/线程安全的原子 JSON 落盘（唯一临时文件 + os.replace）。"""
+    os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
+    try:
+        with open(tmp_path, "w", encoding="utf-8") as f:
+            json.dump(data, f, ensure_ascii=False, indent=indent)
+        os.replace(tmp_path, path)
+    finally:
+        try:
+            if os.path.exists(tmp_path):
+                os.remove(tmp_path)
+        except OSError:
+            pass
+
+
 def load_playback_config() -> dict:
     """读取 config.json 中的 playback_proxy 块（带默认值补全）。"""
     env_dir = (os.environ.get("TG_CONFIG_DIR") or os.environ.get("CONFIG_DIR") or "").strip()
@@ -743,6 +760,7 @@ def load_playback_config() -> dict:
     except Exception as exc:
         logger.warning("[PlayProxy] 读取配置失败: %s", exc)
     cfg["accounts_115"] = [a for a in (cfg.get("accounts_115") or []) if isinstance(a, dict)]
+    cfg["accounts_123"] = [a for a in (cfg.get("accounts_123") or []) if isinstance(a, dict)]
     cfg["accounts_guangya"] = [a for a in (cfg.get("accounts_guangya") or []) if isinstance(a, dict)]
     cfg["emby_servers"] = [s for s in (cfg.get("emby_servers") or []) if isinstance(s, dict)]
     return cfg
@@ -2229,11 +2247,7 @@ class PlayProxyManager:
         try:
             with self._active_plays_lock:
                 snapshot = {f"{d}|{i}": rec for (d, i), rec in self._active_plays.items()}
-            os.makedirs(os.path.dirname(self._active_plays_file) or ".", exist_ok=True)
-            tmp_path = self._active_plays_file + ".tmp"
-            with open(tmp_path, "w", encoding="utf-8") as f:
-                json.dump(snapshot, f, ensure_ascii=False)
-            os.replace(tmp_path, self._active_plays_file)
+            _atomic_write_json(self._active_plays_file, snapshot)
         except Exception as exc:
             logger.debug("[PlayProxy] 保存活跃播放登记失败: %s", exc)
 
@@ -2897,6 +2911,9 @@ class PlayProxyManager:
                     copy_cache = getattr(account, "_play_copy_cache", None)
                     if copy_cache is not None:
                         copy_cache.clear()
+                    synced_cache = getattr(account, "_play_copy_dir_synced", None)
+                    if synced_cache is not None:
+                        synced_cache.clear()
                 else:
                     # 删失败：把本批及剩余未处理批次重新登记回去，避免丢失清理记录
                     for r in to_delete[batch_idx * batch_size:]:

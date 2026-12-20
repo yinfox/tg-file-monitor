@@ -1,361 +1,399 @@
-/* self_service_public.html 页面样式（2026-10-29 三期重构：自模板 <style> 块原样提取，位置等价） */
+/* self_service_public.html 页面样式（精简布局、折叠区与暗色模式适配） */
 
-    .public-topbar {
-        display: none;
-    }
+.public-topbar {
+    display: none;
+}
 
-    .public-shell {
-        max-width: 1120px;
-    }
+.public-shell {
+    max-width: 1120px;
+}
 
-    .ssp-page {
-        display: flex;
-        flex-direction: column;
-        gap: 0.75rem;
-    }
+.ssp-page {
+    display: flex;
+    flex-direction: column;
+    gap: 0.75rem;
+}
 
-    .ssp-hero {
-        background:
-            radial-gradient(circle at top right, rgba(14, 165, 233, 0.18), transparent 32%),
-            radial-gradient(circle at 12% 18%, rgba(59, 130, 246, 0.12), transparent 28%),
-            linear-gradient(135deg, rgba(255, 255, 255, 0.52), rgba(248, 250, 252, 0.28));
-        border: 1px solid rgba(14, 165, 233, 0.16);
-    }
+.ssp-hero {
+    background:
+        radial-gradient(circle at top right, rgba(14, 165, 233, 0.18), transparent 32%),
+        radial-gradient(circle at 12% 18%, rgba(59, 130, 246, 0.12), transparent 28%),
+        linear-gradient(135deg, rgba(255, 255, 255, 0.6), rgba(248, 250, 252, 0.34));
+    border: 1px solid rgba(14, 165, 233, 0.16);
+}
 
-    .ssp-hero-body {
-        padding: 0.95rem 1rem !important;
-    }
+.ssp-hero-body {
+    padding: 0.95rem 1rem;
+}
 
-    .ssp-hero-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1.45fr) minmax(260px, 0.9fr);
-        gap: 1rem;
-        align-items: start;
-    }
+.ssp-kicker {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #0284c7;
+    margin-bottom: 0.18rem;
+}
 
-    .ssp-kicker {
-        font-size: 0.68rem;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: #0284c7;
-        margin-bottom: 0.18rem;
-    }
+.ssp-title {
+    margin: 0;
+    font-size: 1.22rem;
+    font-weight: 800;
+    color: var(--ui-text, #0f172a);
+}
 
-    .ssp-title {
-        margin: 0;
-        font-size: 1.18rem;
-        font-weight: 800;
-        color: #0f172a;
-    }
+.ssp-desc {
+    margin-top: 0.28rem;
+    color: var(--ui-text-muted, #64748b);
+    font-size: 0.82rem;
+    line-height: 1.42;
+}
 
-    .ssp-desc {
-        margin-top: 0.28rem;
-        color: #64748b;
-        font-size: 0.8rem;
-        line-height: 1.42;
-    }
+.ssp-chip-row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.35rem;
+    margin-top: 0.55rem;
+}
 
-    .ssp-chip-row {
-        display: flex;
-        flex-wrap: wrap;
-        gap: 0.35rem;
-        margin-top: 0.55rem;
-    }
+.ssp-chip {
+    display: inline-flex;
+    align-items: center;
+    gap: 0.32rem;
+    padding: 0.2rem 0.55rem;
+    border-radius: 999px;
+    background: rgba(226, 232, 240, 0.9);
+    color: #334155;
+    font-size: 0.71rem;
+    font-weight: 800;
+    border: 1px solid rgba(100, 116, 139, 0.22);
+}
 
-    .ssp-chip {
-        display: inline-flex;
-        align-items: center;
-        gap: 0.32rem;
-        padding: 0.2rem 0.55rem;
-        border-radius: 999px;
-        background: rgba(226, 232, 240, 0.9);
-        color: #334155;
-        font-size: 0.71rem;
-        font-weight: 800;
-        border: 1px solid rgba(100, 116, 139, 0.22);
-    }
+.ssp-chip.is-on {
+    background: rgba(209, 250, 229, 0.94);
+    color: #047857;
+    border-color: rgba(16, 185, 129, 0.38);
+}
 
-    .ssp-chip.is-on {
-        background: rgba(209, 250, 229, 0.94);
-        color: #047857;
-        border-color: rgba(16, 185, 129, 0.38);
-    }
+.ssp-chip.is-warn {
+    background: rgba(254, 243, 199, 0.94);
+    color: #92400e;
+    border-color: rgba(245, 158, 11, 0.34);
+}
 
-    .ssp-chip.is-warn {
-        background: rgba(254, 243, 199, 0.94);
-        color: #92400e;
-        border-color: rgba(245, 158, 11, 0.34);
-    }
+.ssp-main-grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.3fr) minmax(300px, 0.85fr);
+    gap: 1rem;
+    align-items: start;
+}
 
-    .ssp-hero-note {
-        padding: 0.82rem 0.9rem;
-        border-radius: 0.95rem;
-        background: rgba(255, 255, 255, 0.34);
-        border: 1px solid rgba(148, 163, 184, 0.22);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.36);
-    }
+.ssp-aside {
+    display: grid;
+    gap: 0.9rem;
+    position: sticky;
+    top: 1rem;
+}
 
-    .ssp-hero-note-title {
-        display: flex;
-        align-items: center;
-        gap: 0.45rem;
-        font-size: 0.82rem;
-        font-weight: 800;
-        color: #0f172a;
-    }
+.ssp-aside-card {
+    padding: 0.95rem 1rem;
+    border-radius: 1rem;
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.2);
+    box-shadow: 0 10px 24px rgba(15, 23, 42, 0.04);
+}
 
-    .ssp-hero-note-list {
-        margin-top: 0.6rem;
-        display: grid;
-        gap: 0.45rem;
-    }
+.ssp-aside-kicker {
+    font-size: 0.68rem;
+    font-weight: 700;
+    letter-spacing: 0.08em;
+    text-transform: uppercase;
+    color: #0284c7;
+    margin-bottom: 0.28rem;
+}
 
-    .ssp-hero-note-item {
-        display: flex;
-        gap: 0.55rem;
-        font-size: 0.78rem;
-        color: #334155;
-        line-height: 1.45;
-    }
+.ssp-aside-title {
+    font-size: 0.96rem;
+    font-weight: 800;
+    color: var(--ui-text, #0f172a);
+    margin-bottom: 0.65rem;
+}
 
-    .ssp-hero-note-item strong {
-        color: #0f172a;
-        font-weight: 800;
-        white-space: nowrap;
-    }
+.ssp-aside-tips {
+    display: grid;
+    gap: 0.55rem;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+}
 
+.ssp-aside-tips li {
+    display: flex;
+    gap: 0.55rem;
+    font-size: 0.8rem;
+    color: #334155;
+    line-height: 1.48;
+}
+
+.ssp-aside-tips li::before {
+    content: "•";
+    color: #0284c7;
+    font-weight: 900;
+    line-height: 1.2;
+}
+
+.ssp-panel {
+    border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.ssp-form-shell {
+    padding: 0.8rem;
+    border-radius: 0.9rem;
+    background: rgba(255, 255, 255, 0.28);
+    border: 1px solid rgba(148, 163, 184, 0.18);
+}
+
+.ssp-form-shell .form-control,
+.ssp-form-shell .form-select {
+    border-radius: 0.7rem;
+}
+
+.ssp-form-shell .form-label {
+    font-weight: 700;
+    color: var(--ui-text, #0f172a);
+    margin-bottom: 0.32rem;
+    font-size: 0.8rem;
+}
+
+.ssp-page .form-text {
+    margin-top: 0.34rem;
+    font-size: 0.76rem;
+    color: #334155;
+    font-weight: 600;
+    line-height: 1.45;
+}
+
+.ssp-pref-details {
+    padding: 0.55rem 0.75rem;
+    border-radius: 0.7rem;
+    background: rgba(248, 250, 252, 0.72);
+    border: 1px solid rgba(148, 163, 184, 0.22);
+}
+
+.ssp-pref-summary {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 0.5rem;
+    cursor: pointer;
+    list-style: none;
+    font-size: 0.8rem;
+    font-weight: 700;
+    color: #334155;
+}
+
+.ssp-pref-summary::-webkit-details-marker {
+    display: none;
+}
+
+.ssp-note-emphasis {
+    padding: 0.42rem 0.58rem;
+    border-radius: 0.7rem;
+    background: rgba(255, 255, 255, 0.56);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+}
+
+.ssp-note-emphasis.is-warn {
+    background: rgba(254, 249, 195, 0.62);
+    border-color: rgba(245, 158, 11, 0.3);
+    color: #92400e;
+}
+
+.ssp-caption {
+    font-size: 0.75rem;
+}
+
+.ssp-summary-toggle {
+    font-size: 0.75rem;
+    cursor: pointer;
+}
+
+.ssp-rid-label {
+    font-size: 0.7rem;
+    word-break: break-all;
+}
+
+.ssp-detail-pre {
+    white-space: pre-wrap;
+    word-break: break-word;
+    font-size: 0.76rem;
+    background: rgba(248, 250, 252, 0.95);
+    color: #1f2937;
+    border-color: rgba(148, 163, 184, 0.35);
+    max-height: 320px;
+    overflow-y: auto;
+}
+
+.ssp-record-list {
+    max-height: 520px;
+    overflow-y: auto;
+}
+
+.ssp-record-list .list-group-item {
+    background: rgba(248, 250, 252, 0.86);
+    border-color: rgba(148, 163, 184, 0.24);
+}
+
+.ss-resource-toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+}
+
+.ss-resource-toolbar .form-control {
+    flex: 1 1 12rem;
+}
+
+.ss-resource-actions {
+    min-width: 132px;
+}
+
+.ss-note-text {
+    margin-top: 0.55rem;
+    padding: 0.55rem 0.65rem;
+    border-radius: 0.75rem;
+    background: rgba(248, 250, 252, 0.96);
+    border: 1px solid rgba(148, 163, 184, 0.24);
+    color: #334155;
+    font-size: 0.8rem;
+    font-weight: 600;
+    line-height: 1.6;
+}
+
+.ss-resource-action-note {
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: #475569;
+}
+
+.ssp-result-box .text-muted,
+.ssp-result-hint {
+    color: #334155;
+    font-weight: 600;
+}
+
+:root[data-theme="dark"] .ssp-hero {
+    background:
+        radial-gradient(circle at top right, rgba(14, 165, 233, 0.22), transparent 34%),
+        linear-gradient(135deg, rgba(15, 23, 42, 0.9), rgba(30, 41, 59, 0.82));
+    border-color: rgba(100, 116, 139, 0.34);
+}
+
+:root[data-theme="dark"] .ssp-title,
+:root[data-theme="dark"] .ssp-aside-title,
+:root[data-theme="dark"] .ssp-form-shell .form-label,
+:root[data-theme="dark"] .ssp-pref-summary,
+:root[data-theme="dark"] .ss-resource-title {
+    color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .ssp-desc,
+:root[data-theme="dark"] .ssp-aside-tips li,
+:root[data-theme="dark"] .ssp-page .form-text,
+:root[data-theme="dark"] .ss-resource-action-note,
+:root[data-theme="dark"] .ssp-result-box .text-muted,
+:root[data-theme="dark"] .ssp-result-hint {
+    color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .ssp-chip {
+    background: rgba(30, 41, 59, 0.86);
+    border-color: rgba(100, 116, 139, 0.36);
+    color: #cbd5e1;
+}
+
+:root[data-theme="dark"] .ssp-chip.is-on {
+    background: rgba(16, 185, 129, 0.18);
+    color: #6ee7b7;
+    border-color: rgba(16, 185, 129, 0.36);
+}
+
+:root[data-theme="dark"] .ssp-chip.is-warn {
+    background: rgba(245, 158, 11, 0.18);
+    color: #fcd34d;
+    border-color: rgba(245, 158, 11, 0.36);
+}
+
+:root[data-theme="dark"] .ssp-aside-card,
+:root[data-theme="dark"] .ssp-form-shell,
+:root[data-theme="dark"] .ssp-pref-details {
+    background: rgba(15, 23, 42, 0.56);
+    border-color: rgba(100, 116, 139, 0.32);
+}
+
+:root[data-theme="dark"] .ssp-note-emphasis.is-warn {
+    background: rgba(245, 158, 11, 0.16);
+    border-color: rgba(245, 158, 11, 0.36);
+    color: #fcd34d;
+}
+
+:root[data-theme="dark"] .ssp-detail-pre {
+    background: rgba(15, 23, 42, 0.86);
+    color: #e2e8f0;
+    border-color: rgba(100, 116, 139, 0.36);
+}
+
+:root[data-theme="dark"] .ssp-record-list .list-group-item {
+    background: rgba(15, 23, 42, 0.52);
+    border-color: rgba(100, 116, 139, 0.26);
+    color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .ss-resource-card {
+    background: rgba(30, 41, 59, 0.86);
+    color: #e2e8f0;
+}
+
+:root[data-theme="dark"] .ss-note-text {
+    background: rgba(15, 23, 42, 0.72);
+    border-color: rgba(100, 116, 139, 0.34);
+    color: #e2e8f0;
+}
+
+@media (max-width: 991.98px) {
     .ssp-main-grid {
-        display: grid;
-        grid-template-columns: minmax(0, 1.35fr) minmax(280px, 0.78fr);
-        gap: 1rem;
-        align-items: start;
+        grid-template-columns: 1fr;
     }
 
     .ssp-aside {
-        display: grid;
-        gap: 0.9rem;
-        position: sticky;
-        top: 1rem;
+        position: static;
+    }
+}
+
+@media (max-width: 767.98px) {
+    .public-shell {
+        padding-top: 0.75rem;
+        padding-bottom: 1rem;
     }
 
-    .ssp-aside-card {
-        padding: 0.95rem 1rem;
-        border-radius: 1rem;
-        background: rgba(255, 255, 255, 0.26);
-        border: 1px solid rgba(148, 163, 184, 0.2);
-        box-shadow:
-            0 10px 24px rgba(15, 23, 42, 0.04),
-            inset 0 1px 0 rgba(255, 255, 255, 0.32);
+    .ssp-page {
+        gap: 0.6rem;
     }
 
-    .ssp-aside-kicker {
-        font-size: 0.68rem;
-        font-weight: 700;
-        letter-spacing: 0.08em;
-        text-transform: uppercase;
-        color: #0284c7;
-        margin-bottom: 0.28rem;
+    .ssp-hero-body {
+        padding: 0.85rem;
     }
 
-    .ssp-aside-title {
-        font-size: 0.96rem;
-        font-weight: 800;
-        color: #0f172a;
-        margin-bottom: 0.65rem;
+    .ssp-title {
+        font-size: 1.05rem;
     }
 
-    .ssp-aside-list {
-        display: grid;
-        gap: 0.55rem;
-    }
-
-    .ssp-aside-item {
-        display: flex;
-        justify-content: space-between;
-        gap: 0.75rem;
-        font-size: 0.8rem;
-    }
-
-    .ssp-aside-label {
-        color: #64748b;
-        font-weight: 700;
-    }
-
-    .ssp-aside-value {
-        color: #0f172a;
-        font-weight: 800;
-        text-align: right;
-        word-break: break-word;
-    }
-
-    .ssp-aside-tips {
-        display: grid;
-        gap: 0.55rem;
-        margin: 0;
-        padding: 0;
-        list-style: none;
-    }
-
-    .ssp-aside-tips li {
-        display: flex;
-        gap: 0.55rem;
-        font-size: 0.8rem;
-        color: #334155;
-        line-height: 1.48;
-    }
-
-    .ssp-aside-tips li::before {
-        content: "•";
-        color: #0284c7;
-        font-weight: 900;
-        line-height: 1.2;
-    }
-
-    .ssp-panel {
-        border: 1px solid rgba(148, 163, 184, 0.18);
+    .ssp-desc {
+        font-size: 0.76rem;
     }
 
     .ssp-form-shell {
-        padding: 0.75rem;
-        border-radius: 0.9rem;
-        background: rgba(255, 255, 255, 0.12);
-        border: 1px solid rgba(148, 163, 184, 0.18);
+        padding: 0.68rem;
     }
-
-    .ssp-form-shell .form-control,
-    .ssp-form-shell .form-select {
-        border-radius: 0.75rem;
-    }
-
-    .ssp-form-shell .form-label {
-        font-weight: 700;
-        color: #0f172a;
-        margin-bottom: 0.32rem;
-        font-size: 0.8rem;
-    }
-
-    .ssp-page .form-text {
-        margin-top: 0.34rem;
-        font-size: 0.76rem;
-        color: #1e293b;
-        font-weight: 600;
-        line-height: 1.45;
-    }
-
-    .ssp-note-emphasis {
-        padding: 0.42rem 0.58rem;
-        border-radius: 0.75rem;
-        background: rgba(255, 255, 255, 0.56);
-        border: 1px solid rgba(148, 163, 184, 0.24);
-        box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.4);
-    }
-
-    .ssp-note-emphasis.is-warn {
-        background: rgba(254, 249, 195, 0.62);
-        border-color: rgba(245, 158, 11, 0.3);
-        color: #92400e;
-    }
-
-    .ssp-result-box pre {
-        max-height: 320px;
-        overflow-y: auto;
-    }
-
-    .ssp-result-box .text-muted,
-    .ssp-result-hint {
-        color: #334155 !important;
-        font-weight: 600;
-    }
-
-    .ssp-resource-note {
-        margin-top: 0.6rem;
-        padding: 0.55rem 0.65rem;
-        border-radius: 0.75rem;
-        background: rgba(248, 250, 252, 0.96);
-        border: 1px solid rgba(148, 163, 184, 0.24);
-        color: #334155;
-        font-size: 0.8rem;
-        font-weight: 600;
-        line-height: 1.6;
-    }
-
-    .ssp-resource-action-note {
-        font-size: 0.78rem;
-        font-weight: 600;
-        color: #475569;
-    }
-
-    .ssp-inline-meta {
-        margin-top: 0.75rem;
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.75rem;
-        padding-top: 0.75rem;
-        border-top: 1px solid rgba(148, 163, 184, 0.18);
-        font-size: 0.78rem;
-    }
-
-    .ssp-inline-meta-label {
-        color: #64748b;
-        font-weight: 700;
-    }
-
-    .ssp-inline-meta-value {
-        color: #0f172a;
-        font-weight: 800;
-        text-align: right;
-        word-break: break-word;
-    }
-
-    @media (max-width: 991.98px) {
-        .ssp-hero-grid,
-        .ssp-main-grid {
-            grid-template-columns: 1fr;
-        }
-
-        .ssp-aside {
-            display: none;
-        }
-    }
-
-    @media (max-width: 767.98px) {
-        .public-shell {
-            padding-top: 0.75rem !important;
-            padding-bottom: 1rem !important;
-        }
-
-        .ssp-page {
-            gap: 0.6rem;
-        }
-
-        .ssp-hero-body {
-            padding: 0.85rem !important;
-        }
-
-        .ssp-hero-grid {
-            gap: 0.6rem;
-        }
-
-        .ssp-title {
-            font-size: 1.05rem;
-        }
-
-        .ssp-desc {
-            font-size: 0.76rem;
-        }
-
-        .ssp-form-shell {
-            padding: 0.68rem;
-        }
-
-        .ssp-inline-meta {
-            flex-direction: column;
-            align-items: flex-start;
-        }
-
-        .ssp-inline-meta-value {
-            text-align: left;
-        }
-    }
+}

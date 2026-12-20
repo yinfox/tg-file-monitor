@@ -178,7 +178,7 @@ class GapFillDownloaderEndpointTestCase(unittest.TestCase):
 
         client = app_module.app.test_client()
         with patch.object(app_module, "load_config", return_value=config), \
-             patch("app.app.requests.get", side_effect=fake_get):
+             patch("app.app._requests_get", side_effect=fake_get):
             with client.session_transaction() as sess:
                 sess["logged_in"] = True
             response = client.get("/api/emby/gap_fill/moviepilot_downloaders")

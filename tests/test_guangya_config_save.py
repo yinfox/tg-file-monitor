@@ -76,7 +76,7 @@ class GuangyaConfigSaveTestCase(unittest.TestCase):
                             saved = json.loads(config_path.read_text(encoding="utf-8"))
                             self.assertIs(saved.get("guangya_use_message_title"), enabled)
                             self.assertIs(app_module.load_config()["guangya_use_message_title"], enabled)
-                            if route != "/file_config":
+                            if route == "/extension_config":
                                 page = client.get(route)
                                 self.assertEqual(page.status_code, 200)
                                 parser = SwitchParser()

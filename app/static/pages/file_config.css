@@ -173,57 +173,6 @@
         color: #334155;
     }
 
-    .file-nav-card {
-        position: static;
-        border-style: dashed;
-    }
-
-    .file-nav-list {
-        display: grid;
-        grid-template-columns: repeat(auto-fit, minmax(150px, 1fr));
-        gap: 0.45rem;
-    }
-
-    .file-nav-link {
-        display: flex;
-        align-items: center;
-        justify-content: space-between;
-        gap: 0.6rem;
-        padding: 0.55rem 0.7rem;
-        border-radius: 0.75rem;
-        border: 1px solid var(--fc-border);
-        background: rgba(9, 18, 34, 0.82);
-        color: #9ec8e8;
-        text-decoration: none;
-        transition: all 0.2s ease;
-        font-size: 0.76rem;
-    }
-
-    .file-nav-link:hover {
-        color: #f1fcff;
-        border-color: rgba(0, 234, 255, 0.18);
-        transform: translateY(-1px);
-        box-shadow: 0 0 24px rgba(0, 234, 255, 0.08);
-    }
-
-    .file-nav-link.active {
-        color: #f1fcff;
-        background: linear-gradient(90deg, rgba(0, 234, 255, 0.12), rgba(8, 16, 30, 0.84));
-        border-color: rgba(0, 234, 255, 0.18);
-        box-shadow: 0 0 24px rgba(0, 234, 255, 0.08);
-    }
-
-    .file-nav-link i {
-        color: var(--fc-accent);
-        margin-right: 0.35rem;
-    }
-
-    .file-nav-meta {
-        font-size: 0.75rem;
-        color: var(--fc-muted);
-        line-height: 1.5;
-    }
-
     .file-section.is-jumping > .file-section-header,
     .file-section.is-jumping > .card {
         position: relative;
@@ -486,20 +435,6 @@
         color: #334155;
     }
 
-    .file-nav-link {
-        background: rgba(255, 255, 255, 0.74);
-        color: #49617a;
-        box-shadow: none;
-    }
-
-    .file-nav-link:hover,
-    .file-nav-link.active {
-        color: #17314c;
-        border-color: rgba(125, 160, 190, 0.22);
-        background: linear-gradient(90deg, rgba(84, 208, 255, 0.12), rgba(255, 255, 255, 0.76));
-        box-shadow: 0 10px 22px rgba(37, 78, 122, 0.08);
-    }
-
     .file-inline-badge,
     .file-task-tag {
         background: rgba(84, 208, 255, 0.12);
@@ -563,38 +498,9 @@
         padding: 0 !important;
     }
 
-    #fileSectionModal .file-section-header {
-        display: none;
-    }
-
-    #fileSectionModal .card {
-        margin-bottom: 0;
-    }
-
     @media (min-width: 992px) {
         .file-section {
             scroll-margin-top: 1.35rem;
-        }
-
-    }
-
-    @media (min-width: 992px) {
-        .file-config-page .row.g-3 > .col-xl-3,
-        .file-config-page .row.g-3 > .col-xl-9,
-        .file-config-page .row.g-3 > .col-lg-7,
-        .file-config-page .row.g-3 > .col-lg-5 {
-            width: 100%;
-            flex: 0 0 auto;
-        }
-
-        .file-nav-card {
-            position: static;
-        }
-    }
-
-    @media (max-width: 1199.98px) {
-        .file-nav-card {
-            position: static;
         }
     }
 
@@ -834,4 +740,78 @@
 
     .file-subcard-details > summary:hover {
         color: var(--fc-accent, #8b5cf6);
+    }
+
+    .file-metric-accent-primary {
+        --metric-accent: #8b5cf6;
+    }
+
+    .file-metric-accent-info {
+        --metric-accent: #16b1ff;
+    }
+
+    .file-metric-accent-warning {
+        --metric-accent: #ffb400;
+    }
+
+    .file-metric-accent-danger {
+        --metric-accent: #ff4c51;
+    }
+
+    .file-filter-bar {
+        display: flex;
+        flex-wrap: wrap;
+        align-items: center;
+        gap: 0.5rem;
+        padding: 0.55rem 0.85rem;
+        background: rgba(248, 252, 255, 0.72);
+    }
+
+    .file-filter-search {
+        flex: 1 1 220px;
+        min-width: 180px;
+    }
+
+    .file-status-pills .btn {
+        font-weight: 700;
+    }
+
+    .file-inline-switches {
+        padding: 0.45rem 0.7rem;
+        border: 1px solid rgba(125, 160, 190, 0.22);
+        border-radius: 0.5rem;
+        background: rgba(248, 252, 255, 0.82);
+    }
+
+    .file-editor-fold {
+        border: 1px solid rgba(125, 160, 190, 0.22);
+        border-radius: 0.6rem;
+        background: rgba(248, 252, 255, 0.65);
+        overflow: hidden;
+    }
+
+    .file-editor-fold-summary {
+        display: flex;
+        align-items: center;
+        justify-content: space-between;
+        gap: 0.5rem;
+        padding: 0.55rem 0.8rem;
+        font-size: 0.84rem;
+        font-weight: 700;
+        color: #23405d;
+        cursor: pointer;
+        list-style: none;
+    }
+
+    .file-editor-fold-summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .file-editor-fold[open] .file-editor-fold-summary {
+        border-bottom: 1px solid rgba(125, 160, 190, 0.18);
+        background: rgba(255, 255, 255, 0.75);
+    }
+
+    .file-editor-fold-body {
+        padding: 0.7rem 0.8rem 0.8rem;
     }

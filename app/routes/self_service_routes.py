@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import hmac
 import time
 from typing import Optional
 
@@ -537,6 +538,8 @@ def register_self_service_routes(flask_app, app_mod) -> None:
             has_open_api_key=app_mod._runtime_hdhive_open_api_ready(runtime),
             use_open_api=runtime.get("use_open_api"),
             resource_provider=runtime.get("resource_provider"),
+            public_enabled=bool(config.get("self_service_public_enabled", False)),
+            storage_label=app_mod._storage_mode_label(runtime.get("storage_mode") or "any"),
             request_id=(request.args.get("rid") or "").strip(),
             request_result=app_mod._get_self_service_result(request.args.get("rid") or ""),
             recent_limit=app_mod.SELF_SERVICE_RECENT_DISPLAY_LIMIT,
@@ -642,9 +645,30 @@ def register_self_service_routes(flask_app, app_mod) -> None:
                 return redirect(url_for("self_service_public"))
 
             if action == "public_login":
+                rate_cfg = (
+                    config.get("self_service_public_rate_limit")
+                    if isinstance(config.get("self_service_public_rate_limit"), dict)
+                    else {}
+                )
+                if bool(rate_cfg.get("enabled", True)):
+                    try:
+                        base_max = int(rate_cfg.get("max_requests", 3) or 3)
+                    except (TypeError, ValueError):
+                        base_max = 3
+                    login_max = max(5, min(base_max * 3, 20))
+                    allowed, retry_after = app_mod._check_public_rate_limit(
+                        request,
+                        rate_cfg,
+                        bucket_prefix="login:",
+                        max_requests_override=login_max,
+                    )
+                    if not allowed:
+                        flash(f"登录尝试过于频繁，请在 {retry_after} 秒后再试。", "warning")
+                        return redirect(url_for("self_service_public"))
+
                 if public_access_key:
                     provided_key = (request.form.get("access_key") or "").strip()
-                    if provided_key != public_access_key:
+                    if not hmac.compare_digest(provided_key, public_access_key):
                         flash("访问口令错误。", "error")
                         return redirect(url_for("self_service_public"))
                     app_mod._set_self_service_public_access_granted(public_access_key)
@@ -711,6 +735,7 @@ def register_self_service_routes(flask_app, app_mod) -> None:
             has_open_api_key=app_mod._runtime_hdhive_open_api_ready(runtime),
             use_open_api=runtime.get("use_open_api"),
             resource_provider=runtime.get("resource_provider"),
+            storage_label=app_mod._storage_mode_label(runtime.get("storage_mode") or "any"),
             target_display="管理员" if runtime.get("effective_targets") else "未配置",
             request_id=request_id,
             request_result=request_result,

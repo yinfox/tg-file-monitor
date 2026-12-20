@@ -1381,9 +1381,13 @@ def _danmu_auto_download_cfg_from_form(base: dict, legacy_gap_cfg: Optional[dict
         tv_scope_raw = "all_seasons"
     danmu_cfg["danmu_tv_download_scope"] = tv_scope_raw
     danmu_cfg["danmu_next_episode_enabled"] = _app().request.form.get("drama_danmu_next_episode_enabled") == "on"
-    danmu_cfg["danmu_excluded_library_ids"] = ",".join(
-        _app()._parse_emby_library_ids(_app().request.form.getlist("drama_danmu_excluded_library_id"))
-    )
+    if (
+        _app().request.form.get("drama_danmu_excluded_library_scope_present") == "1"
+        or "drama_danmu_excluded_library_id" in _app().request.form
+    ):
+        danmu_cfg["danmu_excluded_library_ids"] = ",".join(
+            _app()._parse_emby_library_ids(_app().request.form.getlist("drama_danmu_excluded_library_id"))
+        )
     try:
         timeout_raw = (_app().request.form.get("drama_danmu_api_timeout_seconds") or "").strip()
         timeout_seconds = int(timeout_raw) if timeout_raw else int(danmu_cfg.get("danmu_api_timeout_seconds", 20) or 20)
@@ -1584,9 +1588,13 @@ def _emby_role_localization_cfg_from_form(base: dict, legacy_gap_cfg: Optional[d
     except Exception:
         auto_recent_limit = 30
     role_cfg["auto_recent_limit"] = max(5, min(auto_recent_limit, 200))
-    role_cfg["auto_excluded_library_ids"] = ",".join(
-        _app()._parse_emby_library_ids(_app().request.form.getlist("drama_emby_role_auto_excluded_library_id"))
-    )
+    if (
+        _app().request.form.get("drama_emby_role_auto_excluded_library_scope_present") == "1"
+        or "drama_emby_role_auto_excluded_library_id" in _app().request.form
+    ):
+        role_cfg["auto_excluded_library_ids"] = ",".join(
+            _app()._parse_emby_library_ids(_app().request.form.getlist("drama_emby_role_auto_excluded_library_id"))
+        )
     return role_cfg
 
 
@@ -1780,16 +1788,62 @@ def _emby_reporting_usage_series(payload, days: int, *, value_divisor: float = 1
     return [{"date": date_key, "value": value} for date_key, value in totals.items()]
 
 
+def _emby_reporting_nice_axis(max_value: float, *, steps: int = 5, allow_float: bool = False) -> Tuple[float, list]:
+    safe_steps = max(2, int(steps or 5))
+    raw_max = max(0.0, float(max_value or 0.0))
+    if raw_max <= 0:
+        top = float(safe_steps)
+    else:
+        raw_step = raw_max / safe_steps
+        magnitude = 10 ** math.floor(math.log10(raw_step)) if raw_step > 0 else 1.0
+        scaled = raw_step / magnitude
+        if not allow_float:
+            if scaled <= 1:
+                nice_step = 1 * magnitude
+            elif scaled <= 2:
+                nice_step = 2 * magnitude
+            elif scaled <= 3:
+                nice_step = 3 * magnitude
+            elif scaled <= 5:
+                nice_step = 5 * magnitude
+            else:
+                nice_step = 10 * magnitude
+            if nice_step < 1:
+                nice_step = 1.0
+        else:
+            if scaled <= 1:
+                nice_step = 1 * magnitude
+            elif scaled <= 2:
+                nice_step = 2 * magnitude
+            elif scaled <= 2.5:
+                nice_step = 2.5 * magnitude
+            elif scaled <= 5:
+                nice_step = 5 * magnitude
+            else:
+                nice_step = 10 * magnitude
+        top = nice_step * safe_steps
+    labels = []
+    for idx in range(safe_steps, -1, -1):
+        val = (top * idx) / safe_steps
+        if abs(val - round(val)) < 1e-6:
+            labels.append(str(int(round(val))))
+        elif allow_float:
+            labels.append(f"{val:.1f}")
+        else:
+            labels.append(str(int(round(val))))
+    return top, labels
+
+
 def _emby_reporting_prepare_trend(count_payload, time_payload, days: int) -> list:
     count_rows = _app()._emby_reporting_usage_series(count_payload, days)
     time_rows = _app()._emby_reporting_usage_series(time_payload, days, value_divisor=3600.0)
     count_by_date = {row["date"]: row["value"] for row in count_rows}
     time_by_date = {row["date"]: row["value"] for row in time_rows}
     dates = sorted(set(count_by_date) | set(time_by_date))
-    max_count = max([count_by_date.get(date_key, 0) for date_key in dates] or [1])
-    max_time = max([time_by_date.get(date_key, 0) for date_key in dates] or [1])
-    max_count = max(max_count, 1)
-    max_time = max(max_time, 1)
+    raw_max_count = max([count_by_date.get(date_key, 0) for date_key in dates] or [0])
+    raw_max_time = max([time_by_date.get(date_key, 0) for date_key in dates] or [0])
+    count_top, _ = _emby_reporting_nice_axis(raw_max_count, steps=5, allow_float=False)
+    time_top, _ = _emby_reporting_nice_axis(raw_max_time, steps=5, allow_float=True)
     total = max(len(dates) - 1, 1)
     trend = []
     for idx, date_key in enumerate(dates):
@@ -1800,9 +1854,9 @@ def _emby_reporting_prepare_trend(count_payload, time_payload, days: int) -> lis
             "label": date_key[5:],
             "count": int(round(count_value)),
             "time_hours": round(time_value, 1),
-            "count_height": max(2, round((count_value / max_count) * 100, 2)) if count_value else 0,
+            "count_height": max(2, round((count_value / count_top) * 100, 2)) if count_value else 0,
             "time_x": round((idx / total) * 100, 2),
-            "time_y": round(96 - ((time_value / max_time) * 88), 2),
+            "time_y": round(96 - ((time_value / time_top) * 88), 2),
         })
     return trend
 
@@ -1935,6 +1989,8 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, 
             "content_count": 0,
         },
         "trend": [],
+        "count_axis": ["5", "4", "3", "2", "1", "0"],
+        "time_axis": ["5", "4", "3", "2", "1", "0"],
         "user_top": [],
         "media_top": [],
     }
@@ -1949,6 +2005,12 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, 
     )
     cached_stats = _app()._emby_ttl_cache_get(cache_key, 90)
     if isinstance(cached_stats, dict):
+        if "count_axis" not in cached_stats or "time_axis" not in cached_stats:
+            trend_rows = cached_stats.get("trend") or []
+            _, c_axis = _emby_reporting_nice_axis(max([_app()._as_float(r.get("count")) for r in trend_rows] or [0]), steps=5, allow_float=False)
+            _, t_axis = _emby_reporting_nice_axis(max([_app()._as_float(r.get("time_hours")) for r in trend_rows] or [0]), steps=5, allow_float=True)
+            cached_stats.setdefault("count_axis", c_axis)
+            cached_stats.setdefault("time_axis", t_axis)
         _app()._emby_reporting_enrich_media_rows(
             base_url,
             api_key,
@@ -2009,9 +2071,15 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, 
     for row in media_top:
         row["width"] = max(2, round(((row.get("count") or 0) / max(1, max_media)) * 100, 2)) if row.get("count") else 0
 
+    trend_rows = _app()._emby_reporting_prepare_trend(count_payload, time_payload if ok_time else [], stats["days"])
+    _, count_axis = _emby_reporting_nice_axis(max([_app()._as_float(r.get("value")) for r in count_series] or [0]), steps=5, allow_float=False)
+    _, time_axis = _emby_reporting_nice_axis(max([_app()._as_float(r.get("value")) for r in time_series] or [0]), steps=5, allow_float=True)
+
     stats.update({
         "available": True,
-        "trend": _app()._emby_reporting_prepare_trend(count_payload, time_payload if ok_time else [], stats["days"]),
+        "trend": trend_rows,
+        "count_axis": count_axis,
+        "time_axis": time_axis,
         "user_top": user_top,
         "media_top": media_top,
         "summary": {
@@ -2084,7 +2152,7 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                 organize_filter = _app()._normalize_emby_organize_filter(latest_organize_filter)
     role_tab_fast_mode = active_tab == "role_localization" and not bool(scan_duplicates)
     needs_user = active_tab in ("dashboard", "playback", "duplicates", "organize", "low_rating", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
-    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "low_rating", "poster", "settings", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
+    needs_libraries = active_tab in ("dashboard", "duplicates", "organize", "low_rating", "poster", "gap_fill", "role_localization", "danmu") or bool(scan_duplicates)
     needs_dashboard = active_tab == "dashboard"
     needs_playback = active_tab in ("dashboard", "playback")
     needs_reporting = active_tab == "playback"
@@ -2110,42 +2178,17 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
 
     if base_url and api_key:
         if needs_dashboard:
-            ok, payload, err = _app()._emby_request_json_cached(base_url, api_key, "/System/Info", timeout=15, ttl_seconds=60)
-            if ok and isinstance(payload, dict):
-                system_info = payload
-            elif not connection_error:
-                connection_error = err
+            def _fetch_sys_info():
+                return _app()._emby_request_json_cached(base_url, api_key, "/System/Info", timeout=15, ttl_seconds=60)
 
-            ok, payload, err = _app()._emby_request_json_cached(
-                base_url,
-                api_key,
-                "/Users/Query",
-                params={"Limit": "100"},
-                timeout=8,
-                ttl_seconds=60,
-            )
-            if ok and isinstance(payload, dict) and isinstance(payload.get("Items"), list):
-                users = payload.get("Items") or []
+            def _fetch_sessions():
+                return _app()._emby_request_json_cached(base_url, api_key, "/Sessions", timeout=8, ttl_seconds=5)
 
-        if needs_playback:
-            ok, payload, err = _app()._emby_request_json_cached(base_url, api_key, "/Sessions", timeout=8, ttl_seconds=5)
-            if ok and isinstance(payload, list):
-                playback_stats = _app()._build_emby_playback_stats(payload)
-            elif err:
-                playback_error = err
+            def _fetch_libs():
+                return _app()._emby_fetch_library_items(base_url, api_key, user_id, timeout=8)
 
-        if needs_reporting:
-            reporting_stats = _app()._build_emby_reporting_stats(base_url, api_key, days=reporting_days, user_id=user_id)
-
-        if role_tab_fast_mode:
-            # Keep role-localization tab responsive even when Emby is slow/busy.
-            user_err = ""
-            connection_error = ""
-
-        if user_id and needs_libraries:
-            emby_libraries, library_error = _app()._emby_fetch_library_items(base_url, api_key, user_id, timeout=8)
-            if needs_dashboard:
-                ok, payload, _ = _app()._emby_request_json_cached(
+            def _fetch_counts():
+                return _app()._emby_request_json_cached(
                     base_url,
                     api_key,
                     "/Items/Counts",
@@ -2153,24 +2196,78 @@ def _build_emby_manage_context(config: dict, *, scan_duplicates: bool = False, a
                     timeout=8,
                     ttl_seconds=60,
                 )
-                if ok and isinstance(payload, dict):
-                    item_counts = payload
 
-            if scan_duplicates:
-                duplicate_scan_state = _app()._get_matching_emby_duplicate_scan_state(
-                    active_tab,
-                    selected_duplicate_library_ids,
-                    duplicate_year_filter,
-                    organize_filter,
-                )
-                if duplicate_scan_state.get("status") == "success":
-                    duplicate_groups = duplicate_scan_state.get("groups") if isinstance(duplicate_scan_state.get("groups"), list) else []
-                    scanned_count = int(duplicate_scan_state.get("scanned_count") or 0)
-                    duplicate_scan_error = str(duplicate_scan_state.get("error") or "")
-                elif duplicate_scan_state.get("status") == "error":
-                    duplicate_scan_error = str(duplicate_scan_state.get("error") or duplicate_scan_state.get("message") or "扫描失败")
-                elif duplicate_scan_state.get("status") == "running":
-                    duplicate_scan_error = ""
+            with _app().ThreadPoolExecutor(max_workers=4) as executor:
+                fut_sys = executor.submit(_fetch_sys_info)
+                fut_sess = executor.submit(_fetch_sessions)
+                fut_libs = executor.submit(_fetch_libs) if user_id else None
+                fut_counts = executor.submit(_fetch_counts) if user_id else None
+
+                try:
+                    ok, payload, err = fut_sys.result()
+                    if ok and isinstance(payload, dict):
+                        system_info = payload
+                    elif not connection_error:
+                        connection_error = err
+                except Exception as exc:
+                    if not connection_error:
+                        connection_error = f"{type(exc).__name__}: {exc}"
+
+                try:
+                    ok, payload, err = fut_sess.result()
+                    if ok and isinstance(payload, list):
+                        playback_stats = _app()._build_emby_playback_stats(payload)
+                    elif err:
+                        playback_error = err
+                except Exception as exc:
+                    playback_error = f"{type(exc).__name__}: {exc}"
+
+                if fut_libs is not None:
+                    try:
+                        emby_libraries, library_error = fut_libs.result()
+                    except Exception as exc:
+                        library_error = f"{type(exc).__name__}: {exc}"
+
+                if fut_counts is not None:
+                    try:
+                        ok, payload, _ = fut_counts.result()
+                        if ok and isinstance(payload, dict):
+                            item_counts = payload
+                    except Exception:
+                        pass
+        else:
+            if needs_playback:
+                ok, payload, err = _app()._emby_request_json_cached(base_url, api_key, "/Sessions", timeout=8, ttl_seconds=5)
+                if ok and isinstance(payload, list):
+                    playback_stats = _app()._build_emby_playback_stats(payload)
+                elif err:
+                    playback_error = err
+
+            if needs_reporting:
+                reporting_stats = _app()._build_emby_reporting_stats(base_url, api_key, days=reporting_days, user_id=user_id)
+
+            if role_tab_fast_mode:
+                # Keep role-localization tab responsive even when Emby is slow/busy.
+                user_err = ""
+                connection_error = ""
+
+            if user_id and needs_libraries:
+                emby_libraries, library_error = _app()._emby_fetch_library_items(base_url, api_key, user_id, timeout=8)
+                if scan_duplicates:
+                    duplicate_scan_state = _app()._get_matching_emby_duplicate_scan_state(
+                        active_tab,
+                        selected_duplicate_library_ids,
+                        duplicate_year_filter,
+                        organize_filter,
+                    )
+                    if duplicate_scan_state.get("status") == "success":
+                        duplicate_groups = duplicate_scan_state.get("groups") if isinstance(duplicate_scan_state.get("groups"), list) else []
+                        scanned_count = int(duplicate_scan_state.get("scanned_count") or 0)
+                        duplicate_scan_error = str(duplicate_scan_state.get("error") or "")
+                    elif duplicate_scan_state.get("status") == "error":
+                        duplicate_scan_error = str(duplicate_scan_state.get("error") or duplicate_scan_state.get("message") or "扫描失败")
+                    elif duplicate_scan_state.get("status") == "running":
+                        duplicate_scan_error = ""
         if active_tab == "role_localization" and not emby_libraries and library_ids:
             # Fallback: keep library selector usable even when Emby is slow/unreachable.
             emby_libraries = [

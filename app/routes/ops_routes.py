@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import tempfile
+import threading
 import uuid
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
@@ -15,16 +17,105 @@ from app.routes.config_form_helpers import (
 )
 
 
+def _norm_task_dir(raw: str) -> str:
+    text = str(raw or "").strip()
+    return os.path.abspath(text) if text else ""
+
+
+def _find_file_task_index(
+    tasks: list, source_dir: str, destination_dir: str = "", action: str = ""
+) -> int:
+    src_raw = str(source_dir or "").strip()
+    if not src_raw:
+        return -1
+    src_abs = _norm_task_dir(src_raw)
+    dst_raw = str(destination_dir or "").strip()
+    dst_abs = _norm_task_dir(dst_raw)
+    act_raw = str(action or "").strip()
+
+    if dst_raw or act_raw:
+        for idx, task in enumerate(tasks):
+            if not isinstance(task, dict):
+                continue
+            t_src = str(task.get("source_dir") or "").strip()
+            if t_src != src_raw and _norm_task_dir(t_src) != src_abs:
+                continue
+            if dst_raw:
+                t_dst = str(task.get("destination_dir") or "").strip()
+                if t_dst != dst_raw and _norm_task_dir(t_dst) != dst_abs:
+                    continue
+            if act_raw and str(task.get("action") or "").strip() != act_raw:
+                continue
+            return idx
+
+    for idx, task in enumerate(tasks):
+        if not isinstance(task, dict):
+            continue
+        t_src = str(task.get("source_dir") or "").strip()
+        if t_src == src_raw or _norm_task_dir(t_src) == src_abs:
+            return idx
+    return -1
+
+
+def _build_file_config_view(app_mod, config: dict, download_risk_stats: dict | None) -> dict:
+    raw_tasks = config.get("file_monitoring_tasks", [])
+    tasks = [task for task in raw_tasks if isinstance(task, dict)]
+    risk = config.get("download_risk_control") if isinstance(config.get("download_risk_control"), dict) else {}
+    queue_alert = config.get("download_queue_alert") if isinstance(config.get("download_queue_alert"), dict) else {}
+    blocked_total = int((download_risk_stats or {}).get("blocked_total") or 0)
+
+    enabled_count = 0
+    paused_count = 0
+    second_transfer_count = 0
+    move_like_count = 0
+    for task in tasks:
+        if task.get("enabled", True) is not False:
+            enabled_count += 1
+        else:
+            paused_count += 1
+        if task.get("enable_second_transfer", True):
+            second_transfer_count += 1
+        if task.get("action") in ("move", "copy_and_delete"):
+            move_like_count += 1
+
+    total_count = len(tasks)
+    metric_max = max(total_count, second_transfer_count, move_like_count, blocked_total, 1)
+
+    monitor_status = "未启动"
+    try:
+        monitor_status = str(app_mod.get_file_monitor_status() or "未启动")
+    except Exception:
+        monitor_status = "未启动"
+
+    return {
+        "tasks": tasks,
+        "total_count": total_count,
+        "enabled_count": enabled_count,
+        "paused_count": paused_count,
+        "second_transfer_count": second_transfer_count,
+        "move_like_count": move_like_count,
+        "blocked_total": blocked_total,
+        "total_pct": round(total_count / metric_max * 100, 1),
+        "second_transfer_pct": round(second_transfer_count / metric_max * 100, 1),
+        "move_like_pct": round(move_like_count / metric_max * 100, 1),
+        "blocked_pct": round(blocked_total / metric_max * 100, 1),
+        "monitor_status": monitor_status,
+        "monitor_running": monitor_status == "运行中",
+        "risk_enabled": bool(risk.get("enabled", True)),
+        "queue_alert_enabled": bool(queue_alert.get("enabled", False)),
+        "has_115_cookie": bool(config.get("115_cookie") or config.get("web_115_cookie")),
+        "debug_mode": bool(config.get("debug_mode", False)),
+        "allowed_browse_path": str(config.get("allowed_browse_path") or "/"),
+    }
+
+
 def _handle_file_config_cleanup_empty_dirs(app_mod, config: dict):
-    task_source_dir = request.form.get("source_dir") or ""
-    task = next(
-        (
-            item
-            for item in config.get("file_monitoring_tasks", [])
-            if str(item.get("source_dir") or "") == task_source_dir
-        ),
-        None,
-    )
+    task_source_dir = (request.form.get("source_dir") or "").strip()
+    task_destination_dir = (request.form.get("destination_dir") or "").strip()
+    task_action = (request.form.get("task_action") or "").strip()
+    tasks = config.get("file_monitoring_tasks", [])
+    idx = _find_file_task_index(tasks, task_source_dir, task_destination_dir, task_action)
+    task = tasks[idx] if idx >= 0 else None
     if not task or not str(task.get("source_cid") or "").strip():
         flash("该任务未配置 115 源目录 CID，无法清理。", "warning")
         return redirect(url_for("manage_file_config"))
@@ -51,25 +142,24 @@ def _handle_file_config_cleanup_empty_dirs(app_mod, config: dict):
 
 
 def _handle_file_config_toggle_task(app_mod, config: dict):
-    task_source_dir = request.form.get("source_dir") or ""
-    found = False
-    toggled_task = None
-    state_label = ""
-    for task in config.get("file_monitoring_tasks", []):
-        if str(task.get("source_dir") or "") == task_source_dir:
-            task["enabled"] = not (task.get("enabled", True) is not False)
-            toggled_task = task
-            found = True
-            state_label = "已启用" if task["enabled"] else "已暂停"
-            break
-    if found and toggled_task is not None:
+    task_source_dir = (request.form.get("source_dir") or "").strip()
+    task_destination_dir = (request.form.get("destination_dir") or "").strip()
+    task_action = (request.form.get("task_action") or "").strip()
+    tasks = config.get("file_monitoring_tasks", [])
+    idx = _find_file_task_index(tasks, task_source_dir, task_destination_dir, task_action)
+    if idx >= 0:
+        toggled_task = tasks[idx]
+        was_running = app_mod.get_file_monitor_status() == "运行中"
+        toggled_task["enabled"] = not (toggled_task.get("enabled", True) is not False)
+        state_label = "已启用" if toggled_task["enabled"] else "已暂停"
         app_mod.save_config(config)
         flash(f"文件同步任务{state_label}。", "success")
-        if toggled_task["enabled"]:
+        if toggled_task["enabled"] and not was_running:
             app_mod.start_file_monitor_process()
+        else:
+            app_mod._restart_file_monitor_after_config_change(config)
     else:
         flash("未找到要切换的文件同步任务。", "warning")
-    app_mod._restart_file_monitor_after_config_change(config)
     return redirect(url_for("manage_file_config"))
 
 
@@ -105,9 +195,21 @@ def _parse_sync_keyword_routes_from_form(raw_text: str) -> list[dict]:
 
 
 def _handle_file_config_add_or_update_task(app_mod, config: dict):
-    source_dir = os.path.abspath(request.form["source_dir"])
-    destination_dir = os.path.abspath(request.form["destination_dir"])
-    action_type = request.form["action_type"]
+    source_dir_raw = (request.form.get("source_dir") or "").strip()
+    destination_dir_raw = (request.form.get("destination_dir") or "").strip()
+    if not source_dir_raw or not destination_dir_raw:
+        flash("源目录和目标目录不能为空。", "error")
+        return redirect(url_for("manage_file_config"))
+
+    source_dir = os.path.abspath(source_dir_raw)
+    destination_dir = os.path.abspath(destination_dir_raw)
+    action_type = (request.form.get("action_type") or "copy").strip()
+    if action_type not in ("copy", "move", "copy_and_delete"):
+        action_type = "copy"
+    handle_duplicate = (request.form.get("handle_duplicate") or "rename").strip()
+    if handle_duplicate not in ("rename", "overwrite", "skip"):
+        handle_duplicate = "rename"
+
     stable_time = request.form.get("stable_time", 10)
     dir_stable_time = request.form.get("dir_stable_time", 30)
     enable_second_transfer = request.form.get("enable_second_transfer") == "on"
@@ -116,18 +218,20 @@ def _handle_file_config_add_or_update_task(app_mod, config: dict):
     mid_copy_chunk_size_mb = request.form.get("mid_copy_chunk_size_mb", 8)
     target_cid = (request.form.get("target_cid") or "").strip()
     source_cid = (request.form.get("source_cid") or "").strip()
-    source_115_account = request.form.get("source_115_account", "primary")
-    target_115_account = request.form.get("target_115_account", "primary")
+    source_115_account = (request.form.get("source_115_account") or "primary").strip()
+    target_115_account = (request.form.get("target_115_account") or "primary").strip()
     if source_115_account not in ("primary", "secondary"):
         source_115_account = "primary"
     if target_115_account not in ("primary", "secondary"):
         target_115_account = "primary"
     extension_whitelist = app_mod._normalize_extension_whitelist(request.form.get("extension_whitelist"))
-    extension_filter_mode = request.form.get("extension_filter_mode", "whitelist")
+    extension_filter_mode = (request.form.get("extension_filter_mode") or "whitelist").strip()
     if extension_filter_mode not in ("whitelist", "blacklist"):
         extension_filter_mode = "whitelist"
     group_recordings_by_prefix = request.form.get("group_recordings_by_prefix") == "on"
     recursive_file_sync = request.form.get("recursive_file_sync") == "on"
+    has_prefix_field = "sync_name_prefix" in request.form
+    has_suffix_field = "sync_name_suffix" in request.form
     sync_name_prefix = (request.form.get("sync_name_prefix") or "").strip()
     sync_name_suffix = (request.form.get("sync_name_suffix") or "").strip()
     sync_inherit_parent_name_for_alnum_single_file = (
@@ -152,11 +256,13 @@ def _handle_file_config_add_or_update_task(app_mod, config: dict):
         dir_stable_time = int(dir_stable_time)
         mid_copy_check_interval = int(mid_copy_check_interval)
         mid_copy_chunk_size_mb = int(mid_copy_chunk_size_mb)
-        if dir_stable_time < 1 or mid_copy_check_interval < 1 or mid_copy_chunk_size_mb < 1:
+        if stable_time < 1 or dir_stable_time < 1 or mid_copy_check_interval < 1 or mid_copy_chunk_size_mb < 1:
             raise ValueError("interval/size must be >= 1")
         delete_source_after_transfer = request.form.get("delete_source_after_transfer") == "on"
-        old_source_dir = request.form.get("old_source_dir") or ""
-        old_source_dir = os.path.abspath(old_source_dir) if old_source_dir else ""
+        old_source_dir_raw = (request.form.get("old_source_dir") or "").strip()
+        old_destination_dir_raw = (request.form.get("old_destination_dir") or "").strip()
+        old_action_raw = (request.form.get("old_action") or "").strip()
+        tasks = config.setdefault("file_monitoring_tasks", [])
 
         base_task = {
             "source_dir": source_dir,
@@ -164,21 +270,21 @@ def _handle_file_config_add_or_update_task(app_mod, config: dict):
             "action": action_type,
             "stable_time": stable_time,
             "dir_stable_time": dir_stable_time,
-            "handle_duplicate": request.form["handle_duplicate"],
+            "handle_duplicate": handle_duplicate,
             "enable_second_transfer": enable_second_transfer,
             "enable_mid_copy_check": enable_mid_copy_check,
             "mid_copy_check_interval": mid_copy_check_interval,
             "mid_copy_chunk_size": mid_copy_chunk_size_mb * 1024 * 1024,
             "target_cid": target_cid,
             "source_cid": source_cid,
+            "source_115_account": source_115_account,
+            "target_115_account": target_115_account,
             "extension_whitelist": extension_whitelist,
             "extension_filter_mode": extension_filter_mode,
             "group_recordings_by_prefix": group_recordings_by_prefix,
             "recursive_file_sync": recursive_file_sync,
             "sync_inherit_parent_name_for_alnum_single_file": sync_inherit_parent_name_for_alnum_single_file,
             "delete_source_after_transfer": delete_source_after_transfer,
-            "sync_name_prefix": sync_name_prefix,
-            "sync_name_suffix": sync_name_suffix,
             "sync_rename_rules": sync_rename_rules,
             "sync_keyword_routes": sync_keyword_routes,
             "sync_min_file_size_bytes": sync_min_file_size_mb * 1024 * 1024,
@@ -186,54 +292,47 @@ def _handle_file_config_add_or_update_task(app_mod, config: dict):
             "sync_remove_empty_subdirs": sync_remove_empty_subdirs,
             "sync_extract_rar": sync_extract_rar,
         }
+        if has_prefix_field:
+            base_task["sync_name_prefix"] = sync_name_prefix
+        if has_suffix_field:
+            base_task["sync_name_suffix"] = sync_name_suffix
 
-        if old_source_dir:
-            if source_dir != old_source_dir and any(
-                task["source_dir"] == source_dir
+        if old_source_dir_raw:
+            edit_idx = _find_file_task_index(tasks, old_source_dir_raw, old_destination_dir_raw, old_action_raw)
+            if any(
+                idx != edit_idx
+                and task.get("source_dir") == source_dir
                 and task.get("destination_dir") == destination_dir
                 and task.get("action") == action_type
-                for task in config["file_monitoring_tasks"]
+                for idx, task in enumerate(tasks)
+                if isinstance(task, dict)
             ):
                 flash(f"源目录 '{source_dir}' + 目标目录 + 动作完全相同的任务已存在。", "warning")
-                return None
-            updated = False
-            for task in config["file_monitoring_tasks"]:
-                if task["source_dir"] == old_source_dir:
-                    task.update(
-                        {
-                            **base_task,
-                            "source_115_account": source_115_account,
-                            "target_115_account": target_115_account,
-                            "enabled": task.get("enabled", True) is not False,
-                        }
-                    )
-                    updated = True
-                    break
-            if updated:
+                return redirect(url_for("manage_file_config"))
+
+            if edit_idx >= 0:
+                existing = tasks[edit_idx]
+                updated_task = {**existing, **base_task, "enabled": existing.get("enabled", True) is not False}
+                existing.clear()
+                existing.update(updated_task)
                 app_mod.save_config(config)
                 flash("文件监控任务更新成功！", "success")
             else:
                 flash("未找到要更新的任务，已改为新增。", "warning")
-                config["file_monitoring_tasks"].append(
-                    {
-                        **base_task,
-                        "source_115_account": source_115_account,
-                        "target_115_account": target_115_account,
-                        "enabled": True,
-                    }
-                )
+                tasks.append({**base_task, "enabled": True})
                 app_mod.save_config(config)
                 flash("文件监控任务添加成功！", "success")
         else:
             if any(
-                task["source_dir"] == source_dir
+                task.get("source_dir") == source_dir
                 and task.get("destination_dir") == destination_dir
                 and task.get("action") == action_type
-                for task in config["file_monitoring_tasks"]
+                for task in tasks
+                if isinstance(task, dict)
             ):
                 flash(f"源目录 '{source_dir}' + 目标目录 + 动作完全相同的任务已存在。", "warning")
             else:
-                config["file_monitoring_tasks"].append({**base_task, "enabled": True})
+                tasks.append({**base_task, "enabled": True})
                 app_mod.save_config(config)
                 flash("文件监控任务添加成功！", "success")
     except ValueError:
@@ -265,7 +364,13 @@ def register_ops_routes(flask_app, app_mod) -> None:
                 flash("未知的文件同步全局操作。", "warning")
             app_mod._restart_file_monitor_after_config_change(config)
             return redirect(url_for("file_global_config"))
-        return render_template("file_global.html", config=config, download_risk_stats=download_risk_stats)
+        file_view = _build_file_config_view(app_mod, config, download_risk_stats)
+        return render_template(
+            "file_global.html",
+            config=config,
+            download_risk_stats=download_risk_stats,
+            file_view=file_view,
+        )
 
     @flask_app.route("/file_config", methods=["GET", "POST"])
     @app_mod.login_required
@@ -283,12 +388,40 @@ def register_ops_routes(flask_app, app_mod) -> None:
                 if resp is not None:
                     return resp
             elif action == "delete":
-                source_dir_to_delete = request.form["source_dir"]
-                config["file_monitoring_tasks"] = [
-                    task for task in config["file_monitoring_tasks"] if task["source_dir"] != source_dir_to_delete
-                ]
-                app_mod.save_config(config)
-                flash("文件监控任务删除成功！", "success")
+                source_dir_to_delete = (request.form.get("source_dir") or "").strip()
+                destination_to_delete = (request.form.get("destination_dir") or "").strip()
+                action_to_delete = (request.form.get("task_action") or "").strip()
+                if not source_dir_to_delete:
+                    flash("缺少要删除的任务源目录。", "error")
+                    return redirect(url_for("manage_file_config"))
+                tasks = config.get("file_monitoring_tasks", [])
+                if destination_to_delete or action_to_delete:
+                    idx = _find_file_task_index(
+                        tasks, source_dir_to_delete, destination_to_delete, action_to_delete
+                    )
+                    if idx >= 0:
+                        tasks.pop(idx)
+                        app_mod.save_config(config)
+                        flash("文件监控任务删除成功！", "success")
+                    else:
+                        flash("未找到要删除的文件监控任务。", "warning")
+                else:
+                    src_abs = _norm_task_dir(source_dir_to_delete)
+                    before = len(tasks)
+                    config["file_monitoring_tasks"] = [
+                        task
+                        for task in tasks
+                        if not isinstance(task, dict)
+                        or (
+                            str(task.get("source_dir") or "").strip() != source_dir_to_delete
+                            and _norm_task_dir(task.get("source_dir") or "") != src_abs
+                        )
+                    ]
+                    if len(config["file_monitoring_tasks"]) < before:
+                        app_mod.save_config(config)
+                        flash("文件监控任务删除成功！", "success")
+                    else:
+                        flash("未找到要删除的文件监控任务。", "warning")
             elif action == "update_global":
                 app_mod._update_file_global_settings_from_request(config)
             elif action == "update_115":
@@ -301,7 +434,13 @@ def register_ops_routes(flask_app, app_mod) -> None:
             app_mod._restart_file_monitor_after_config_change(config)
             return redirect(url_for("manage_file_config"))
 
-        return render_template("file_config.html", config=config, download_risk_stats=download_risk_stats)
+        file_view = _build_file_config_view(app_mod, config, download_risk_stats)
+        return render_template(
+            "file_config.html",
+            config=config,
+            download_risk_stats=download_risk_stats,
+            file_view=file_view,
+        )
 
     @flask_app.route("/file_monitor_action", methods=["POST"])
     @app_mod.login_required
@@ -387,83 +526,154 @@ def register_ops_routes(flask_app, app_mod) -> None:
         except Exception as exc:
             return jsonify({"error": f"服务器内部错误: {exc}"}), 500
 
+    _VALID_QUALITY_MODES = ("super_fast_720p", "fast_compatible", "balanced_hd", "ultra_quality")
+    _MAX_COOKIE_FILE_BYTES = 2 * 1024 * 1024
+    _HTTP_URL_RE = re.compile(r"https?://[^\s<>'\"`]+", re.IGNORECASE)
+
+    def _extract_download_url(raw: str) -> str:
+        text = str(raw or "").strip()
+        if not text:
+            return ""
+        match = _HTTP_URL_RE.search(text)
+        if not match:
+            return ""
+        return match.group(0).rstrip("，。；！？、）)】』》”’.,;!?)]}")
+
+    def _check_dir_writable(target_dir: str) -> tuple[bool, str]:
+        write_test = os.path.join(target_dir, f".write_test_{uuid.uuid4().hex}")
+        try:
+            os.makedirs(target_dir, exist_ok=True)
+            with open(write_test, "w", encoding="utf-8") as handle:
+                handle.write("ok")
+            return True, ""
+        except Exception as exc:
+            return False, str(exc)
+        finally:
+            if os.path.exists(write_test):
+                try:
+                    os.remove(write_test)
+                except Exception:
+                    pass
+
+    def _schedule_downloader_coro(coro):
+        create_task_fn = getattr(app_mod.asyncio, "create_task", None)
+        if callable(create_task_fn) and getattr(create_task_fn, "__module__", "") != "asyncio.tasks":
+            return create_task_fn(coro)
+
+        def _runner():
+            try:
+                asyncio.run(coro)
+            except Exception:
+                pass
+
+        thread = threading.Thread(target=_runner, name="web-downloader-task", daemon=True)
+        thread.start()
+        return thread
+
     @flask_app.route("/downloader")
     @app_mod.login_required
     def downloader_page():
         config = app_mod.load_config()
         interval, auto_refresh, _, _ = app_mod._resolve_log_view_config(config)
         project_root = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-        default_path = config.get("downloader", {}).get("default_path")
-        quality_mode = config.get("downloader", {}).get("quality_mode", "balanced_hd")
-        if quality_mode not in ("super_fast_720p", "fast_compatible", "balanced_hd", "ultra_quality"):
+        dl_cfg = config.get("downloader") if isinstance(config.get("downloader"), dict) else {}
+        default_path = dl_cfg.get("default_path")
+        quality_mode = dl_cfg.get("quality_mode", "balanced_hd")
+        if quality_mode not in _VALID_QUALITY_MODES:
             quality_mode = "balanced_hd"
         if not default_path:
             default_path = os.path.join(project_root, "downloads")
+        status = app_mod.downloader.get_status_snapshot() if hasattr(app_mod.downloader, "get_status_snapshot") else {}
         return render_template(
             "downloader.html",
             default_path=default_path,
             quality_mode=quality_mode,
             refresh_interval=interval,
             auto_refresh=auto_refresh,
+            allowed_browse_path=config.get("allowed_browse_path") or "/",
+            proxy_configured=bool(app_mod._build_proxy_url_from_config(config, "downloader")),
+            active_tasks=int(status.get("active_tasks") or 0),
         )
 
     @flask_app.route("/api/download", methods=["POST"])
     @app_mod.login_required
     async def api_download():
-        url = request.form.get("url")
-        output_dir = request.form.get("output_dir")
-        browser = request.form.get("browser")
+        raw_url = request.form.get("url") or ""
+        url = _extract_download_url(raw_url)
+        output_dir_raw = str(request.form.get("output_dir") or "").strip()
+        browser = (request.form.get("browser") or "").strip() or None
         quality_mode = (request.form.get("quality_mode") or "balanced_hd").strip()
-        if quality_mode not in ("super_fast_720p", "fast_compatible", "balanced_hd", "ultra_quality"):
+        if quality_mode not in _VALID_QUALITY_MODES:
             quality_mode = "balanced_hd"
         cookie_file = request.files.get("cookie_file")
 
-        if not url or not output_dir:
-            return jsonify({"error": "Missing parameters"}), 400
+        if not raw_url.strip() or not output_dir_raw:
+            return jsonify({"error": "请填写视频链接和保存目录"}), 400
+        if not url:
+            return jsonify({"error": "未识别到有效的 http/https 视频链接"}), 400
 
-        output_dir = os.path.abspath(os.path.expanduser(output_dir.strip()))
+        output_dir = os.path.abspath(os.path.expanduser(output_dir_raw))
         if not output_dir:
             return jsonify({"error": "保存目录不能为空"}), 400
 
-        try:
-            os.makedirs(output_dir, exist_ok=True)
-            write_test = os.path.join(output_dir, ".write_test")
-            with open(write_test, "w", encoding="utf-8") as handle:
-                handle.write("ok")
-            os.remove(write_test)
-        except Exception as exc:
-            return jsonify({"error": f"保存目录不可写: {exc}"}), 400
+        writable, write_err = _check_dir_writable(output_dir)
+        if not writable:
+            return jsonify({"error": f"保存目录不可写: {write_err}"}), 400
 
         cookie_path = None
-        if cookie_file:
-            os.makedirs("temp_cookies", exist_ok=True)
-            cookie_path = os.path.join("temp_cookies", f"cookie_{uuid.uuid4()}.txt")
-            cookie_file.save(cookie_path)
+        if cookie_file and getattr(cookie_file, "filename", ""):
+            cookie_bytes = cookie_file.read(_MAX_COOKIE_FILE_BYTES + 1)
+            if len(cookie_bytes) > _MAX_COOKIE_FILE_BYTES:
+                return jsonify({"error": "Cookies 文件不能超过 2MB"}), 400
+            if cookie_bytes:
+                cookie_dir = os.path.join(tempfile.gettempdir(), "tg_fm_cookies")
+                os.makedirs(cookie_dir, exist_ok=True)
+                cookie_path = os.path.join(cookie_dir, f"cookie_{uuid.uuid4().hex}.txt")
+                with open(cookie_path, "wb") as handle:
+                    handle.write(cookie_bytes)
 
-        config = app_mod.load_config()
-        downloader_cfg = config.setdefault("downloader", {})
-        if downloader_cfg.get("default_path") != output_dir:
-            downloader_cfg["default_path"] = output_dir
-        if downloader_cfg.get("quality_mode") != quality_mode:
-            downloader_cfg["quality_mode"] = quality_mode
-        app_mod.save_config(config)
+        try:
+            config = app_mod.load_config()
+            downloader_cfg = config.setdefault("downloader", {})
+            if downloader_cfg.get("default_path") != output_dir:
+                downloader_cfg["default_path"] = output_dir
+            if downloader_cfg.get("quality_mode") != quality_mode:
+                downloader_cfg["quality_mode"] = quality_mode
+            app_mod.save_config(config)
 
-        downloader_proxy_url = app_mod._build_proxy_url_from_config(config, "downloader")
+            downloader_proxy_url = app_mod._build_proxy_url_from_config(config, "downloader")
 
-        async def _download_and_cleanup_cookie():
-            try:
-                await app_mod.downloader.download_task(
-                    url, output_dir, cookie_path, browser, downloader_proxy_url
-                )
-            finally:
-                if cookie_path and os.path.exists(cookie_path):
-                    try:
-                        os.remove(cookie_path)
-                    except Exception:
-                        pass
+            async def _download_and_cleanup_cookie():
+                try:
+                    await app_mod.downloader.download_task(
+                        url,
+                        output_dir,
+                        cookie_path,
+                        browser,
+                        downloader_proxy_url,
+                        quality_mode_override=quality_mode,
+                    )
+                finally:
+                    if cookie_path and os.path.exists(cookie_path):
+                        try:
+                            os.remove(cookie_path)
+                        except Exception:
+                            pass
 
-        asyncio.create_task(_download_and_cleanup_cookie())
-        return jsonify({"success": True})
+            _schedule_downloader_coro(_download_and_cleanup_cookie())
+        except Exception as exc:
+            if cookie_path and os.path.exists(cookie_path):
+                try:
+                    os.remove(cookie_path)
+                except Exception:
+                    pass
+            return jsonify({"error": f"提交下载任务失败: {exc}"}), 500
+        return jsonify({
+            "success": True,
+            "url": url,
+            "output_dir": output_dir,
+            "quality_mode": quality_mode,
+        })
 
     @flask_app.route("/api/downloader/default_path", methods=["POST"])
     @app_mod.login_required
@@ -471,20 +681,15 @@ def register_ops_routes(flask_app, app_mod) -> None:
         data = request.get_json(silent=True) or {}
         output_dir = str(data.get("output_dir", "")).strip()
         quality_mode = str(data.get("quality_mode", "balanced_hd")).strip()
-        if quality_mode not in ("fast_compatible", "balanced_hd", "ultra_quality"):
+        if quality_mode not in _VALID_QUALITY_MODES:
             quality_mode = "balanced_hd"
 
         normalized_output_dir = None
         if output_dir:
             normalized_output_dir = os.path.abspath(os.path.expanduser(output_dir))
-            try:
-                os.makedirs(normalized_output_dir, exist_ok=True)
-                write_test = os.path.join(normalized_output_dir, ".write_test")
-                with open(write_test, "w", encoding="utf-8") as handle:
-                    handle.write("ok")
-                os.remove(write_test)
-            except Exception as exc:
-                return jsonify({"error": f"保存目录不可写: {exc}"}), 400
+            writable, write_err = _check_dir_writable(normalized_output_dir)
+            if not writable:
+                return jsonify({"error": f"保存目录不可写: {write_err}"}), 400
 
         config = app_mod.load_config()
         downloader_cfg = config.setdefault("downloader", {})
@@ -642,33 +847,51 @@ def register_ops_routes(flask_app, app_mod) -> None:
     @app_mod.login_required
     def api_browse_dir():
         config = app_mod.load_config()
-        allowed_path = os.path.abspath(config.get("allowed_browse_path", os.getcwd()))
+        allowed_path = os.path.abspath(config.get("allowed_browse_path") or os.getcwd())
 
-        data = request.get_json()
+        data = request.get_json(silent=True)
+        if not isinstance(data, dict):
+            data = {}
         current_path = data.get("path")
+        include_files = bool(data.get("include_files"))
         if not current_path:
             current_path = allowed_path
 
-        abs_path = os.path.abspath(current_path)
-        if not abs_path.startswith(allowed_path):
-            return jsonify({"error": "Access denied: Path is outside the allowed browsing area."}), 403
-        if not os.path.isdir(abs_path):
-            return jsonify({"error": "Path is not a valid directory or does not exist."}), 400
-
-        items = []
+        abs_path = os.path.abspath(os.path.expanduser(str(current_path)))
         try:
-            if abs_path != allowed_path:
-                parent_path = os.path.dirname(abs_path)
-                items.append({"name": "..", "type": "dir", "path": parent_path})
+            in_allowed = os.path.commonpath([allowed_path, abs_path]) == allowed_path
+        except ValueError:
+            in_allowed = False
+        if not in_allowed:
+            return jsonify({"error": "拒绝访问：路径超出允许浏览的范围。"}), 403
+        if not os.path.isdir(abs_path):
+            return jsonify({"error": "路径不是有效目录或不存在。"}), 400
+
+        dirs = []
+        files = []
+        try:
             for entry in os.listdir(abs_path):
                 entry_path = os.path.join(abs_path, entry)
                 if os.path.isdir(entry_path):
-                    items.append({"name": entry, "type": "dir", "path": entry_path})
+                    dirs.append({"name": entry, "type": "dir", "path": entry_path})
+                elif include_files and os.path.isfile(entry_path):
+                    try:
+                        size = os.path.getsize(entry_path)
+                    except OSError:
+                        size = 0
+                    files.append({"name": entry, "type": "file", "path": entry_path, "size": size})
         except PermissionError:
-            return jsonify({"error": "Permission denied to access this directory."}), 403
+            return jsonify({"error": "没有权限访问此目录。"}), 403
         except Exception as exc:
-            return jsonify({"error": f"Failed to list directory: {exc}"}), 500
+            return jsonify({"error": f"读取目录失败: {exc}"}), 500
 
+        dirs.sort(key=lambda item: item["name"].casefold())
+        files.sort(key=lambda item: item["name"].casefold())
+        items = []
+        if abs_path != allowed_path:
+            items.append({"name": "..", "type": "dir", "path": os.path.dirname(abs_path)})
+        items.extend(dirs)
+        items.extend(files)
         return jsonify({"path": abs_path, "items": items})
 
     @flask_app.route("/api/115/browse", methods=["POST"])

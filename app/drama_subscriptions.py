@@ -143,8 +143,24 @@ def _emby_is_real(entry):
     return entry.get('IsMissing') not in (True, 'true', 'True', 1) and str(entry.get('LocationType') or '').lower() not in ('virtual', 'missing')
 
 
+def _entry_tmdb_id(entry):
+    """大小写无关读取 Emby 条目 ProviderIds 中的 TMDB ID。"""
+    if not isinstance(entry, dict):
+        return 0
+    provider = entry.get('ProviderIds')
+    if not isinstance(provider, dict):
+        return 0
+    for key, value in provider.items():
+        if str(key or '').strip().lower() == 'tmdb':
+            tid = positive_int(value)
+            if tid:
+                return tid
+    return 0
+
+
 def _emby_path_allowed(entry, path_prefixes):
-    """配置了路径白名单时只统计 Path 命中前缀的条目；Path 缺失的条目保守保留。
+    """配置了路径白名单时，主 Path 或任一 MediaSources[].Path 命中前缀即放行；
+    所有路径均缺失的条目保守保留。
 
     匹配规则（任一命中即通过）：
     1. Path 以配置前缀开头（前缀末尾的 / 可有可无）；
@@ -161,30 +177,49 @@ def _emby_path_allowed(entry, path_prefixes):
         return True
     if not isinstance(entry, dict):
         return False
-    path = str(entry.get('Path') or '').strip().replace('\\', '/')
-    if not path:
+    paths = []
+    main_path = str(entry.get('Path') or '').strip().replace('\\', '/')
+    if main_path:
+        paths.append(main_path)
+    media_sources = entry.get('MediaSources')
+    if isinstance(media_sources, list):
+        for src in media_sources:
+            if not isinstance(src, dict):
+                continue
+            src_path = str(src.get('Path') or '').strip().replace('\\', '/')
+            if src_path and src_path not in paths:
+                paths.append(src_path)
+    if not paths:
         return True
-    path_padded = f"/{path.strip('/')}/"
-    for raw in path_prefixes:
-        prefix = str(raw or '').strip().replace('\\', '/')
-        if not prefix:
-            continue
-        head = prefix if prefix.endswith('/') else prefix + '/'
-        if path == prefix.rstrip('/') or path.startswith(head):
-            return True
-        last_seg = prefix.rstrip('/').rsplit('/', 1)[-1]
-        if last_seg and re.search(r'[A-Za-z0-9]', last_seg) and f"/{last_seg}/" in path_padded:
-            return True
+    for path in paths:
+        path_padded = f"/{path.strip('/')}/"
+        for raw in path_prefixes:
+            prefix = str(raw or '').strip().replace('\\', '/')
+            if not prefix:
+                continue
+            head = prefix if prefix.endswith('/') else prefix + '/'
+            if path == prefix.rstrip('/') or path.startswith(head):
+                return True
+            last_seg = prefix.rstrip('/').rsplit('/', 1)[-1]
+            if last_seg and re.search(r'[A-Za-z0-9]', last_seg) and f"/{last_seg}/" in path_padded:
+                return True
     return False
 
 
-def _emby_match_entry(entry, emby_type, identity, title_norm):
+def _emby_match_entry(entry, emby_type, identity, title_norm, alias_norms=None):
     if entry.get('Type') != emby_type or not _emby_is_real(entry):
         return False
+    entry_tmdb = _entry_tmdb_id(entry)
     if identity:
-        provider = entry.get('ProviderIds') or {}
-        return positive_int(provider.get('Tmdb') or provider.get('TMDB')) == identity
-    return bool(title_norm) and title_norm in {_norm(entry.get('Name')), _norm(entry.get('OriginalTitle'))}
+        if entry_tmdb:
+            return entry_tmdb == identity
+        # Emby 中缺少 TMDB ID 的同名副本允许按标题/别名兜底匹配，但冲突 TMDB ID 严禁匹配。
+    name_norms = {n for n in [title_norm, *(alias_norms or ())] if n}
+    if not name_norms:
+        return False
+    entry_norms = {_norm(entry.get('Name')), _norm(entry.get('OriginalTitle'))}
+    entry_norms.discard('')
+    return bool(name_norms & entry_norms)
 
 
 def emby_library_status(request_json, base_url, api_key, user_id, item, path_prefixes=None):
@@ -198,17 +233,18 @@ def emby_library_status(request_json, base_url, api_key, user_id, item, path_pre
         return {**unknown, "label": "Emby 待匹配"}
     emby_type = 'Movie' if kind == 'movie' else 'Series'
     try:
+        alias_norms = [_norm(a) for a in (item.get('aliases') or []) if _norm(a)]
         if identity:
             candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
-                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated,Path',
+                'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources',
             })
         else:
             candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
-                'SearchTerm': title, 'Fields': 'ProviderIds,LocationType,IsMissing,DateCreated,Path',
+                'SearchTerm': title, 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources',
             })
-        matches = [entry for entry in candidates if _emby_match_entry(entry, emby_type, identity, _norm(title))]
+        matches = [entry for entry in candidates if _emby_match_entry(entry, emby_type, identity, _norm(title), alias_norms)]
         return _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=path_prefixes)
     except (ValueError, TypeError, KeyError, OSError):
         return unknown
@@ -250,31 +286,40 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
         date_created = str((matches[0] or {}).get('DateCreated') or '') if matches else ''
         return {"state": 'complete' if matches else 'none', "label": 'Emby 已入库' if matches else 'Emby 未入库', "episodes": [], "count": int(bool(matches)), "date_created": date_created}
     numbers = set()
+    filtered_by_path = 0
     whole_series = not season
     for series in matches:
         params = {
             **({'UserId': user_id} if user_id else {}),
-            'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path',
+            'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path,MediaSources',
         }
         if not whole_series:
             params['Season'] = str(season)
         episodes = _emby_fetch_all(request_json, base_url, api_key, f"/Shows/{series['Id']}/Episodes", params)
         for episode in episodes:
-            if not _emby_path_allowed(episode, path_prefixes):
-                continue
             start = positive_int(episode.get('IndexNumber'))
             end = positive_int(episode.get('IndexNumberEnd')) or start
             if not (_emby_is_real(episode) and start and start <= end <= start + 1000):
                 continue
-            ep_season = positive_int(episode.get('ParentIndexNumber'))
+            raw_season = episode.get('ParentIndexNumber')
+            if raw_season in (None, ''):
+                ep_season = 1 if whole_series else season
+            else:
+                ep_season = positive_int(raw_season)
+            if whole_series and ep_season < 1:
+                continue
+            if not whole_series and ep_season != season:
+                continue
+            if not _emby_path_allowed(episode, path_prefixes):
+                filtered_by_path += (end - start + 1)
+                continue
             if whole_series:
-                if ep_season < 1:
-                    continue
                 for n in range(start, end + 1):
                     numbers.add((ep_season, n))
-            elif ep_season == season:
+            else:
                 numbers.update(range(start, end + 1))
     total = positive_int(item.get('total_episode'))
+    extra_meta = {'filtered_by_path': filtered_by_path} if filtered_by_path > 0 else {}
     if whole_series:
         # 整剧模式也展示总集数（来自 MP 订阅或 TMDB 详情）。
         # MP 单季订阅的 total_episode 是季级数字，整剧聚合跨季合计后会出现
@@ -294,7 +339,8 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
                 "episodes": sorted(f'S{s:02d}E{n:02d}' for s, n in numbers),
                 "count": count, "total": total,
                 "gap_suspect": _tv_numbers_have_gap(numbers, True),
-                "total_missing": bool(item.get('_series_total_missing')) and not total}
+                "total_missing": bool(item.get('_series_total_missing')) and not total,
+                **extra_meta}
     complete = total > 0 and set(range(1, total + 1)).issubset(numbers)
     state = 'complete' if complete else 'partial' if numbers else 'none'
     label = f'Emby {len(numbers)}/{total} 集' if total else f'Emby 已入库 {len(numbers)} 集'
@@ -304,7 +350,8 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
         label = 'Emby 未入库'
     return {"state": state, "label": label, "episodes": sorted(numbers),
             "count": len(numbers), "total": total,
-            "gap_suspect": _numbers_have_gap(numbers)}
+            "gap_suspect": _numbers_have_gap(numbers),
+            **extra_meta}
 
 
 def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, series_total_resolver=None, path_prefixes=None):
@@ -366,7 +413,7 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
             try:
                 movie_entries = _emby_fetch_all(request_json, base_url, api_key, items_path,
                 {'Recursive': 'true', 'IncludeItemTypes': 'Movie',
-                 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path'},
+                 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources'},
                 timeout=20, page_size=500, max_pages=400)
                 indexes['movie'] = [e for e in movie_entries if isinstance(e, dict)]
             except (ValueError, TypeError, KeyError, OSError):
@@ -376,13 +423,14 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
         identity = positive_int(item.get('tmdb_id'))
         title = str(item.get('title') or '').strip()
         title_norm = _norm(title)
+        alias_norms = [_norm(a) for a in (item.get('aliases') or []) if _norm(a)]
         candidates = []
         try:
             if identity:
                 ok, payload, _err = request_json(base_url, api_key, items_path, params={
                     'Recursive': 'true', 'IncludeItemTypes': 'Movie',
                     'AnyProviderIdEquals': f'tmdb.{identity}',
-                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path', 'Limit': '10',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources', 'Limit': '10',
                 }, timeout=15)
                 if ok and isinstance(payload, dict):
                     candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
@@ -390,13 +438,13 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                 ok, payload, _err = request_json(base_url, api_key, items_path, params={
                     'Recursive': 'true', 'IncludeItemTypes': 'Movie',
                     'SearchTerm': title,
-                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path', 'Limit': '20',
+                    'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources', 'Limit': '20',
                 }, timeout=15)
                 if ok and isinstance(payload, dict):
                     candidates = [e for e in (payload.get('Items') or []) if isinstance(e, dict)]
         except (ValueError, TypeError, KeyError, OSError):
             candidates = []
-        return [e for e in candidates if _emby_match_entry(e, 'Movie', identity, title_norm)]
+        return [e for e in candidates if _emby_match_entry(e, 'Movie', identity, title_norm, alias_norms)]
 
     def _resolve_one(item):
         """解析单条目：电影含定向查询，剧集命中后拉分集列表。远程 Emby 高延迟下
@@ -405,15 +453,16 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
         emby_type = 'Movie' if kind == 'movie' else 'Series'
         identity = positive_int(item.get('tmdb_id'))
         title_norm = _norm(item.get('title'))
+        alias_norms = [_norm(a) for a in (item.get('aliases') or []) if _norm(a)]
         key = library_key(item)
         try:
             if kind == 'movie':
                 if indexes.get('movie') is not None:
-                    matches = [e for e in indexes['movie'] if _emby_match_entry(e, emby_type, identity, title_norm)]
+                    matches = [e for e in indexes['movie'] if _emby_match_entry(e, emby_type, identity, title_norm, alias_norms)]
                 else:
                     matches = _lookup_movie(item)
             else:
-                matches = [e for e in indexes.get('tv') or [] if _emby_match_entry(e, emby_type, identity, title_norm)]
+                matches = [e for e in indexes.get('tv') or [] if _emby_match_entry(e, emby_type, identity, title_norm, alias_norms)]
             return key, _build_tv_status(request_json, base_url, api_key, user_id, item, kind, matches, path_prefixes=path_prefixes)
         except (ValueError, TypeError, KeyError, OSError):
             return key, dict(unknown)

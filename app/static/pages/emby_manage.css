@@ -1635,3 +1635,47 @@
             grid-template-columns: 1fr;
         }
     }
+
+    .emby-conn-result {
+        font-size: 0.74rem;
+        font-weight: 700;
+        color: var(--ui-muted, #64748b);
+    }
+
+    .emby-conn-result.is-loading {
+        color: var(--ui-primary, #7c3aed);
+    }
+
+    .emby-conn-result.is-success {
+        color: #047857;
+    }
+
+    .emby-conn-result.is-danger {
+        color: #be123c;
+    }
+
+    .emby-missing-list {
+        max-height: 420px;
+        overflow: auto;
+    }
+
+    .emby-auth-collapse > summary {
+        list-style: none;
+        cursor: pointer;
+    }
+
+    .emby-auth-collapse > summary::-webkit-details-marker {
+        display: none;
+    }
+
+    .emby-dup-search {
+        width: min(220px, 100%);
+    }
+
+    :root[data-theme="dark"] .emby-conn-result.is-success {
+        color: #34d399;
+    }
+
+    :root[data-theme="dark"] .emby-conn-result.is-danger {
+        color: #fb7185;
+    }

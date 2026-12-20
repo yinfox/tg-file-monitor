@@ -7,42 +7,48 @@
 {% endblock %}
 
 {% block content %}
-<div class="avdb-page">
+<div class="avdb-page"
+     data-sections-url="{{ url_for('avdb_sections_api') }}"
+     data-status-url="{{ url_for('avdb_status_api') }}"
+     data-test-url="{{ url_for('avdb_test_api') }}"
+     data-download-url="{{ url_for('avdb_download_tid_api') }}">
     <section class="avdb-hero">
         <div class="d-flex flex-wrap justify-content-between gap-3 align-items-start">
             <div>
                 <h1 class="avdb-title"><i class="bi bi-cloud-download me-2"></i>AVdb 自动下载</h1>
                 <p class="avdb-desc">建立多个独立下载任务，为不同关键词和板块指定不同保存目录。</p>
             </div>
-            <div class="d-flex gap-2">
+            <div class="d-flex flex-wrap gap-2">
                 <a href="{{ url_for('avdb_log') }}" class="btn btn-outline-secondary btn-sm"><i class="bi bi-journal-text me-1"></i>运行日志</a>
-                <form method="post"><input type="hidden" name="action" value="test"><button class="btn btn-outline-primary btn-sm"><i class="bi bi-plug me-1"></i>测试 API</button></form>
-                <form method="post"><input type="hidden" name="action" value="run"><button class="btn btn-primary btn-sm" {% if scheduler_state.running %}disabled{% endif %}><i class="bi bi-play-fill me-1"></i>立即执行</button></form>
+                <form method="post" id="avdbTestForm"><input type="hidden" name="action" value="test"><button type="submit" class="btn btn-outline-primary btn-sm" id="avdbTestBtn"><i class="bi bi-plug me-1"></i>测试 API</button></form>
+                <form method="post" id="avdbRunForm"><input type="hidden" name="action" value="run"><button type="submit" class="btn btn-primary btn-sm" id="avdbRunNowBtn" {% if scheduler_state.running %}disabled{% endif %}><i class="bi bi-play-fill me-1"></i>立即执行</button></form>
             </div>
         </div>
         <div class="avdb-status-row" id="avdbStatusRow">
-            <span class="avdb-chip {% if avdb.enabled %}on{% endif %}">自动任务：{{ '已启用' if avdb.enabled else '未启用' }}</span>
-            <span class="avdb-chip">运行状态：<span id="avdbRunning">{{ '执行中' if scheduler_state.running else '空闲' }}</span></span>
+            <span class="avdb-chip {% if avdb.enabled %}on{% endif %}" id="avdbEnabledChip">自动任务：{{ '已启用' if avdb.enabled else '未启用' }}</span>
+            <span class="avdb-chip {% if scheduler_state.running %}is-running{% endif %}" id="avdbRunningChip">运行状态：<span id="avdbRunning">{{ '执行中' if scheduler_state.running else '空闲' }}</span></span>
             <span class="avdb-chip">下次执行：<span id="avdbNextRun">{{ scheduler_state.next_run_at or '-' }}</span></span>
-            <span class="avdb-chip">下载任务：{{ enabled_task_count }}/{{ task_count }} 个已启用</span>
+            <span class="avdb-chip">下载任务：<span id="avdbEnabledTaskRatio">{{ enabled_task_count }}/{{ task_count }}</span> 个已启用</span>
             <span class="avdb-chip">上次结果：<span id="avdbLastMessage">{{ scheduler_state.last_message or '尚未执行' }}</span></span>
         </div>
     </section>
+
+    <div id="avdbFeedback" class="alert d-none mb-0 avdb-feedback" role="status" aria-live="polite"></div>
 
     <form method="post" autocomplete="off" class="avdb-config-form" id="avdbConfigForm">
         <input type="hidden" name="action" value="save">
         <input type="hidden" name="tasks_json" id="avdbTasksJson" value='{{ tasks|tojson|forceescape }}'>
         <div class="avdb-grid">
-        <section class="avdb-card avdb-config-card">
-            <div class="avdb-card-header"><i class="bi bi-gear me-2"></i>全局连接与调度</div>
-            <div class="avdb-card-body">
+            <section class="avdb-card avdb-config-card">
+                <div class="avdb-card-header"><i class="bi bi-gear me-2"></i>全局连接与调度</div>
+                <div class="avdb-card-body">
                     <div class="form-check form-switch mb-3">
                         <input class="form-check-input" type="checkbox" id="avdbEnabled" name="enabled" {% if avdb.enabled %}checked{% endif %}>
                         <label class="form-check-label fw-bold" for="avdbEnabled">启用定时自动查询与下载</label>
                     </div>
                     <div class="row g-3">
                         <div class="col-md-7">
-                            <label class="form-label small fw-bold">API 地址</label>
+                            <label class="form-label small fw-bold" for="avdbBaseUrl">API 地址</label>
                             <div class="input-group input-group-sm">
                                 <input class="form-control avdb-address-input" id="avdbBaseUrl" name="base_url" value="{{ avdb.base_url }}" data-saved-value="{{ avdb.base_url }}" required readonly>
                                 <button type="button" class="btn btn-outline-primary avdb-address-edit" id="avdbEditBaseUrl" aria-pressed="false"><i class="bi bi-pencil-square me-1"></i><span>编辑</span></button>
@@ -50,81 +56,194 @@
                             <div class="form-text" id="avdbBaseUrlStatus">地址已锁定，点击“编辑”后才能修改。</div>
                         </div>
                         <div class="col-md-5">
-                            <label class="form-label small fw-bold">API Key</label>
-                            <input class="form-control form-control-sm" type="password" name="api_key" placeholder="{% if avdb.api_key %}已保存，留空保持不变{% else %}X-API-Key{% endif %}">
+                            <label class="form-label small fw-bold" for="avdbApiKey">API Key</label>
+                            <input class="form-control form-control-sm" type="password" id="avdbApiKey" name="api_key" placeholder="{% if avdb.api_key %}已保存，留空保持不变{% else %}X-API-Key{% endif %}">
                             {% if avdb.api_key %}<div class="form-check mt-1"><input class="form-check-input" type="checkbox" name="clear_api_key" id="clearApiKey"><label class="form-check-label small" for="clearApiKey">清除已保存 Key</label></div>{% endif %}
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label small fw-bold">执行间隔（分钟）</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="1440" name="interval_minutes" value="{{ avdb.interval_minutes }}">
+                            <label class="form-label small fw-bold" for="avdbIntervalMinutes">执行间隔（分钟）</label>
+                            <input class="form-control form-control-sm" type="number" id="avdbIntervalMinutes" min="1" max="1440" name="interval_minutes" value="{{ avdb.interval_minutes }}">
                         </div>
                         <div class="col-md-6">
-                            <label class="form-label small fw-bold">请求超时（秒）</label>
-                            <input class="form-control form-control-sm" type="number" min="3" max="120" name="timeout_seconds" value="{{ avdb.timeout_seconds }}">
+                            <label class="form-label small fw-bold" for="avdbTimeoutSeconds">请求超时（秒）</label>
+                            <input class="form-control form-control-sm" type="number" id="avdbTimeoutSeconds" min="3" max="120" name="timeout_seconds" value="{{ avdb.timeout_seconds }}">
                         </div>
                     </div>
                     <div class="form-text mt-3">API 连接和执行周期由所有下载任务共用。</div>
-            </div>
-        </section>
-
-        <div class="avdb-side-stack">
-            <section class="avdb-card">
-                <div class="avdb-card-header"><i class="bi bi-bar-chart me-2"></i>运行概览</div>
-                <div class="avdb-card-body">
-                    {% set summary = scheduler_state.last_summary or {} %}
-                    <div class="avdb-stat-grid">
-                        <div class="avdb-stat"><strong>{{ task_count }}</strong><span>下载任务</span></div>
-                        <div class="avdb-stat"><strong>{{ keyword_count }}</strong><span>白名单关键词</span></div>
-                        <div class="avdb-stat"><strong>{{ submitted_count }}</strong><span>累计去重资源</span></div>
-                        <div class="avdb-stat"><strong>{{ baseline_count }}</strong><span>已建增量基线</span></div>
-                        <div class="avdb-stat"><strong id="avdbSubmitted">{{ summary.get('submitted', 0) }}</strong><span>上次提交</span></div>
-                        <div class="avdb-stat"><strong>{{ summary.get('checked', 0) }}</strong><span>上次查询</span></div>
-                        <div class="avdb-stat"><strong>{{ summary.get('matched', 0) }}</strong><span>上次匹配</span></div>
-                        <div class="avdb-stat"><strong>{{ summary.get('failed', 0) }}</strong><span>上次失败</span></div>
-                    </div>
                 </div>
             </section>
 
-        </div>
-    </div>
-
-    <section class="avdb-card mt-3">
-        <div class="avdb-card-header d-flex justify-content-between align-items-center gap-2">
-            <span><i class="bi bi-hdd-network me-2"></i>任务清单</span>
-            <div class="d-flex gap-2">
-                <button type="submit" class="btn btn-outline-secondary btn-sm"><i class="bi bi-check2 me-1"></i>保存全局配置</button>
-                <button type="button" class="btn btn-primary btn-sm" id="avdbAddTask"><i class="bi bi-plus-circle me-1"></i>新增任务</button>
+            <div class="avdb-side-stack">
+                <section class="avdb-card">
+                    <div class="avdb-card-header"><i class="bi bi-bar-chart me-2"></i>运行概览</div>
+                    <div class="avdb-card-body">
+                        {% set summary = scheduler_state.last_summary or {} %}
+                        <div class="avdb-stat-grid">
+                            <div class="avdb-stat"><strong id="avdbTaskCount">{{ task_count }}</strong><span>下载任务</span></div>
+                            <div class="avdb-stat"><strong id="avdbKeywordCount">{{ keyword_count }}</strong><span>白名单关键词</span></div>
+                            <div class="avdb-stat"><strong id="avdbSubmittedCount">{{ submitted_count }}</strong><span>累计去重资源</span></div>
+                            <div class="avdb-stat"><strong id="avdbBaselineCount">{{ baseline_count }}</strong><span>已建增量基线</span></div>
+                            <div class="avdb-stat"><strong id="avdbSubmitted">{{ summary.get('submitted', 0) }}</strong><span>上次提交</span></div>
+                            <div class="avdb-stat"><strong id="avdbChecked">{{ summary.get('checked', 0) }}</strong><span>上次查询</span></div>
+                            <div class="avdb-stat"><strong id="avdbMatched">{{ summary.get('matched', 0) }}</strong><span>上次匹配</span></div>
+                            <div class="avdb-stat"><strong id="avdbFailed">{{ summary.get('failed', 0) }}</strong><span>上次失败</span></div>
+                        </div>
+                    </div>
+                </section>
             </div>
         </div>
-        <div class="list-group list-group-flush avdb-task-list" id="avdbTaskList"></div>
-    </section>
+
+        <section class="avdb-card mt-3">
+            <div class="avdb-card-header d-flex flex-wrap justify-content-between align-items-center gap-2">
+                <span><i class="bi bi-hdd-network me-2"></i>任务清单</span>
+                <div class="d-flex flex-wrap gap-2">
+                    <button type="submit" class="btn btn-outline-secondary btn-sm"><i class="bi bi-check2 me-1"></i>保存全局配置</button>
+                    <button type="button" class="btn btn-primary btn-sm" id="avdbAddTask"><i class="bi bi-plus-circle me-1"></i>新增任务</button>
+                </div>
+            </div>
+            <div class="avdb-task-toolbar">
+                <div class="input-group input-group-sm avdb-task-search-group">
+                    <span class="input-group-text"><i class="bi bi-search"></i></span>
+                    <input type="search" class="form-control" id="avdbTaskSearch" placeholder="按名称、路径、关键词或板块筛选任务">
+                </div>
+                <div class="btn-group btn-group-sm" role="group" aria-label="任务状态筛选">
+                    <button type="button" class="btn btn-outline-secondary avdb-task-filter active" data-filter="all">全部</button>
+                    <button type="button" class="btn btn-outline-secondary avdb-task-filter" data-filter="enabled">已启用</button>
+                    <button type="button" class="btn btn-outline-secondary avdb-task-filter" data-filter="disabled">已停用</button>
+                </div>
+            </div>
+            <div class="list-group list-group-flush avdb-task-list" id="avdbTaskList">
+                {% for task in tasks %}
+                {% set mode_label = {'incremental': '增量', 'since_date': '日期增量', 'full': '全量'}.get(task.scan_mode, '增量') %}
+                <div class="list-group-item avdb-task {% if not task.enabled %}is-disabled{% endif %}" data-task-id="{{ task.id }}">
+                    <div class="avdb-task-head">
+                        <div class="flex-grow-1 min-w-0">
+                            <div class="avdb-task-title">
+                                <span class="badge {{ 'bg-primary' if task.enabled else 'bg-secondary' }}">{{ mode_label }}</span>
+                                <span>{{ task.name or '未命名任务' }}</span>
+                                <span class="avdb-task-destination"><i class="bi bi-arrow-right-short"></i>{{ task.save_path or '未配置保存路径' }}</span>
+                            </div>
+                            <div class="avdb-task-source"><i class="bi bi-search"></i><code>{{ (task.whitelist_keywords or '').strip() or '未配置白名单关键词（按板块/日期扫描）' }}</code></div>
+                            {% if (task.blacklist_keywords or '').strip() %}
+                            <div class="avdb-task-source text-danger"><i class="bi bi-slash-circle"></i><code>{{ task.blacklist_keywords.strip() }}</code></div>
+                            {% endif %}
+                            <div class="avdb-task-meta">
+                                <span><i class="bi bi-cloud-arrow-down me-1"></i>下载器 {{ task.downloader or '115' }}</span>
+                                <span><i class="bi bi-grid-3x3-gap me-1"></i>{{ task.section_whitelist.strip() if (task.section_whitelist or '').strip() else '不限板块' }}</span>
+                                <span><i class="bi bi-box-arrow-in-down me-1"></i>每词最多 {{ task.max_downloads_per_keyword or 3 }}</span>
+                                {% if task.rename_rules %}<span><i class="bi bi-sliders me-1"></i>重命名 {{ task.rename_rules|length }} 条</span>{% endif %}
+                            </div>
+                            <div class="avdb-task-tags">
+                                <span class="avdb-task-tag {{ '' if task.enabled else 'is-off' }}">{{ '任务已启用' if task.enabled else '任务已停用' }}</span>
+                                {% if task.scan_mode == 'since_date' %}<span class="avdb-task-tag">起始 {{ task.start_date or '未设置' }}</span>{% endif %}
+                            </div>
+                        </div>
+                        <div class="avdb-task-actions">
+                            <div class="form-check form-switch mb-0 avdb-task-switch" title="{{ '停用任务' if task.enabled else '启用任务' }}">
+                                <input class="form-check-input avdb-toggle-task" type="checkbox" aria-label="切换任务启用状态" {% if task.enabled %}checked{% endif %}>
+                            </div>
+                            <button type="button" class="btn btn-sm btn-outline-primary avdb-edit-task" title="编辑任务"><i class="bi bi-pencil-square"></i></button>
+                            <button type="button" class="btn btn-sm btn-outline-secondary avdb-clone-task" title="复制任务"><i class="bi bi-copy"></i></button>
+                            <button type="button" class="btn btn-sm btn-outline-danger avdb-remove-task" title="删除任务"><i class="bi bi-trash"></i></button>
+                        </div>
+                    </div>
+                </div>
+                {% else %}
+                <div class="list-group-item text-center text-muted py-4">目前没有配置任何 AVdb 下载任务</div>
+                {% endfor %}
+            </div>
+        </section>
     </form>
 
     <div class="modal fade" id="avdbTaskEditorModal" tabindex="-1" aria-labelledby="avdbTaskEditorModalLabel" aria-hidden="true">
-        <div class="modal-dialog modal-xl modal-dialog-scrollable">
+        <div class="modal-dialog modal-lg modal-dialog-scrollable">
             <div class="modal-content">
                 <div class="modal-header">
                     <h5 class="modal-title" id="avdbTaskEditorModalLabel"><i class="bi bi-plus-circle me-2"></i>新增下载任务</h5>
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
                 </div>
                 <div class="modal-body">
+                    <div id="avdbEditorError" class="alert alert-danger py-2 small d-none" role="alert"></div>
                     <input type="hidden" id="avdbEditorTaskId">
                     <div class="row g-3">
-                        <div class="col-md-5"><label class="form-label small fw-bold">任务名称</label><input class="form-control form-control-sm" id="avdbEditorName" placeholder="例如：中文字幕"></div>
-                        <div class="col-md-3"><label class="form-label small fw-bold">下载器</label><input class="form-control form-control-sm" id="avdbEditorDownloader" value="115"></div>
-                        <div class="col-md-4 d-flex align-items-end"><div class="form-check form-switch mb-1"><input class="form-check-input" type="checkbox" id="avdbEditorEnabled" checked><label class="form-check-label fw-bold" for="avdbEditorEnabled">启用此任务</label></div></div>
-                        <div class="col-12"><label class="form-label small fw-bold">保存路径</label><input class="form-control form-control-sm" id="avdbEditorPath" placeholder="例如 /AV/中文字幕"><div class="form-text">这里是 AVdb 下载器识别的远端目录，不是本容器的本地目录。</div></div>
-                        <div class="col-12"><label class="form-label small fw-bold">文件重命名规则</label><textarea class="form-control form-control-sm" id="avdbEditorRenameRules" rows="3" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：\s+ =>&#10;例如：\[.*?\]\s* =>"></textarea><div class="form-text">下载时传给 AVdb，按顺序执行；支持正则分组和反向引用。</div></div>
-                        <div class="col-12"><div class="form-check form-switch"><input class="form-check-input" type="checkbox" id="avdbEditorTraditionalToSimplified" checked><label class="form-check-label fw-bold" for="avdbEditorTraditionalToSimplified">文件名繁体自动转简体</label></div><div class="form-text">先转换繁体中文，再按顺序执行上方重命名规则。</div></div>
-                        <div class="col-md-5"><label class="form-label small fw-bold">扫描模式</label><select class="form-select form-select-sm" id="avdbEditorMode"><option value="incremental">增量：首次只建立基线</option><option value="since_date">从指定日期起增量</option><option value="full">全量：逐批处理历史资源</option></select></div>
-                        <div class="col-md-3" id="avdbEditorDateWrap"><label class="form-label small fw-bold">起始日期</label><input class="form-control form-control-sm" id="avdbEditorDate" type="date"></div>
-                        <div class="col-md-4"><label class="form-label small fw-bold">每关键词单次最多提交</label><input class="form-control form-control-sm" id="avdbEditorLimit" type="number" min="1" max="50" value="3"></div>
-                        <div class="col-lg-4"><label class="form-label small fw-bold">白名单关键词</label><textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorKeywords" rows="5" placeholder="每行一个关键词，也支持逗号分隔"></textarea><div class="form-text">每个关键词独立建立增量基线。</div></div>
-                        <div class="col-lg-4"><label class="form-label small fw-bold">黑名单关键词</label><textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorBlacklist" rows="5" placeholder="命中编号或标题即跳过"></textarea><div class="form-text">每行一个关键词，也支持逗号分隔。</div></div>
+                        <div class="col-md-5">
+                            <label class="form-label small fw-bold" for="avdbEditorName">任务名称</label>
+                            <input class="form-control form-control-sm" id="avdbEditorName" placeholder="例如：中文字幕">
+                        </div>
+                        <div class="col-md-3">
+                            <label class="form-label small fw-bold" for="avdbEditorDownloader">下载器</label>
+                            <input class="form-control form-control-sm" id="avdbEditorDownloader" value="115">
+                        </div>
+                        <div class="col-md-4 d-flex align-items-end">
+                            <div class="form-check form-switch mb-1">
+                                <input class="form-check-input" type="checkbox" id="avdbEditorEnabled" checked>
+                                <label class="form-check-label fw-bold" for="avdbEditorEnabled">启用此任务</label>
+                            </div>
+                        </div>
+                        <div class="col-12">
+                            <label class="form-label small fw-bold" for="avdbEditorPath">保存路径</label>
+                            <input class="form-control form-control-sm" id="avdbEditorPath" placeholder="例如 /AV/中文字幕">
+                            <div class="form-text">这里是 AVdb 下载器识别的远端目录，不是本容器的本地目录。</div>
+                        </div>
+                        <div class="col-md-5">
+                            <label class="form-label small fw-bold" for="avdbEditorMode">扫描模式</label>
+                            <select class="form-select form-select-sm" id="avdbEditorMode">
+                                <option value="incremental">增量：首次只建立基线</option>
+                                <option value="since_date">从指定日期起增量</option>
+                                <option value="full">全量：逐批处理历史资源</option>
+                            </select>
+                        </div>
+                        <div class="col-md-3" id="avdbEditorDateWrap">
+                            <label class="form-label small fw-bold" for="avdbEditorDate">起始日期</label>
+                            <input class="form-control form-control-sm" id="avdbEditorDate" type="date">
+                        </div>
+                        <div class="col-md-4">
+                            <label class="form-label small fw-bold" for="avdbEditorLimit">每关键词单次最多提交</label>
+                            <input class="form-control form-control-sm" id="avdbEditorLimit" type="number" min="1" max="50" value="3">
+                        </div>
+                        <div class="col-lg-5">
+                            <label class="form-label small fw-bold" for="avdbEditorKeywords">白名单关键词</label>
+                            <textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorKeywords" rows="6" placeholder="每行一个关键词，也支持逗号分隔；留空则按板块与日期扫描"></textarea>
+                            <div class="form-text">每个关键词独立建立增量基线。</div>
+                        </div>
                         <div class="col-lg-7">
-                            <div class="avdb-section-toolbar mb-2"><label class="form-label small fw-bold mb-0">板块范围</label><div class="d-flex gap-1"><button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorSelectSections">全选</button><button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorClearSections">不限板块</button></div></div>
+                            <div class="avdb-section-toolbar mb-2">
+                                <label class="form-label small fw-bold mb-0">板块范围</label>
+                                <div class="d-flex gap-1">
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorRefreshSections" title="重新拉取板块列表"><i class="bi bi-arrow-clockwise me-1"></i>刷新</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorSelectSections">全选</button>
+                                    <button type="button" class="btn btn-outline-secondary btn-sm" id="avdbEditorClearSections">不限板块</button>
+                                </div>
+                            </div>
                             <div class="avdb-section-picker avdb-editor-sections" id="avdbEditorSections"></div>
                             <div class="form-text" id="avdbEditorSectionStatus">不勾选表示允许全部板块。</div>
+                        </div>
+                        <div class="col-12">
+                            <details class="avdb-advanced-details" id="avdbEditorAdvancedDetails">
+                                <summary class="avdb-advanced-summary">
+                                    <span><i class="bi bi-sliders me-1"></i>过滤与重命名（高级）</span>
+                                    <span class="badge bg-secondary-subtle text-secondary-emphasis" id="avdbEditorAdvancedBadge">默认</span>
+                                </summary>
+                                <div class="row g-3 pt-3">
+                                    <div class="col-lg-5">
+                                        <label class="form-label small fw-bold" for="avdbEditorBlacklist">黑名单关键词</label>
+                                        <textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorBlacklist" rows="4" placeholder="命中编号或标题即跳过"></textarea>
+                                        <div class="form-text">每行一个关键词，也支持逗号分隔。</div>
+                                    </div>
+                                    <div class="col-lg-7">
+                                        <label class="form-label small fw-bold" for="avdbEditorRenameRules">文件重命名规则</label>
+                                        <textarea class="form-control form-control-sm avdb-keywords" id="avdbEditorRenameRules" rows="4" placeholder="每行一条：正则表达式 => 替换文本&#10;例如：\s+ =>&#10;例如：\[.*?\]\s* =>"></textarea>
+                                        <div class="form-text">下载时传给 AVdb，按顺序执行；支持正则分组和反向引用。</div>
+                                    </div>
+                                    <div class="col-12">
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" id="avdbEditorTraditionalToSimplified" checked>
+                                            <label class="form-check-label fw-bold" for="avdbEditorTraditionalToSimplified">文件名繁体自动转简体</label>
+                                        </div>
+                                        <div class="form-text">先转换繁体中文，再按顺序执行上方重命名规则。</div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                     </div>
                 </div>
@@ -145,7 +264,7 @@
         <form method="post" class="input-group input-group-sm">
             <input type="hidden" name="action" value="search">
             <input class="form-control" name="keyword" value="{{ search_keyword }}" placeholder="输入番号或关键词" required>
-            <button class="btn btn-outline-primary px-3">查询</button>
+            <button class="btn btn-outline-primary px-3" type="submit">查询</button>
         </form>
     </section>
 
@@ -156,7 +275,7 @@
             <table class="table table-hover mb-0 avdb-table"><thead><tr><th>TID</th><th>番号</th><th>标题</th><th>板块</th><th>分类</th><th>发布日期</th><th>大小</th><th></th></tr></thead><tbody>
                 {% for item in search_results %}
                 <tr><td>{{ item.tid or '-' }}</td><td>{{ item.number or '-' }}</td><td>{{ item.title or '-' }}</td><td>{{ item.section or '-' }}</td><td>{{ item.category or '-' }}</td><td>{{ item.date or '-' }}</td><td>{{ item.size_text or item.size or '-' }}</td><td class="text-end">
-                    {% if item.tid and enabled_task_count %}<form method="post" class="d-flex gap-1"><input type="hidden" name="action" value="download_tid"><input type="hidden" name="tid" value="{{ item.tid }}"><select class="form-select form-select-sm" name="task_id" aria-label="选择下载任务">{% for task in tasks if task.enabled %}<option value="{{ task.id }}">{{ task.name }} · {{ task.save_path }}</option>{% endfor %}</select><button class="btn btn-primary btn-sm text-nowrap">提交下载</button></form>{% elif item.tid %}<span class="text-muted small">请先新增并启用任务</span>{% endif %}
+                    {% if item.tid and enabled_task_count %}<form method="post" class="d-flex gap-1 justify-content-end avdb-manual-download-form"><input type="hidden" name="action" value="download_tid"><input type="hidden" name="tid" value="{{ item.tid }}"><select class="form-select form-select-sm avdb-manual-task-select" name="task_id" aria-label="选择下载任务">{% for task in tasks if task.enabled %}<option value="{{ task.id }}">{{ task.name }} · {{ task.save_path }}</option>{% endfor %}</select><button type="submit" class="btn btn-primary btn-sm text-nowrap">提交下载</button></form>{% elif item.tid %}<span class="text-muted small">请先新增并启用任务</span>{% endif %}
                 </td></tr>
                 {% else %}<tr><td colspan="8" class="text-center text-muted py-4">没有可用结果</td></tr>{% endfor %}
             </tbody></table>
@@ -167,7 +286,7 @@
     <section class="avdb-card">
         <div class="avdb-card-header d-flex justify-content-between align-items-center gap-2">
             <span><i class="bi bi-clock-history me-2"></i>下载成功记录</span>
-            <form method="post" onsubmit="return confirm('确认清空 AVdb 资源去重、增量基线和历史记录？全量或日期模式可能重新下载已有资源。')"><input type="hidden" name="action" value="reset"><button class="btn btn-outline-danger btn-sm">重置追踪状态</button></form>
+            <form method="post" data-confirm-text="确认清空 AVdb 资源去重、增量基线和历史记录？全量或日期模式可能重新下载已有资源。"><input type="hidden" name="action" value="reset"><button type="submit" class="btn btn-outline-danger btn-sm">重置追踪状态</button></form>
         </div>
         <div class="table-responsive">
             <table class="table table-sm table-hover mb-0 avdb-table"><thead><tr><th>时间</th><th>任务</th><th>触发</th><th>关键词</th><th>状态</th><th>说明</th></tr></thead><tbody>
@@ -195,175 +314,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script>
-(() => {
-    const initialTasks = {{ tasks|tojson }};
-    const taskList = document.getElementById('avdbTaskList');
-    const tasksInput = document.getElementById('avdbTasksJson');
-    const configForm = document.getElementById('avdbConfigForm');
-    const baseUrlInput = document.getElementById('avdbBaseUrl');
-    const baseUrlEditButton = document.getElementById('avdbEditBaseUrl');
-    const baseUrlStatus = document.getElementById('avdbBaseUrlStatus');
-    const editorModalElement = document.getElementById('avdbTaskEditorModal');
-    const editorModal = editorModalElement ? new bootstrap.Modal(editorModalElement) : null;
-    const editorSections = document.getElementById('avdbEditorSections');
-    let currentTasks = initialTasks.map(task => ({...task}));
-    let sectionOptions = [];
-    let taskSequence = initialTasks.length;
-    const escapeHtml = value => String(value ?? '').replace(/[&<>'"]/g, char => ({'&':'&amp;','<':'&lt;','>':'&gt;',"'":'&#39;','"':'&quot;'}[char]));
-    const createId = () => `task-${Date.now().toString(36)}-${(++taskSequence).toString(36)}`;
-    const splitSections = value => String(value || '').split(/[\r\n,;，；]+/).map(item => item.trim()).filter(Boolean);
-    const splitKeywords = value => String(value || '').split(/[\r\n,;，；]+/).map(item => item.trim()).filter(Boolean);
-    const modeLabel = mode => ({incremental: '增量', since_date: '日期增量', full: '全量'}[mode] || '增量');
-    const setBaseUrlEditing = editing => {
-        if (!baseUrlInput || !baseUrlEditButton) return;
-        baseUrlInput.readOnly = !editing;
-        baseUrlEditButton.setAttribute('aria-pressed', editing ? 'true' : 'false');
-        baseUrlEditButton.classList.toggle('btn-outline-primary', !editing);
-        baseUrlEditButton.classList.toggle('btn-outline-secondary', editing);
-        baseUrlEditButton.innerHTML = editing
-            ? '<i class="bi bi-x-circle me-1"></i><span>取消</span>'
-            : '<i class="bi bi-pencil-square me-1"></i><span>编辑</span>';
-        if (baseUrlStatus) baseUrlStatus.textContent = editing ? '地址已解锁，保存全局配置后重新锁定。' : '地址已锁定，点击“编辑”后才能修改。';
-        if (editing) {
-            baseUrlInput.focus();
-            const end = baseUrlInput.value.length;
-            baseUrlInput.setSelectionRange(end, end);
-        }
-    };
-    baseUrlEditButton?.addEventListener('click', () => {
-        const editing = baseUrlInput?.readOnly !== false;
-        if (!editing && baseUrlInput) baseUrlInput.value = baseUrlInput.dataset.savedValue || '';
-        setBaseUrlEditing(editing);
-    });
-    const taskHtml = task => `
-        <div class="list-group-item avdb-task" data-task-id="${escapeHtml(task.id)}">
-            <div class="avdb-task-head">
-                <div class="flex-grow-1">
-                    <div class="avdb-task-title"><span class="badge ${task.enabled !== false ? 'bg-primary' : 'bg-secondary'}">${escapeHtml(modeLabel(task.scan_mode))}</span><span>${escapeHtml(task.name || '未命名任务')}</span><span class="avdb-task-destination"><i class="bi bi-arrow-right-short"></i>${escapeHtml(task.save_path || '未配置保存路径')}</span></div>
-                    <div class="avdb-task-source"><i class="bi bi-search"></i><code>${escapeHtml(splitKeywords(task.whitelist_keywords).join('、') || '未配置白名单关键词')}</code></div>
-                    ${splitKeywords(task.blacklist_keywords).length ? `<div class="avdb-task-source text-danger"><i class="bi bi-slash-circle"></i><code>${escapeHtml(splitKeywords(task.blacklist_keywords).join('、'))}</code></div>` : ''}
-                    <div class="avdb-task-meta"><span><i class="bi bi-cloud-arrow-down me-1"></i>下载器 ${escapeHtml(task.downloader || '115')}</span><span><i class="bi bi-grid-3x3-gap me-1"></i>${splitSections(task.section_whitelist).length ? `${splitSections(task.section_whitelist).length} 个板块` : '不限板块'}</span><span><i class="bi bi-box-arrow-in-down me-1"></i>每词最多 ${Number(task.max_downloads_per_keyword || 3)}</span></div>
-                    <div class="avdb-task-tags"><span class="avdb-task-tag">${task.enabled !== false ? '任务已启用' : '任务已停用'}</span>${task.scan_mode === 'since_date' ? `<span class="avdb-task-tag">起始 ${escapeHtml(task.start_date || '未设置')}</span>` : ''}</div>
-                </div>
-                <div class="avdb-task-actions">
-                    <button type="button" class="btn btn-sm btn-outline-primary avdb-edit-task" title="编辑任务"><i class="bi bi-pencil-square"></i></button>
-                    <button type="button" class="btn btn-sm btn-outline-danger avdb-remove-task" title="删除任务"><i class="bi bi-trash"></i></button>
-                </div>
-            </div>
-        </div>`;
-    const renderTasks = () => {
-        taskList.innerHTML = currentTasks.map(taskHtml).join('') || '<div class="list-group-item text-center text-muted py-4">目前没有配置任何 AVDB 下载任务</div>';
-        tasksInput.value = JSON.stringify(currentTasks);
-    };
-    const renderEditorSections = selected => {
-        const selectedSet = new Set(splitSections(selected).map(value => value.toLocaleLowerCase()));
-        const names = sectionOptions.length ? sectionOptions : splitSections(selected).map(name => ({name, count: 0, sites: []}));
-        editorSections.innerHTML = names.map(section => `<label class="avdb-section-option"><input class="form-check-input avdb-section-check" type="checkbox" value="${escapeHtml(section.name)}" ${selectedSet.has(String(section.name).toLocaleLowerCase()) ? 'checked' : ''}><span><strong>${escapeHtml(section.name)}</strong><span class="avdb-section-meta d-block">${Number(section.count || 0).toLocaleString()} 条</span></span></label>`).join('') || '<div class="text-muted small">正在读取板块...</div>';
-        const count = editorSections.querySelectorAll('.avdb-section-check:checked').length;
-        document.getElementById('avdbEditorSectionStatus').textContent = count ? `已选择 ${count} 个板块。` : '不勾选表示允许全部板块。';
-    };
-    const updateEditorMode = () => {
-        document.getElementById('avdbEditorDateWrap').style.display = document.getElementById('avdbEditorMode').value === 'since_date' ? '' : 'none';
-    };
-    const openTaskEditor = task => {
-        const editing = Boolean(task);
-        document.getElementById('avdbTaskEditorModalLabel').innerHTML = `<i class="bi bi-${editing ? 'pencil-square' : 'plus-circle'} me-2"></i>${editing ? '编辑' : '新增'}下载任务`;
-        document.getElementById('avdbEditorTaskId').value = task?.id || '';
-        document.getElementById('avdbEditorName').value = task?.name || `任务 ${currentTasks.length + 1}`;
-        document.getElementById('avdbEditorDownloader').value = task?.downloader || '115';
-        document.getElementById('avdbEditorEnabled').checked = task?.enabled !== false;
-        document.getElementById('avdbEditorPath').value = task?.save_path || '';
-        document.getElementById('avdbEditorRenameRules').value = Array.isArray(task?.rename_rules) ? task.rename_rules.map(rule => `${rule.pattern || ''} => ${rule.replacement || ''}`).join('\n') : (task?.rename_rules || '');
-        document.getElementById('avdbEditorTraditionalToSimplified').checked = task?.traditional_to_simplified !== false;
-        document.getElementById('avdbEditorMode').value = task?.scan_mode || 'incremental';
-        document.getElementById('avdbEditorDate').value = task?.start_date || '';
-        document.getElementById('avdbEditorLimit').value = Number(task?.max_downloads_per_keyword || 3);
-        document.getElementById('avdbEditorKeywords').value = task?.whitelist_keywords || '';
-        document.getElementById('avdbEditorBlacklist').value = task?.blacklist_keywords || '';
-        renderEditorSections(task?.section_whitelist || '');
-        updateEditorMode();
-        editorModal?.show();
-    };
-    renderTasks();
-    taskList.addEventListener('click', event => {
-        const card = event.target.closest('.avdb-task');
-        if (!card) return;
-        const task = currentTasks.find(item => item.id === card.dataset.taskId);
-        if (event.target.closest('.avdb-edit-task')) openTaskEditor(task);
-        if (event.target.closest('.avdb-remove-task') && window.confirm(`确认删除任务“${task?.name || '未命名任务'}”吗？`)) {
-            currentTasks = currentTasks.filter(item => item.id !== card.dataset.taskId);
-            renderTasks();
-            configForm.requestSubmit();
-        }
-    });
-    document.getElementById('avdbAddTask').addEventListener('click', () => openTaskEditor(null));
-    document.getElementById('avdbEditorMode').addEventListener('change', updateEditorMode);
-    document.getElementById('avdbEditorSelectSections').addEventListener('click', () => { editorSections.querySelectorAll('.avdb-section-check').forEach(item => { item.checked = true; }); renderEditorSections(Array.from(editorSections.querySelectorAll('.avdb-section-check:checked')).map(item => item.value).join('\n')); });
-    document.getElementById('avdbEditorClearSections').addEventListener('click', () => renderEditorSections(''));
-    editorSections.addEventListener('change', () => {
-        const count = editorSections.querySelectorAll('.avdb-section-check:checked').length;
-        document.getElementById('avdbEditorSectionStatus').textContent = count ? `已选择 ${count} 个板块。` : '不勾选表示允许全部板块。';
-    });
-    document.getElementById('avdbSaveTask').addEventListener('click', () => {
-        const enabled = document.getElementById('avdbEditorEnabled').checked;
-        const name = document.getElementById('avdbEditorName').value.trim();
-        const downloader = document.getElementById('avdbEditorDownloader').value.trim();
-        const savePath = document.getElementById('avdbEditorPath').value.trim();
-        const scanMode = document.getElementById('avdbEditorMode').value;
-        const startDate = document.getElementById('avdbEditorDate').value;
-        if (!name) { window.alert('请填写任务名称。'); return; }
-        if (enabled && (!downloader || !savePath)) { window.alert('启用的任务必须填写下载器和保存路径。'); return; }
-        if (enabled && scanMode === 'since_date' && !startDate) { window.alert('日期增量任务必须填写起始日期。'); return; }
-        const taskId = document.getElementById('avdbEditorTaskId').value || createId();
-        const task = {id: taskId, name, enabled, downloader, save_path: savePath, rename_rules: document.getElementById('avdbEditorRenameRules').value.split(/\r?\n/).map(line => line.trim()).filter(Boolean), traditional_to_simplified: document.getElementById('avdbEditorTraditionalToSimplified').checked, whitelist_keywords: document.getElementById('avdbEditorKeywords').value, blacklist_keywords: document.getElementById('avdbEditorBlacklist').value, section_whitelist: Array.from(editorSections.querySelectorAll('.avdb-section-check:checked')).map(item => item.value).join('\n'), scan_mode: scanMode, start_date: startDate, max_downloads_per_keyword: document.getElementById('avdbEditorLimit').value};
-        const existingIndex = currentTasks.findIndex(item => item.id === taskId);
-        if (existingIndex >= 0) currentTasks[existingIndex] = task; else currentTasks.push(task);
-        renderTasks();
-        editorModal?.hide();
-        configForm.requestSubmit();
-    });
-    fetch('{{ url_for("avdb_sections_api") }}', {headers: {'Accept': 'application/json'}}).then(response => response.json()).then(data => {
-        if (!data.ok) return;
-        const selected = Array.from(editorSections.querySelectorAll('.avdb-section-check:checked')).map(item => item.value).join('\n');
-        sectionOptions = data.sections || [];
-        if (editorModalElement.classList.contains('show')) renderEditorSections(selected);
-    }).catch(() => {});
-    configForm.addEventListener('submit', event => {
-        tasksInput.value = JSON.stringify(currentTasks);
-    });
-
-    let statusPollTimer = null;
-    let statusPollInFlight = false;
-    const poll = () => {
-        if (document.hidden || statusPollInFlight) return;
-        statusPollInFlight = true;
-        fetch('{{ url_for("avdb_status_api") }}', {headers: {'Accept': 'application/json'}})
-        .then(r => r.ok ? r.json() : null)
-        .then(data => {
-            if (!data) return;
-            const running = document.getElementById('avdbRunning');
-            const nextRun = document.getElementById('avdbNextRun');
-            const message = document.getElementById('avdbLastMessage');
-            const submitted = document.getElementById('avdbSubmitted');
-            if (running) running.textContent = data.running ? '执行中' : '空闲';
-            if (nextRun) nextRun.textContent = data.next_run_at || '-';
-            if (message) message.textContent = data.last_message || '尚未执行';
-            if (submitted && data.last_summary) submitted.textContent = data.last_summary.submitted || 0;
-        }).catch(() => {}).finally(() => { statusPollInFlight = false; });
-    };
-    const startStatusPolling = () => {
-        if (statusPollTimer) window.clearInterval(statusPollTimer);
-        statusPollTimer = null;
-        if (document.hidden) return;
-        poll();
-        statusPollTimer = window.setInterval(poll, 10000);
-    };
-    document.addEventListener('visibilitychange', startStatusPolling);
-    window.addEventListener('beforeunload', () => {
-        if (statusPollTimer) window.clearInterval(statusPollTimer);
-    });
-    startStatusPolling();
-})();
-</script>
+<script id="avdbTasksBoot" type="application/json">{{ tasks|tojson }}</script>
+<script defer src="{{ url_for('static', filename='pages/avdb.js') }}"></script>
 {% endblock %}

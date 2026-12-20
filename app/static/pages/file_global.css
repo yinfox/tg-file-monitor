@@ -328,6 +328,22 @@
         background: rgba(248, 250, 252, 0.82);
     }
 
+    .file-global-accent-primary {
+        --metric-accent: #8b5cf6;
+    }
+
+    .file-global-accent-info {
+        --metric-accent: #16b1ff;
+    }
+
+    .file-global-accent-warning {
+        --metric-accent: #ffb400;
+    }
+
+    .file-global-accent-danger {
+        --metric-accent: #ff4c51;
+    }
+
     @media (max-width: 991.98px) {
         .file-config-metrics,
         .file-global-grid {

@@ -6,6 +6,7 @@ re-exports in ``app/play_proxy.py``.
 
 from __future__ import annotations
 
+import hmac
 import json
 import os
 import re
@@ -13,6 +14,15 @@ import sys
 import threading
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
+
+_MAX_PROXY_REQUEST_BODY_BYTES = 64 * 1024 * 1024
+
+
+class _RequestBodyError(Exception):
+    def __init__(self, status: int, message: str):
+        super().__init__(message)
+        self.status = status
+        self.message = message
 
 
 def _pp():
@@ -114,7 +124,8 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
 
     if server_conf.get("token"):
         query = _get_query()
-        if (query.get("token") or [""])[0] != str(server_conf["token"]):
+        provided_token = str((query.get("token") or [""])[0])
+        if not hmac.compare_digest(provided_token, str(server_conf["token"])):
             return {"type": "error", "status": 403, "message": "invalid token"}
 
     path = parsed_req.path
@@ -388,12 +399,31 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
         self._handle()
 
     def _read_body(self):
-        length = int(self.headers.get("Content-Length") or 0)
-        if length <= 0:
+        raw_length = str(self.headers.get("Content-Length") or "").strip()
+        if not raw_length:
+            return None
+        try:
+            length = int(raw_length)
+        except (TypeError, ValueError):
+            raise _RequestBodyError(400, "invalid Content-Length")
+        if length < 0:
+            raise _RequestBodyError(400, "invalid Content-Length")
+        if length > _MAX_PROXY_REQUEST_BODY_BYTES:
+            raise _RequestBodyError(413, "request body too large")
+        if length == 0:
             return None
         return self.rfile.read(length)
 
     def _handle(self, head_only: bool = False):
+        try:
+            body = self._read_body()
+        except _RequestBodyError as exc:
+            self.close_connection = True
+            try:
+                self.send_error(exc.status, exc.message)
+            except Exception:
+                pass
+            return
         host_header = self.headers.get("Host") or ""
         public_base = f"http://{host_header}" if host_header else ""
         # 前置反代（Lucky/nginx）会带 X-Forwarded-For / X-Real-IP，优先取真实客户端 IP
@@ -402,7 +432,7 @@ class _EmbyProxyRequestHandler(BaseHTTPRequestHandler):
         client_ip = xff or real_ip or (self.client_address[0] if self.client_address else "")
         result = _pp().handle_emby_request(
             self.proxy_manager, self.server_conf, self.command, self.path,
-            self.headers, body=self._read_body(), head_only=head_only,
+            self.headers, body=body, head_only=head_only,
             public_base=public_base,
             client_ip=client_ip,
         )

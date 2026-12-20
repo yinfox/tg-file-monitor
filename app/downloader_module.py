@@ -4,6 +4,7 @@ import logging
 import json
 import subprocess
 import shutil
+import threading
 import time
 import re
 import uuid
@@ -173,6 +174,9 @@ class Downloader:
         self._last_summary_cache = {}
         self._source_platform_override = None
         self._assume_streaming_compatible = False
+        self._log_lock = threading.RLock()
+        self._log_seq = 0
+        self._active_tasks = 0
 
     def _ensure_ffmpeg_tools(self):
         import shutil
@@ -304,7 +308,7 @@ class Downloader:
             counter += 1
         return candidate
 
-    def _download_direct_file(self, url: str, output_dir: str, filename_hint: str = '') -> str:
+    def _download_direct_file(self, url: str, output_dir: str, filename_hint: str = '', proxy: str = None) -> str:
         safe_hint = self._sanitize_filename_component(filename_hint, max_len=80)
         if not safe_hint:
             safe_hint = f"direct_{int(time.time())}"
@@ -316,12 +320,15 @@ class Downloader:
             'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/122.0.0.0 Safari/537.36',
             'Referer': 'https://www.threads.net/',
         }
+        req_kwargs = {'headers': headers, 'stream': True, 'timeout': 30}
+        if proxy:
+            req_kwargs['proxies'] = {'http': proxy, 'https': proxy}
         total = 0
         downloaded = 0
         last_log = time.time()
         last_percent = 0
         try:
-            with requests.get(url, headers=headers, stream=True, timeout=30) as r:
+            with requests.get(url, **req_kwargs) as r:
                 r.raise_for_status()
                 total = int(r.headers.get('content-length') or 0)
                 with open(tmp_path, 'wb') as f:
@@ -395,7 +402,7 @@ class Downloader:
                 return html.unescape(match.group(1)).strip()
         return ''
 
-    def _extract_threads_mp4_url(self, url: str, cookie_header: str = '') -> tuple[str, str]:
+    def _extract_threads_mp4_url(self, url: str, cookie_header: str = '', proxy: str = None) -> tuple[str, str]:
         candidates = self._build_threads_url_candidates(url)
         for cand in candidates:
             if '/embed' not in cand:
@@ -413,8 +420,11 @@ class Downloader:
             }
             if cookie_header:
                 headers['Cookie'] = cookie_header
+            req_kwargs = {'headers': headers, 'timeout': 20}
+            if proxy:
+                req_kwargs['proxies'] = {'http': proxy, 'https': proxy}
             try:
-                resp = requests.get(embed_url, headers=headers, timeout=20)
+                resp = requests.get(embed_url, **req_kwargs)
             except Exception as e:
                 self.log(f"Threads embed 请求失败: {type(e).__name__}: {e}", "warning")
                 continue
@@ -462,14 +472,34 @@ class Downloader:
 
         # Force flush stdout/stderr just in case
         sys.stderr.flush()
-        
-        self.download_logs.append(entry)
-        if len(self.download_logs) > 200:
-            self.download_logs.pop(0)
+
+        with self._log_lock:
+            self.download_logs.append(entry)
+            if len(self.download_logs) > 200:
+                self.download_logs.pop(0)
+            self._log_seq += 1
+
+    def get_logs_snapshot(self) -> list:
+        with self._log_lock:
+            return list(self.download_logs)
+
+    def get_status_snapshot(self) -> dict:
+        with self._log_lock:
+            active = max(0, int(self._active_tasks or 0))
+            seq = int(self._log_seq or 0)
+            last_error = str(self.last_error_message or "")
+        return {
+            "active_tasks": active,
+            "running": active > 0,
+            "log_seq": seq,
+            "last_error": last_error,
+        }
 
     def clear_logs(self):
         """Clears the log buffer."""
-        self.download_logs = []
+        with self._log_lock:
+            self.download_logs = []
+            self._log_seq += 1
         self.js_runtime_missing = False
         self.last_cookies_supplied = False
         self.last_download_metadata = {}
@@ -703,7 +733,7 @@ class Downloader:
     def _write_temp_cookies(self, original_file, lines):
         import time
         temp_dir = os.path.dirname(original_file)
-        temp_name = f"cookies_netscape_{int(time.time())}.txt"
+        temp_name = f"cookies_netscape_{int(time.time())}_{uuid.uuid4().hex[:8]}.txt"
         temp_path = os.path.join(temp_dir, temp_name)
         with open(temp_path, 'w', encoding='utf-8') as f:
             f.write('\n'.join(lines))
@@ -808,10 +838,31 @@ class Downloader:
 
     def download_video(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None, http_headers=None, outtmpl_override=None, progress_callback=None, force_overwrite=False, concurrent_fragments_override=None):
         """
-        Downloads a video using yt-dlp synchronously. 
+        Downloads a video using yt-dlp synchronously.
         Should be run in a separate thread/executor.
         Returns the path of the downloaded file (or one of them).
         """
+        with self._log_lock:
+            self._active_tasks += 1
+        try:
+            return self._download_video_impl(
+                url,
+                output_dir,
+                cookies_file=cookies_file,
+                cookies_from_browser=cookies_from_browser,
+                proxy=proxy,
+                quality_mode_override=quality_mode_override,
+                http_headers=http_headers,
+                outtmpl_override=outtmpl_override,
+                progress_callback=progress_callback,
+                force_overwrite=force_overwrite,
+                concurrent_fragments_override=concurrent_fragments_override,
+            )
+        finally:
+            with self._log_lock:
+                self._active_tasks = max(0, self._active_tasks - 1)
+
+    def _download_video_impl(self, url, output_dir, cookies_file=None, cookies_from_browser=None, proxy=None, quality_mode_override=None, http_headers=None, outtmpl_override=None, progress_callback=None, force_overwrite=False, concurrent_fragments_override=None):
         if not os.path.exists(output_dir):
             try:
                 os.makedirs(output_dir)
@@ -1077,7 +1128,7 @@ class Downloader:
                     except Exception:
                         cookie_header = ''
                     threads_shortcode = self._extract_threads_shortcode(url) or uuid.uuid4().hex[:8]
-                    mp4_url, threads_title = self._extract_threads_mp4_url(url, cookie_header=cookie_header)
+                    mp4_url, threads_title = self._extract_threads_mp4_url(url, cookie_header=cookie_header, proxy=proxy)
                     if mp4_url:
                         self.log("Threads 解析到直链，准备下载", "info")
                         title_hint = self._sanitize_filename_component(threads_title, max_len=80)
@@ -1085,7 +1136,7 @@ class Downloader:
                             filename_hint = f"Threads_{title_hint}_{threads_shortcode}"
                         else:
                             filename_hint = f"Threads_{threads_shortcode}"
-                        out = self._download_direct_file(mp4_url, output_dir, filename_hint)
+                        out = self._download_direct_file(mp4_url, output_dir, filename_hint, proxy=proxy)
                         if out:
                             title_for_meta = threads_title.strip() if isinstance(threads_title, str) else ''
                             if not title_for_meta:

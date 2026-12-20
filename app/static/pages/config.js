@@ -1,487 +1,568 @@
 const _cfgBootNode = document.getElementById('configPageBootData');
 const CFG_BOOT = _cfgBootNode ? JSON.parse(_cfgBootNode.textContent || '{}') : {};
 
-                    (function () {
-                        var toggle = document.getElementById('guangya_paste_toggle');
-                        var panel = document.getElementById('guangya_paste_panel');
-                        var input = document.getElementById('guangya_paste_input');
-                        var apply = document.getElementById('guangya_paste_apply');
-                        var at = document.getElementById('guangya_access_token');
-                        var rt = document.getElementById('guangya_refresh_token');
-                        if (!toggle || !panel || !input || !apply || !at || !rt) return;
-                        toggle.addEventListener('click', function () { panel.classList.toggle('d-none'); });
-                        function pick(obj, res) {
-                            if (!obj || typeof obj !== 'object') return;
-                            if (!res.at) res.at = obj.access_token || obj.accessToken || obj.token || '';
-                            if (!res.rt) res.rt = obj.refresh_token || obj.refreshToken || '';
-                            for (var k in obj) { if (!res.at || !res.rt) pick(obj[k], res); }
-                        }
-                        apply.addEventListener('click', function () {
-                            var raw = (input.value || '').trim();
-                            if (!raw) { alert('先粘贴内容再解析'); return; }
-                            var res = { at: '', rt: '' };
-                            try { pick(JSON.parse(raw), res); } catch (e) {}
-                            if (!res.at || !res.rt) {
-                                var lines = raw.split(/\r?\n/);
-                                for (var i = 0; i < lines.length; i++) {
-                                    var m;
-                                    m = lines[i].match(/^[^:：]*[Aa]ccess\s*[Tt]oken[^:：]*\s*[:：]\s*(.+)$/);
-                                    if (m && !res.at) res.at = m[1].trim();
-                                    m = lines[i].match(/^[^:：]*[Rr]efresh\s*[Tt]oken[^:：]*\s*[:：]\s*(.+)$/);
-                                    if (m && !res.rt) res.rt = m[1].trim();
-                                }
-                            }
-                            if (!res.at && !res.rt) { alert('没解析出 Token，请确认粘贴的是书签弹窗内容或 credentials JSON'); return; }
-                            if (res.at) at.value = res.at;
-                            if (res.rt) rt.value = res.rt;
-                            input.value = '';
-                            panel.classList.add('d-none');
-                            alert('已填入，确认无误后点「保存光鸭配置」');
-                        });
-                    })();
+let currentInputId = '';
+let currentBrowsePath = '';
+let selectedDirectory = '';
+let dirBrowserModalInstance;
+let restrictedEditorModalInstance;
+let activeStatusFilter = 'all';
 
-    let currentInputId = '';
-    let currentBrowsePath = '';
-    let selectedDirectory = '';
+const LEGACY_EXT_HASH_MAP = {
+    '#section-services': '#section-startup',
+    '#section-bot': '#section-bot',
+    '#startupScanCollapse': '#section-startup',
+    '#hdhiveSettingsCollapse': '#section-hdhive',
+    '#selfServiceSettingsCollapse': '#section-self-service',
+};
 
-    // Initialize Bootstrap Modal only when DOM is ready
-    let dirBrowserModalInstance;
-    let restrictedEditorModalInstance;
-    let settingsSectionModalInstance;
-    let currentSettingsSectionState = null;
-    const settingsSectionModalTitles = {
-        '#section-services': '扩展服务',
-        '#section-bot': 'Bot Token'
-    };
+function getElementsByGroup(selector, groupName) {
+    return Array.from(document.querySelectorAll(selector)).filter(
+        (el) => (el.dataset.group || '') === groupName
+    );
+}
 
-    function updateSelfServiceCompactVisibility() {
-        const publicEnabledInput = document.getElementById('self_service_public_enabled');
-        const publicOptions = document.getElementById('selfServicePublicOptions');
-        const rateLimitEnabledInput = document.getElementById('self_service_public_rate_limit_enabled');
-        const rateLimitFields = document.getElementById('selfServicePublicRateLimitFields');
+function openDirBrowser(inputId) {
+    currentInputId = inputId;
+    const inputEl = document.getElementById(inputId);
+    currentBrowsePath = (inputEl && inputEl.value) || (CFG_BOOT.allowedBrowsePath || '/');
+    loadDirectory(currentBrowsePath);
+    if (dirBrowserModalInstance) dirBrowserModalInstance.show();
+}
 
-        const publicEnabled = !!(publicEnabledInput && publicEnabledInput.checked);
-        const rateEnabled = !!(rateLimitEnabledInput && rateLimitEnabledInput.checked);
-
-        if (publicOptions) {
-            publicOptions.style.display = publicEnabled ? '' : 'none';
-        }
-        if (rateLimitFields) {
-            rateLimitFields.style.display = (publicEnabled && rateEnabled) ? '' : 'none';
-        }
-    }
-
-    function bindSelfServiceCompactEvents() {
-        const publicEnabledInput = document.getElementById('self_service_public_enabled');
-        const rateLimitEnabledInput = document.getElementById('self_service_public_rate_limit_enabled');
-        if (publicEnabledInput && !publicEnabledInput.dataset.compactBound) {
-            publicEnabledInput.addEventListener('change', updateSelfServiceCompactVisibility);
-            publicEnabledInput.dataset.compactBound = '1';
-        }
-        if (rateLimitEnabledInput && !rateLimitEnabledInput.dataset.compactBound) {
-            rateLimitEnabledInput.addEventListener('change', updateSelfServiceCompactVisibility);
-            rateLimitEnabledInput.dataset.compactBound = '1';
-        }
-        updateSelfServiceCompactVisibility();
-    }
-
-    document.addEventListener('DOMContentLoaded', function () {
-        var dirBrowserModalEl = document.getElementById('dirBrowserModal');
-        if (dirBrowserModalEl) {
-            dirBrowserModalInstance = new bootstrap.Modal(dirBrowserModalEl);
-        }
-        const restrictedEditorModalEl = document.getElementById('restrictedEditorModal');
-        const editorSection = document.getElementById('section-editor');
-        const editorCard = editorSection ? editorSection.querySelector('.card') : null;
-        const editorModalBody = document.getElementById('restrictedEditorModalBody');
-        if (restrictedEditorModalEl) {
-            restrictedEditorModalInstance = new bootstrap.Modal(restrictedEditorModalEl);
-            if (editorCard && editorModalBody && !editorModalBody.contains(editorCard)) {
-                editorModalBody.appendChild(editorCard);
-            }
-            restrictedEditorModalEl.addEventListener('hidden.bs.modal', function () {
-                cancelEdit(true);
-            });
-        }
-        const settingsSectionModalEl = document.getElementById('settingsSectionModal');
-        if (settingsSectionModalEl) {
-            settingsSectionModalInstance = new bootstrap.Modal(settingsSectionModalEl);
-            settingsSectionModalEl.addEventListener('hidden.bs.modal', function () {
-                restoreSettingsSectionModal();
-            });
-        }
-        bindSelfServiceCompactEvents();
-    });
-
-    // Ensure these elements are accessed after DOM is ready
+async function loadDirectory(path) {
     const dirTree = document.getElementById('dirTree');
     const selectedDirDisplay = document.getElementById('selectedDirDisplay');
     const selectDirBtn = document.getElementById('selectDirBtn');
 
-    function openDirBrowser(inputId) {
-        currentInputId = inputId;
-        // Start browsing from the current value of the input field, or default if empty
-        currentBrowsePath = document.getElementById(inputId).value || (CFG_BOOT.allowedBrowsePath || '/');
-        loadDirectory(currentBrowsePath);
-        if (dirBrowserModalInstance) dirBrowserModalInstance.show();
-    }
+    currentBrowsePath = path;
+    selectedDirectory = path;
+    if (selectedDirDisplay) selectedDirDisplay.textContent = `当前选择: ${selectedDirectory}`;
+    if (dirTree) dirTree.innerHTML = '<div class="text-center p-3">加载中...</div>';
 
-    async function loadDirectory(path) {
-        currentBrowsePath = path;
-        selectedDirectory = path; // Initially select the path we're browsing
-        if (selectedDirDisplay) selectedDirDisplay.textContent = `当前选择: ${selectedDirectory}`;
+    try {
+        const response = await fetch('/api/browse_dir', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ path: path })
+        });
+        const data = await response.json();
 
-        if (dirTree) dirTree.innerHTML = '<div class="text-center p-3">加载中...</div>';
-
-        try {
-            const response = await fetch('/api/browse_dir', {
-                method: 'POST',
-                headers: {
-                    'Content-Type': 'application/json'
-                },
-                body: JSON.stringify({ path: path })
-            });
-            const data = await response.json();
-
-            if (response.ok) {
-                if (dirTree) {
-                    dirTree.innerHTML = '';
-                    // Add current path as selectable option
-                    const currentPathItem = document.createElement('a');
-                    currentPathItem.href = '#';
-                    currentPathItem.classList.add('list-group-item', 'list-group-item-action');
-                    if (selectedDirectory === path) currentPathItem.classList.add('active'); // Highlight if current
-                    currentPathItem.innerHTML = `<i class="bi bi-folder-check me-2"></i>(当前目录) ${path}`; // Use a checkmark for current dir
-                    currentPathItem.onclick = (e) => {
-                        e.preventDefault();
-                        selectedDirectory = path;
-                        selectedDirDisplay.textContent = `当前选择: ${selectedDirectory}`;
-                        dirTree.querySelectorAll('.list-group-item').forEach(item => item.classList.remove('active'));
-                        currentPathItem.classList.add('active');
-                    };
-                    dirTree.appendChild(currentPathItem);
-
-                    // Add parent directory (..)
-                    // Use a proper path manipulation for parent directory for cross-OS compatibility
-                    const separator = path.includes('/') ? '/' : '\\';
-                    const lastSlashIndex = path.lastIndexOf(separator);
-                    let parentPath = '';
-
-                    if (lastSlashIndex === 0) {
-                        parentPath = separator; // Parent of /app is /
-                    } else if (lastSlashIndex > 0) {
-                        parentPath = path.substring(0, lastSlashIndex);
-                    }
-
-                    // Only show parent link if we are not at the root and parentPath is valid
-                    // Note: path !== separator check assumes root is '/' or '\'
-                    if (path !== separator && parentPath) {
-                        const parentPathItem = document.createElement('a');
-                        parentPathItem.href = '#';
-                        parentPathItem.classList.add('list-group-item', 'list-group-item-action');
-                        parentPathItem.innerHTML = `<i class="bi bi-folder-symlink me-2"></i>.. (上级目录)`;
-                        parentPathItem.onclick = (e) => {
-                            e.preventDefault();
-                            loadDirectory(parentPath);
-                        };
-                        dirTree.appendChild(parentPathItem);
-                    }
-
-
-                    data.items.forEach(item => {
-                        if (item.type === 'dir') { // Only show directories for selection
-                            const listItem = document.createElement('a');
-                            listItem.href = '#';
-                            listItem.classList.add('list-group-item', 'list-group-item-action');
-                            listItem.innerHTML = `<i class="bi bi-folder-fill me-2"></i>${item.name}`;
-                            listItem.onclick = (e) => {
-                                e.preventDefault();
-                                loadDirectory(item.path); // Browse deeper
-                            };
-                            listItem.ondblclick = (e) => { // Double click to select
-                                e.preventDefault();
-                                selectedDirectory = item.path;
-                                if (selectDirBtn) selectDirBtn.click(); // Programmatically click select button
-                            };
-                            dirTree.appendChild(listItem);
-                        }
-                    });
-                }
-            } else {
-                if (dirTree) dirTree.innerHTML = `<div class="alert alert-danger">${data.error || '加载目录失败'}</div>`;
-            }
-        } catch (error) {
-            if (dirTree) dirTree.innerHTML = `<div class="alert alert-danger">请求错误: ${error.message}</div>`;
-        }
-    }
-
-    function updateForwardOnlyHint() {
-        const hintEl = document.getElementById('forward_only_hint');
-        if (!hintEl) return;
-
-        const keepVideoEl = document.getElementById('keep_video_message');
-        const forceForwardEl = document.getElementById('force_forward_all');
-        const monitorVideoEl = document.getElementById('monitor_video');
-        const monitorPhotoEl = document.getElementById('monitor_photo');
-        const monitorAudioEl = document.getElementById('monitor_audio');
-        const monitorTextEl = document.getElementById('monitor_text');
-
-        const keepVideo = (keepVideoEl && keepVideoEl.checked) || (forceForwardEl && forceForwardEl.checked);
-        const selectedTypes = [];
-        if (monitorVideoEl && monitorVideoEl.checked) selectedTypes.push('video');
-        if (monitorPhotoEl && monitorPhotoEl.checked) selectedTypes.push('photo');
-        if (monitorAudioEl && monitorAudioEl.checked) selectedTypes.push('audio');
-        if (monitorTextEl && monitorTextEl.checked) selectedTypes.push('text');
-
-        const showHint = keepVideo && selectedTypes.length === 0;
-        hintEl.classList.toggle('d-none', !showHint);
-    }
-
-	    function editRestricted(data) {
-        // 安全的设置表单值函数
-        const safeSetValue = (id, value) => {
-            const el = document.getElementById(id);
-            if (el) {
-                el.value = value || '';
-            }
-        };
-
-        const safeSetChecked = (id, checked) => {
-            const el = document.getElementById(id);
-            if (el) {
-                el.checked = checked || false;
-            }
-        };
-
-        // 填充所有表单字段
-        safeSetValue('old_restricted_channel_id', data.channel_id);
-        safeSetValue('restricted_channel_id', data.channel_id);
-        safeSetValue('group_name', data.group_name || '默认分组');
-        safeSetValue('channel_name', data.channel_name);
-        safeSetValue('download_directory', data.download_directory);
-	        safeSetValue('blacklist_keywords', (data.blacklist_keywords || []).join(', '));
-	        safeSetValue('whitelist_keywords', (data.whitelist_keywords || []).join(', '));
-	        safeSetValue('target_user_ids_restricted', (data.target_user_ids || []).join(', '));
-        safeSetChecked('use_drama_library', data.use_drama_library !== false);
-        safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
-        safeSetValue('offline_target_cid', data.offline_target_cid || '');
-        safeSetValue('share_folder_clean_channel', data.share_folder_clean || '');
-
-        safeSetChecked('download_video', data.download_video);
-        safeSetChecked('keep_video_message', data.keep_video_message);
-        safeSetChecked('force_forward_all', data.force_forward_all);
-        safeSetChecked('convert_hdhive', data.convert_hdhive);
-
-        // 处理下载类型复选框
-        const types = data.monitor_types || [];
-        safeSetChecked('monitor_video', types.includes('video'));
-        safeSetChecked('monitor_photo', types.includes('photo'));
-        safeSetChecked('monitor_audio', types.includes('audio'));
-        safeSetChecked('monitor_text', types.includes('text'));
-
-        // 更新按钮状态
-        const submitBtn = document.getElementById('add_restricted_btn');
-        const cancelBtn = document.getElementById('cancel_edit_btn');
-        
-        if (submitBtn) {
-            submitBtn.textContent = '保存修改';
-            submitBtn.classList.remove('btn-success');
-            submitBtn.classList.add('btn-primary');
-        }
-        
-        if (cancelBtn) {
-            cancelBtn.style.display = 'inline-block';
-        }
-
-        const channelIdInput = document.getElementById('restricted_channel_id');
-        updateForwardOnlyHint();
-        openRestrictedEditorModal(false);
-
-        if (channelIdInput) {
-            setTimeout(() => {
-                channelIdInput.focus();
-            }, 220);
-        }
-    }
-
-    function openRestrictedEditorModal(resetForm = true) {
-        if (resetForm) {
-            cancelEdit(true);
-        }
-        if (restrictedEditorModalInstance) {
-            restrictedEditorModalInstance.show();
-        }
-    }
-
-    function restoreSettingsSectionModal() {
-        if (!currentSettingsSectionState) {
-            return;
-        }
-        const { element, parent, nextSibling, wasOpen, hadHiddenClass } = currentSettingsSectionState;
-        if (nextSibling && nextSibling.parentNode === parent) {
-            parent.insertBefore(element, nextSibling);
-        } else {
-            parent.appendChild(element);
-        }
-        if (hadHiddenClass) {
-            element.classList.add('d-none');
-        }
-        if (typeof wasOpen === 'boolean') {
-            element.open = wasOpen;
-        }
-        currentSettingsSectionState = null;
-    }
-
-    function openSettingsSectionModal(targetSelector) {
-        const target = document.querySelector(targetSelector);
-        const modalBody = document.getElementById('settingsSectionModalBody');
-        const modalTitle = document.getElementById('settingsSectionModalLabel');
-        if (!target || !modalBody || !settingsSectionModalInstance) {
+        if (!dirTree) return;
+        if (!response.ok) {
+            dirTree.innerHTML = `<div class="alert alert-danger">${data.error || '加载目录失败'}</div>`;
             return;
         }
 
-        restoreSettingsSectionModal();
-        currentSettingsSectionState = {
-            element: target,
-            parent: target.parentNode,
-            nextSibling: target.nextSibling,
-            hadHiddenClass: target.classList.contains('d-none'),
-            wasOpen: typeof target.open === 'boolean' ? target.open : undefined
+        dirTree.innerHTML = '';
+        const currentPathItem = document.createElement('a');
+        currentPathItem.href = '#';
+        currentPathItem.classList.add('list-group-item', 'list-group-item-action', 'active');
+        currentPathItem.innerHTML = '<i class="bi bi-folder-check me-2"></i>';
+        currentPathItem.appendChild(document.createTextNode(`(当前目录) ${path}`));
+        currentPathItem.onclick = (e) => {
+            e.preventDefault();
+            selectedDirectory = path;
+            if (selectedDirDisplay) selectedDirDisplay.textContent = `当前选择: ${selectedDirectory}`;
+            dirTree.querySelectorAll('.list-group-item').forEach((item) => item.classList.remove('active'));
+            currentPathItem.classList.add('active');
         };
+        dirTree.appendChild(currentPathItem);
 
-        target.classList.remove('d-none');
-        if (typeof target.open === 'boolean') {
-            target.open = true;
+        const separator = path.includes('/') ? '/' : '\\';
+        const lastSlashIndex = path.lastIndexOf(separator);
+        let parentPath = '';
+        if (lastSlashIndex === 0) {
+            parentPath = separator;
+        } else if (lastSlashIndex > 0) {
+            parentPath = path.substring(0, lastSlashIndex);
         }
-        modalTitle.textContent = settingsSectionModalTitles[targetSelector] || '配置';
-        modalBody.appendChild(target);
-        bindSelfServiceCompactEvents();
-        settingsSectionModalInstance.show();
+
+        if (path !== separator && parentPath) {
+            const parentPathItem = document.createElement('a');
+            parentPathItem.href = '#';
+            parentPathItem.classList.add('list-group-item', 'list-group-item-action');
+            parentPathItem.innerHTML = '<i class="bi bi-folder-symlink me-2"></i>.. (上级目录)';
+            parentPathItem.onclick = (e) => {
+                e.preventDefault();
+                loadDirectory(parentPath);
+            };
+            dirTree.appendChild(parentPathItem);
+        }
+
+        (data.items || []).forEach((item) => {
+            if (item.type !== 'dir') return;
+            const listItem = document.createElement('a');
+            listItem.href = '#';
+            listItem.classList.add('list-group-item', 'list-group-item-action');
+            listItem.innerHTML = '<i class="bi bi-folder-fill me-2"></i>';
+            listItem.appendChild(document.createTextNode(item.name));
+            listItem.onclick = (e) => {
+                e.preventDefault();
+                loadDirectory(item.path);
+            };
+            listItem.ondblclick = (e) => {
+                e.preventDefault();
+                selectedDirectory = item.path;
+                if (selectDirBtn) selectDirBtn.click();
+            };
+            dirTree.appendChild(listItem);
+        });
+    } catch (error) {
+        if (dirTree) dirTree.innerHTML = `<div class="alert alert-danger">请求错误: ${error.message}</div>`;
+    }
+}
+
+function syncForwardTypesVisibility() {
+    const modeInput = document.getElementById('channel_mode');
+    const mode = modeInput ? modeInput.value : 'forward';
+    const forwardAllCb = document.getElementById('forward_all_types');
+    const typesList = document.getElementById('editorMonitorTypesList');
+    if (!typesList) return;
+    const hideList = mode === 'forward' && Boolean(forwardAllCb && forwardAllCb.checked);
+    typesList.classList.toggle('d-none', hideList);
+    typesList.querySelectorAll('input[name="monitor_types"]').forEach((cb) => {
+        cb.disabled = hideList;
+    });
+}
+
+function updateEditorFoldBadges() {
+    const filterBadge = document.getElementById('editorFilterBadge');
+    if (filterBadge) {
+        const useDrama = document.getElementById('use_drama_library');
+        const forceForward = document.getElementById('force_forward_all');
+        const black = document.getElementById('blacklist_keywords');
+        const white = document.getElementById('whitelist_keywords');
+        const hasCustom = Boolean(
+            (useDrama && !useDrama.checked)
+            || (forceForward && forceForward.checked)
+            || (black && black.value.trim())
+            || (white && white.value.trim())
+        );
+        filterBadge.textContent = hasCustom ? '已配置' : '默认';
+        filterBadge.classList.toggle('bg-primary', hasCustom);
+        filterBadge.classList.toggle('text-white', hasCustom);
+        filterBadge.classList.toggle('bg-light', !hasCustom);
+        filterBadge.classList.toggle('text-dark', !hasCustom);
     }
 
-    function openServiceSettingsItem(collapseSelector) {
-        openSettingsSectionModal('#section-services');
-        window.setTimeout(() => {
-            const collapseEl = document.querySelector(collapseSelector);
-            if (!collapseEl || !window.bootstrap) return;
-            window.bootstrap.Collapse.getOrCreateInstance(collapseEl, { toggle: false }).show();
-        }, 120);
+    const transferBadge = document.getElementById('editorTransferBadge');
+    if (transferBadge) {
+        const cid = document.getElementById('offline_target_cid');
+        const clean = document.getElementById('share_folder_clean_channel');
+        const guangya = document.getElementById('guangya_use_message_title_channel');
+        const hasOverride = Boolean(
+            (cid && cid.value.trim())
+            || (clean && clean.value.trim())
+            || (guangya && !guangya.checked)
+        );
+        transferBadge.textContent = hasOverride ? '已覆写' : '默认';
+        transferBadge.classList.toggle('bg-primary', hasOverride);
+        transferBadge.classList.toggle('text-white', hasOverride);
+        transferBadge.classList.toggle('bg-light', !hasOverride);
+        transferBadge.classList.toggle('text-dark', !hasOverride);
     }
+}
 
-	    function cancelEdit(keepOpen = false) {
-        // 安全的重置函数
-        const safeReset = (id) => {
-            const el = document.getElementById(id);
-            if (el) {
-                if (el.type === 'checkbox') {
-                    el.checked = false;
-                } else {
-                    el.value = '';
-                }
-            }
-        };
-        // safeSetChecked 是 editRestricted 的局部函数，这里必须用自己的，
-        // 否则 ReferenceError 会中断 openRestrictedEditorModal，新增频道弹窗打不开。
-        const safeSetChecked = (id, checked) => {
-            const el = document.getElementById(id);
-            if (el) {
-                el.checked = checked || false;
-            }
-        };
+function setEditorMode(mode) {
+    const nextMode = ['forward', 'download', 'both'].includes(mode) ? mode : 'forward';
+    const modeInput = document.getElementById('channel_mode');
+    if (modeInput) modeInput.value = nextMode;
 
-        // 重置所有表单字段
-        safeReset('old_restricted_channel_id');
-        safeReset('restricted_channel_id');
-        safeReset('download_directory');
-        safeReset('channel_name');
-	        safeReset('blacklist_keywords');
-	        safeReset('whitelist_keywords');
-	        safeReset('target_user_ids_restricted');
-        safeReset('use_drama_library');
-        safeSetChecked('use_drama_library', true);
-        safeReset('guangya_use_message_title_channel');
-        safeSetChecked('guangya_use_message_title_channel', true);
-        safeReset('offline_target_cid');
-        safeReset('share_folder_clean_channel');
-        safeReset('download_video');
-        safeReset('keep_video_message');
-        safeReset('force_forward_all');
-        safeReset('convert_hdhive');
-
-        // 重置分组名称为默认值
-        const groupEl = document.getElementById('group_name');
-        if (groupEl) {
-            groupEl.value = '默认分组';
-        }
-
-        // 重置下载类型复选框
-        safeReset('monitor_video');
-        safeReset('monitor_photo');
-        safeReset('monitor_audio');
-        safeReset('monitor_text');
-        
-        // 默认选中视频
-        const videoEl = document.getElementById('monitor_video');
-        if (videoEl) {
-            videoEl.checked = true;
-        }
-
-        // 重置按钮状态
-        const submitBtn = document.getElementById('add_restricted_btn');
-        const cancelBtn = document.getElementById('cancel_edit_btn');
-        
-        if (submitBtn) {
-            submitBtn.textContent = '确认添加监控';
-            submitBtn.classList.remove('btn-primary');
-            submitBtn.classList.add('btn-success');
-        }
-        
-        if (cancelBtn) {
-            cancelBtn.style.display = 'none';
-        }
-
-        updateForwardOnlyHint();
-
-        if (!keepOpen && restrictedEditorModalInstance) {
-            restrictedEditorModalInstance.hide();
-        }
-    }
-
-    // Initialize Sortable for group drag-and-drop
-    document.addEventListener('DOMContentLoaded', function () {
-        const groupContainer = document.getElementById('channelAccordion');
-        if (groupContainer) {
-            new Sortable(groupContainer, {
-                animation: 150,
-                handle: '.group-drag-handle',
-                ghostClass: 'sortable-ghost',
-                onEnd: function (evt) {
-                    // Get new order of groups
-                    const groups = [];
-                    document.querySelectorAll('#channelAccordion .accordion-item').forEach(item => {
-                        const groupName = item.getAttribute('data-group');
-                        if (groupName) groups.push(groupName);
-                    });
-                    
-                    // Send to server
-                    fetch('/config', {
-                        method: 'POST',
-                        headers: {'Content-Type': 'application/x-www-form-urlencoded'},
-                        body: `action=reorder_groups&group_order=${encodeURIComponent(JSON.stringify(groups))}`
-                    }).then(response => {
-                        if (response.ok) {
-                            console.log('分组顺序已更新');
-                        }
-                    }).catch(err => console.error('更新失败:', err));
-                }
-            });
-            console.log('Sortable initialized on channelAccordion');
-        } else {
-            console.error('channelAccordion container not found');
-        }
-        console.log('Sortable and Accordion initialized');
+    document.querySelectorAll('[data-channel-mode]').forEach((btn) => {
+        const active = btn.dataset.channelMode === nextMode;
+        btn.classList.toggle('active', active);
+        btn.classList.toggle('btn-primary', active);
+        btn.classList.toggle('btn-outline-secondary', !active);
+        btn.setAttribute('aria-pressed', String(active));
     });
 
+    const showForward = nextMode === 'forward' || nextMode === 'both';
+    const showDownload = nextMode === 'download' || nextMode === 'both';
+
+    const forwardTargetGroup = document.getElementById('editorForwardTargetGroup');
+    const downloadDirGroup = document.getElementById('editorDownloadDirGroup');
+    const forwardAllWrap = document.getElementById('editorForwardAllWrap');
+    const forceForwardWrap = document.getElementById('editorForceForwardWrap');
+    const transferFoldWrap = document.getElementById('editorTransferFoldWrap');
+    const monitorTextWrap = document.getElementById('monitor_text_wrap');
+    const targetInput = document.getElementById('target_user_ids_restricted');
+    const dirInput = document.getElementById('download_directory');
+
+    if (forwardTargetGroup) forwardTargetGroup.classList.toggle('d-none', !showForward);
+    if (downloadDirGroup) downloadDirGroup.classList.toggle('d-none', !showDownload);
+    if (forwardAllWrap) forwardAllWrap.classList.toggle('d-none', nextMode !== 'forward');
+    if (forceForwardWrap) forceForwardWrap.classList.toggle('d-none', !showForward);
+    if (transferFoldWrap) transferFoldWrap.classList.toggle('d-none', !showForward);
+    if (monitorTextWrap) monitorTextWrap.classList.toggle('d-none', nextMode === 'download');
+    if (targetInput) targetInput.required = showForward;
+    if (dirInput) dirInput.required = showDownload;
+
+    syncForwardTypesVisibility();
+    updateEditorFoldBadges();
+}
+
+function editRestricted(data) {
+    const safeSetValue = (id, value) => {
+        const el = document.getElementById(id);
+        if (el) el.value = value ?? '';
+    };
+    const safeSetChecked = (id, checked) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(checked);
+    };
+
+    safeSetValue('old_restricted_channel_id', data.channel_id);
+    safeSetValue('restricted_channel_id', data.channel_id);
+    safeSetValue('group_name', data.group_name || '默认分组');
+    safeSetValue('channel_name', data.channel_name || '');
+    safeSetValue('download_directory', data.download_directory || '');
+    safeSetValue('blacklist_keywords', (data.blacklist_keywords || []).join(', '));
+    safeSetValue('whitelist_keywords', (data.whitelist_keywords || []).join(', '));
+    safeSetValue('target_user_ids_restricted', (data.target_user_ids || []).join(', '));
+    safeSetChecked('use_drama_library', data.use_drama_library !== false);
+    safeSetChecked('guangya_use_message_title_channel', data.guangya_use_message_title !== false);
+    safeSetValue('offline_target_cid', data.offline_target_cid || '');
+    safeSetValue('share_folder_clean_channel', data.share_folder_clean || '');
+    safeSetChecked('force_forward_all', data.force_forward_all);
+
+    const hasDir = Boolean(String(data.download_directory || '').trim());
+    const isForward = Boolean(data.keep_video_message || data.force_forward_all || data.forward_only);
+    const isDownload = hasDir && !data.forward_only;
+    const mode = (isDownload && isForward) ? 'both' : (isDownload ? 'download' : 'forward');
+
+    const types = Array.isArray(data.monitor_types) ? data.monitor_types : [];
+    const isAllForward = mode === 'forward' && (Boolean(data.forward_only) || types.includes('all') || types.length === 0);
+    safeSetChecked('forward_all_types', isAllForward);
+    safeSetChecked('monitor_video', types.includes('video'));
+    safeSetChecked('monitor_photo', types.includes('photo'));
+    safeSetChecked('monitor_audio', types.includes('audio'));
+    safeSetChecked('monitor_text', types.includes('text'));
+
+    setEditorMode(mode);
+
+    const submitBtn = document.getElementById('add_restricted_btn');
+    const cancelBtn = document.getElementById('cancel_edit_btn');
+    if (submitBtn) {
+        submitBtn.textContent = '保存修改';
+        submitBtn.classList.remove('btn-success');
+        submitBtn.classList.add('btn-primary');
+    }
+    if (cancelBtn) cancelBtn.style.display = 'inline-block';
+
+    openRestrictedEditorModal(false);
+
+    const channelIdInput = document.getElementById('restricted_channel_id');
+    if (channelIdInput) {
+        setTimeout(() => channelIdInput.focus(), 220);
+    }
+}
+
+function openRestrictedEditorModal(resetForm = true) {
+    if (resetForm) cancelEdit(true);
+    if (restrictedEditorModalInstance) restrictedEditorModalInstance.show();
+}
+
+function cancelEdit(keepOpen = false) {
+    const safeReset = (id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        if (el.type === 'checkbox') {
+            el.checked = false;
+        } else {
+            el.value = '';
+        }
+    };
+    const safeSetChecked = (id, checked) => {
+        const el = document.getElementById(id);
+        if (el) el.checked = Boolean(checked);
+    };
+
+    safeReset('old_restricted_channel_id');
+    safeReset('restricted_channel_id');
+    safeReset('download_directory');
+    safeReset('channel_name');
+    safeReset('blacklist_keywords');
+    safeReset('whitelist_keywords');
+    safeReset('target_user_ids_restricted');
+    safeSetChecked('use_drama_library', true);
+    safeSetChecked('guangya_use_message_title_channel', true);
+    safeReset('offline_target_cid');
+    safeReset('share_folder_clean_channel');
+    safeReset('force_forward_all');
+
+    const groupEl = document.getElementById('group_name');
+    if (groupEl) groupEl.value = '默认分组';
+
+    safeSetChecked('forward_all_types', true);
+    safeSetChecked('monitor_video', true);
+    safeSetChecked('monitor_photo', false);
+    safeSetChecked('monitor_audio', false);
+    safeSetChecked('monitor_text', false);
+
+    const filterFold = document.getElementById('editorFilterFold');
+    const transferFold = document.getElementById('editorTransferFold');
+    if (filterFold) filterFold.open = false;
+    if (transferFold) transferFold.open = false;
+
+    setEditorMode('forward');
+
+    const submitBtn = document.getElementById('add_restricted_btn');
+    const cancelBtn = document.getElementById('cancel_edit_btn');
+    if (submitBtn) {
+        submitBtn.textContent = '确认添加监控';
+        submitBtn.classList.remove('btn-primary');
+        submitBtn.classList.add('btn-success');
+    }
+    if (cancelBtn) cancelBtn.style.display = 'none';
+
+    if (!keepOpen && restrictedEditorModalInstance) restrictedEditorModalInstance.hide();
+}
+
+// --- Bulk Action Logic ---
+function toggleGroup(checkbox, event) {
+    if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
+    const groupName = checkbox.dataset.group || '';
+    const items = getElementsByGroup('.item-checkbox', groupName);
+    items.forEach((item) => {
+        const row = item.closest('.channel-item');
+        if (row && row.classList.contains('d-none')) return;
+        item.checked = checkbox.checked;
+    });
+    updateBulkUI();
+}
+
+function updateBulkUI() {
+    const selected = document.querySelectorAll('.item-checkbox:checked');
+    const bulkBar = document.getElementById('bulkActionBar');
+    const countBadge = document.getElementById('selectedCountBadge');
+
+    if (bulkBar && countBadge) {
+        if (selected.length > 0) {
+            bulkBar.style.display = 'block';
+            countBadge.style.display = 'inline-block';
+            countBadge.textContent = `已选 ${selected.length}`;
+        } else {
+            bulkBar.style.display = 'none';
+            countBadge.style.display = 'none';
+        }
+    }
+
+    document.querySelectorAll('.group-checkbox').forEach((groupCb) => {
+        const groupName = groupCb.dataset.group || '';
+        const groupItems = getElementsByGroup('.item-checkbox', groupName);
+        const checkedCount = groupItems.filter((item) => item.checked).length;
+        groupCb.checked = groupItems.length > 0 && checkedCount === groupItems.length;
+        groupCb.indeterminate = checkedCount > 0 && checkedCount < groupItems.length;
+    });
+}
+
+function confirmBulkDelete() {
+    const selected = document.querySelectorAll('.item-checkbox:checked');
+    if (selected.length === 0) {
+        alert('请先选择要删除的频道。');
+        return;
+    }
+    if (confirm(`确定要彻底删除选中的 ${selected.length} 个监控任务吗？此操作不可撤销。`)) {
+        submitBulkAction('delete');
+    }
+}
+
+function submitBulkMove() {
+    const selected = document.querySelectorAll('.item-checkbox:checked');
+    if (selected.length === 0) {
+        alert('请先选择要移动的频道。');
+        return;
+    }
+    const selectEl = document.getElementById('bulkTargetGroupSelect')
+        || document.querySelector('select[name="target_group"]');
+    if (!selectEl) return;
+    let target = selectEl.value;
+    if (!target) {
+        alert('请选择目标分组。');
+        return;
+    }
+    if (target === 'NEW_GROUP') {
+        const input = prompt('请输入新分组名称:');
+        if (!input || !input.trim()) return;
+        target = input.trim();
+        let existing = Array.from(selectEl.options).find((opt) => opt.value === target);
+        if (!existing) {
+            existing = document.createElement('option');
+            existing.value = target;
+            existing.text = target;
+            selectEl.add(existing);
+        }
+        existing.selected = true;
+    }
+    submitBulkAction('move_group');
+}
+
+function submitBulkAction(subAction) {
+    const selected = document.querySelectorAll('.item-checkbox:checked');
+    if (selected.length === 0) {
+        alert('请先选择要操作的频道。');
+        return;
+    }
+    const subActionInput = document.getElementById('bulkSubAction');
+    const container = document.getElementById('selectedIdsContainer');
+    const form = document.getElementById('bulkActionForm');
+    if (!subActionInput || !container || !form) return;
+
+    subActionInput.value = subAction;
+    container.innerHTML = '';
+    selected.forEach((cb) => {
+        const hiddenInput = document.createElement('input');
+        hiddenInput.type = 'hidden';
+        hiddenInput.name = 'selected_ids';
+        hiddenInput.value = cb.value;
+        container.appendChild(hiddenInput);
+    });
+    form.submit();
+}
+
+function clearSelection() {
+    document.querySelectorAll('.item-checkbox, .group-checkbox').forEach((cb) => {
+        cb.checked = false;
+        cb.indeterminate = false;
+    });
+    updateBulkUI();
+}
+
+// --- Channel Search / Status Filter / Expand All ---
+function updateToggleAllGroupsButton() {
+    const toggleBtn = document.getElementById('toggleAllGroupsBtn');
+    if (!toggleBtn) return;
+    const visibleGroups = Array.from(document.querySelectorAll('#channelAccordion .accordion-item'))
+        .filter((item) => !item.classList.contains('d-none'));
+    const allOpen = visibleGroups.length > 0 && visibleGroups.every((item) => {
+        const col = item.querySelector('.accordion-collapse');
+        return col && col.classList.contains('show');
+    });
+    toggleBtn.dataset.expanded = allOpen ? 'true' : 'false';
+    toggleBtn.innerHTML = allOpen
+        ? '<i class="bi bi-arrows-collapse me-1"></i>全部折叠'
+        : '<i class="bi bi-arrows-expand me-1"></i>全部展开';
+}
+
+function applyChannelFilter() {
+    const searchInput = document.getElementById('channelSearchInput');
+    const query = (searchInput ? searchInput.value : '').trim().toLowerCase();
+    const isFiltering = Boolean(query) || activeStatusFilter !== 'all';
+    const accordionItems = Array.from(document.querySelectorAll('#channelAccordion .accordion-item'));
+    let visibleTotal = 0;
+
+    accordionItems.forEach((groupEl) => {
+        const rows = Array.from(groupEl.querySelectorAll('.channel-item'));
+        let groupMatches = 0;
+        rows.forEach((row) => {
+            const matchesQuery = !query || (row.dataset.search || '').includes(query);
+            const matchesStatus = activeStatusFilter === 'all'
+                || (activeStatusFilter === 'enabled' && row.dataset.enabled === '1')
+                || (activeStatusFilter === 'paused' && row.dataset.enabled === '0');
+            const show = matchesQuery && matchesStatus;
+            row.classList.toggle('d-none', !show);
+            if (show) {
+                groupMatches += 1;
+                visibleTotal += 1;
+            }
+        });
+        groupEl.classList.toggle('d-none', groupMatches === 0);
+        const badge = groupEl.querySelector('.group-count-badge');
+        if (badge) badge.textContent = isFiltering ? `${groupMatches}/${rows.length}` : String(rows.length);
+        if (isFiltering && groupMatches > 0) {
+            const collapseEl = groupEl.querySelector('.accordion-collapse');
+            if (collapseEl && window.bootstrap && window.bootstrap.Collapse) {
+                window.bootstrap.Collapse.getOrCreateInstance(collapseEl, { toggle: false }).show();
+            }
+        }
+    });
+
+    const visibleBadge = document.getElementById('visibleCountBadge');
+    const totalCount = document.querySelectorAll('#channelAccordion .channel-item').length;
+    if (visibleBadge) {
+        visibleBadge.textContent = isFiltering ? `${visibleTotal}/${totalCount}` : String(totalCount);
+    }
+    const emptyEl = document.getElementById('channelFilterEmpty');
+    if (emptyEl) emptyEl.classList.toggle('d-none', visibleTotal > 0 || totalCount === 0);
+    updateToggleAllGroupsButton();
+}
+
+async function fetchTitle(channelId, btnEl, targetInputId = null) {
+    if (!channelId) {
+        alert('请先输入频道 ID');
+        return;
+    }
+    const icon = btnEl.querySelector('i');
+    const originalClass = icon ? icon.className : '';
+    if (icon) icon.className = 'bi bi-arrow-repeat spin';
+    btnEl.disabled = true;
+
+    try {
+        const response = await fetch('/api/get_channel_info', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ channel_id: channelId })
+        });
+        const contentType = response.headers.get('content-type') || '';
+        if (!contentType.includes('application/json')) {
+            throw new Error('服务器返回了非 JSON 格式的内容（可能是登录过期或服务器错误）');
+        }
+        const data = await response.json();
+        if (data.success) {
+            if (targetInputId) {
+                const input = document.getElementById(targetInputId);
+                if (input) input.value = data.title;
+                alert(`获取成功: ${data.title}`);
+            } else {
+                alert(`频道名称是: ${data.title}\n点击“编辑”按钮并保存即可更新到列表。`);
+            }
+        } else {
+            alert(`获取失败: ${data.error || '未知错误'}`);
+        }
+    } catch (err) {
+        alert(`请求错误: ${err.message}`);
+    } finally {
+        if (icon) icon.className = originalClass;
+        btnEl.disabled = false;
+    }
+}
+
+function showAllGroups(input) {
+    input.setAttribute('autocomplete', 'off');
+    if (input.value === '') {
+        input.value = ' ';
+        setTimeout(() => { if (input.value === ' ') input.value = ''; }, 1);
+    }
+}
+
+document.addEventListener('DOMContentLoaded', function () {
+    const legacyTarget = LEGACY_EXT_HASH_MAP[window.location.hash];
+    if (legacyTarget && CFG_BOOT.extensionConfigUrl) {
+        window.location.replace(`${CFG_BOOT.extensionConfigUrl}${legacyTarget}`);
+        return;
+    }
+
+    const dirBrowserModalEl = document.getElementById('dirBrowserModal');
+    if (dirBrowserModalEl) {
+        dirBrowserModalInstance = new bootstrap.Modal(dirBrowserModalEl);
+    }
+
+    const restrictedEditorModalEl = document.getElementById('restrictedEditorModal');
+    const editorSection = document.getElementById('section-editor');
+    const editorCard = editorSection ? editorSection.querySelector('.card') : null;
+    const editorModalBody = document.getElementById('restrictedEditorModalBody');
+    if (restrictedEditorModalEl) {
+        restrictedEditorModalInstance = new bootstrap.Modal(restrictedEditorModalEl);
+        if (editorCard && editorModalBody && !editorModalBody.contains(editorCard)) {
+            editorModalBody.appendChild(editorCard);
+        }
+        restrictedEditorModalEl.addEventListener('hidden.bs.modal', function () {
+            cancelEdit(true);
+        });
+    }
+
+    const selectDirBtn = document.getElementById('selectDirBtn');
     if (selectDirBtn) {
         selectDirBtn.addEventListener('click', () => {
             if (selectedDirectory) {
@@ -494,388 +575,130 @@ const CFG_BOOT = _cfgBootNode ? JSON.parse(_cfgBootNode.textContent || '{}') : {
         });
     }
 
-    // --- Bulk Action Logic ---
-    function toggleGroup(checkbox, event) {
-        // Temporarily disabled - group checkboxes hidden for testing
-        const groupName = checkbox.getAttribute('data-group');
-        const items = document.querySelectorAll(`.item-checkbox[data-group="${groupName}"]`);
-        items.forEach(item => item.checked = checkbox.checked);
-        updateBulkUI();
-    }
-
-    function updateBulkUI() {
-        const selected = document.querySelectorAll('.item-checkbox:checked');
-        const bulkBar = document.getElementById('bulkActionBar');
-        const countBadge = document.getElementById('selectedCountBadge');
-
-        if (selected.length > 0) {
-            bulkBar.style.display = 'block';
-            countBadge.style.display = 'inline-block';
-            countBadge.textContent = `已选 ${selected.length}`;
-        } else {
-            bulkBar.style.display = 'none';
-            countBadge.style.display = 'none';
-        }
-
-        // Sync group checkboxes
-        document.querySelectorAll('.group-checkbox').forEach(groupCb => {
-            const groupName = groupCb.getAttribute('data-group');
-            const groupItems = document.querySelectorAll(`.item-checkbox[data-group="${groupName}"]`);
-            const checkedItems = document.querySelectorAll(`.item-checkbox[data-group="${groupName}"]:checked`);
-            groupCb.checked = (groupItems.length > 0 && groupItems.length === checkedItems.length);
-            groupCb.indeterminate = (checkedItems.length > 0 && checkedItems.length < groupItems.length);
-        });
-    }
-
-    function confirmBulkDelete() {
-        const selected = document.querySelectorAll('.item-checkbox:checked');
-        if (confirm(`确定要彻底删除选中的 ${selected.length} 个监控任务吗？此操作不可撤销。`)) {
-            submitBulkAction('delete');
-        }
-    }
-
-    function submitBulkMove() {
-        const selectEl = document.querySelector('select[name="target_group"]');
-        let target = selectEl.value;
-        if (!target) {
-            alert('请选择目标分组。');
-            return;
-        }
-        if (target === 'NEW_GROUP') {
-            target = prompt('请输入新分组名称:');
-            if (!target || !target.trim()) return;
-            target = target.trim();
-        }
-
-        // Temporary set target value if it was NEW_GROUP or prompt
-        if (selectEl.value === 'NEW_GROUP') {
-            const opt = document.createElement('option');
-            opt.value = target;
-            opt.text = target;
-            opt.selected = true;
-            selectEl.add(opt);
-        }
-
-        submitBulkAction('move');
-    }
-
-    function submitBulkAction(subAction) {
-        document.getElementById('bulkSubAction').value = subAction;
-        const container = document.getElementById('selectedIdsContainer');
-        container.innerHTML = '';
-
-        document.querySelectorAll('.item-checkbox:checked').forEach(cb => {
-            const hiddenInput = document.createElement('input');
-            hiddenInput.type = 'hidden';
-            hiddenInput.name = 'selected_ids';
-            hiddenInput.value = cb.value;
-            container.appendChild(hiddenInput);
-        });
-
-        document.getElementById('bulkActionForm').submit();
-    }
-
-    function clearSelection() {
-        document.querySelectorAll('.item-checkbox, .group-checkbox').forEach(cb => {
-            cb.checked = false;
-            cb.indeterminate = false;
-        });
-        updateBulkUI();
-    }
-
-    async function fetchTitle(channelId, btnEl, targetInputId = null) {
-        if (!channelId) {
-            alert('请先输入频道 ID');
-            return;
-        }
-
-        const icon = btnEl.querySelector('i');
-        const originalClass = icon.className;
-        icon.className = 'bi bi-arrow-repeat spin'; // Add spin class if you have it or just change icon
-        btnEl.disabled = true;
-
-        try {
-            const response = await fetch('/api/get_channel_info', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ channel_id: channelId })
-            });
-            
-            // 检查响应类型
-            const contentType = response.headers.get("content-type");
-            if (!contentType || !contentType.includes("application/json")) {
-                const text = await response.text();
-                console.error('非 JSON 响应:', text);
-                throw new Error('服务器返回了非 JSON 格式的内容 (可能是登录过期或服务器错误)');
-            }
-
-            const data = await response.json();
-
-            if (data.success) {
-                if (targetInputId) {
-                    const input = document.getElementById(targetInputId);
-                    if (input) input.value = data.title;
-                    alert('获取成功: ' + data.title);
-                } else {
-                    // It was a list item click, we need to save it to config to make it permanent
-                    // But for now, just tell the user they can edit it
-                    alert('频道名称是: ' + data.title + '\n点击“编辑”按钮并保存即可更新到列表。');
-                }
-            } else {
-                alert('获取失败: ' + (data.error || '未知错误'));
-            }
-        } catch (err) {
-            alert('请求错误: ' + err.message);
-        } finally {
-            icon.className = originalClass;
-            btnEl.disabled = false;
-        }
-    }
-
-    // --- Autocomplete Improvement ---
-    function showAllGroups(input) {
-        input.setAttribute('autocomplete', 'off');
-        // Flash a space to trigger the datalist dropdown in some browsers
-        if (input.value === '') {
-            input.value = ' ';
-            setTimeout(() => { if (input.value === ' ') input.value = ''; }, 1);
-        }
-    }
-
-    // Initialize listeners
-    document.addEventListener('DOMContentLoaded', function () {
-        // Edit buttons - use event delegation to handle dynamically added content
-        document.addEventListener('click', function(e) {
-            if (e.target.closest('.edit-btn')) {
-                const btn = e.target.closest('.edit-btn');
-                try {
-                    const data = JSON.parse(btn.getAttribute('data-entry'));
-                    console.log('编辑数据:', data);
-                    editRestricted(data);
-                } catch (error) {
-                    console.error('编辑失败:', error);
-                    alert('编辑失败，请检查浏览器控制台');
-                }
-            }
-        });
-
-        const hintInputs = [
-            'download_directory',
-            'keep_video_message',
-            'force_forward_all',
-            'monitor_video',
-            'monitor_photo',
-            'monitor_audio',
-            'monitor_text'
-        ];
-        hintInputs.forEach((id) => {
-            const el = document.getElementById(id);
-            if (!el) return;
-            const evt = (el.type === 'text') ? 'input' : 'change';
-            el.addEventListener(evt, () => {
-                updateForwardOnlyHint();
-            });
-        });
-
-        updateBulkUI();
-        updateForwardOnlyHint();
-
-        const settingsNavLinks = Array.from(document.querySelectorAll('[data-settings-nav]'));
-        const settingsJumpLinks = Array.from(document.querySelectorAll('[data-settings-jump]'));
-        let settingsJumpTimer = null;
-        const isSettingsEditorTarget = (selector) => selector === '#section-editor';
-        const isSettingsModalTarget = (selector) => ['#section-services', '#section-bot'].includes(selector);
-
-        const jumpToSettingsSection = (targetSelector) => {
-            if (isSettingsEditorTarget(targetSelector)) {
-                openRestrictedEditorModal(true);
-                return;
-            }
-            if (isSettingsModalTarget(targetSelector)) {
-                openSettingsSectionModal(targetSelector);
-                return;
-            }
-            const target = document.querySelector(targetSelector);
-            if (!target) return;
-
-            if (settingsJumpTimer) {
-                clearTimeout(settingsJumpTimer);
-                settingsJumpTimer = null;
-            }
-
-            document.querySelectorAll('.settings-section.is-jumping').forEach((section) => {
-                section.classList.remove('is-jumping');
-            });
-
-            target.scrollIntoView({ behavior: 'smooth', block: 'start' });
-            target.classList.add('is-jumping');
-            settingsJumpTimer = window.setTimeout(() => {
-                target.classList.remove('is-jumping');
-            }, 1400);
-        };
-
-        settingsJumpLinks.forEach((link) => {
-            link.addEventListener('click', (event) => {
-                event.preventDefault();
-                jumpToSettingsSection(link.getAttribute('href'));
-            });
-        });
-
-        const serviceItemHashes = ['#startupScanCollapse', '#hdhiveSettingsCollapse', '#selfServiceSettingsCollapse'];
-        if (window.location.hash && isSettingsEditorTarget(window.location.hash)) {
-            window.setTimeout(() => jumpToSettingsSection(window.location.hash), 80);
-        } else if (window.location.hash && isSettingsModalTarget(window.location.hash)) {
-            window.setTimeout(() => jumpToSettingsSection(window.location.hash), 80);
-        } else if (serviceItemHashes.includes(window.location.hash)) {
-            window.setTimeout(() => openServiceSettingsItem(window.location.hash), 80);
-        }
-
-        if (settingsNavLinks.length > 0) {
-            const sections = settingsNavLinks
-                .filter(link => !isSettingsEditorTarget(link.getAttribute('href')))
-                .map(link => document.querySelector(link.getAttribute('href')))
-                .filter(Boolean);
-
-            const updateSettingsNav = () => {
-                if (sections.length === 0) return;
-                const offset = window.innerWidth < 992 ? 140 : 96;
-                let activeId = sections[0].id;
-                sections.forEach((section) => {
-                    const rect = section.getBoundingClientRect();
-                    if (rect.top - offset <= 0) {
-                        activeId = section.id;
-                    }
+    const groupContainer = document.getElementById('channelAccordion');
+    if (groupContainer && typeof Sortable === 'function') {
+        new Sortable(groupContainer, {
+            animation: 150,
+            handle: '.group-drag-handle',
+            ghostClass: 'sortable-ghost',
+            onEnd: function () {
+                const groups = [];
+                document.querySelectorAll('#channelAccordion .accordion-item').forEach((item) => {
+                    const groupName = item.dataset.group;
+                    if (groupName) groups.push(groupName);
                 });
-                settingsNavLinks.forEach((link) => {
-                    link.classList.toggle('active', link.getAttribute('href') === `#${activeId}`);
-                });
-            };
-
-            settingsNavLinks.forEach((link) => {
-                link.addEventListener('click', (event) => {
-                    if (isSettingsEditorTarget(link.getAttribute('href'))) {
-                        event.preventDefault();
-                        openRestrictedEditorModal(true);
-                        return;
-                    }
-                    settingsNavLinks.forEach(item => item.classList.remove('active'));
-                    link.classList.add('active');
-                });
-            });
-
-            updateSettingsNav();
-            window.addEventListener('scroll', updateSettingsNav, { passive: true });
-            window.addEventListener('resize', updateSettingsNav);
-        }
-
-        console.log('页面初始化完成');
-
-        const hdhiveTestBtn = document.getElementById('hdhiveTestBtn');
-        const hdhiveTestResult = document.getElementById('hdhiveTestResult');
-        const hdhiveSymediaRelayCreateTokenBtn = document.getElementById('hdhiveSymediaRelayCreateTokenBtn');
-        const hdhiveSymediaRelayTokenCopyBtn = document.getElementById('hdhiveSymediaRelayTokenCopyBtn');
-        const hdhiveSymediaRelayTokenOutput = document.getElementById('hdhiveSymediaRelayTokenOutput');
-        const hdhiveSymediaRelayTokenResult = document.getElementById('hdhiveSymediaRelayTokenResult');
-        const hdhiveSymediaRelayTokenLabel = document.getElementById('hdhive_symedia_bridge_relay_token_label');
-        const hdhiveSymediaRelayTokenScope = document.getElementById('hdhive_symedia_bridge_relay_token_scope');
-
-        const setHdhiveTestButtons = (disabled) => {
-            if (hdhiveTestBtn) hdhiveTestBtn.disabled = disabled;
-        };
-
-        const setHdhiveSymediaRelayTokenButton = (disabled) => {
-            if (hdhiveSymediaRelayCreateTokenBtn) hdhiveSymediaRelayCreateTokenBtn.disabled = disabled;
-        };
-
-        const runHdhiveTest = async () => {
-            if (!hdhiveTestResult) return;
-            setHdhiveTestButtons(true);
-            hdhiveTestResult.textContent = '正在测试...';
-            hdhiveTestResult.className = 'form-text text-muted';
-            try {
-                const response = await fetch((CFG_BOOT.hdhiveTestConnectionUrl || '/api/hdhive/test_connection'), {
+                fetch('/config', {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mode: 'auto' })
-                });
-                const data = await response.json();
-                if (data.success) {
-                    hdhiveTestResult.textContent = data.message || 'API / 桥接可用';
-                    hdhiveTestResult.className = 'form-text text-success';
-                } else {
-                    hdhiveTestResult.textContent = data.message || 'API / 桥接不可用';
-                    hdhiveTestResult.className = 'form-text text-danger';
-                }
-                if (data.details && Array.isArray(data.details) && data.details.length > 0) {
-                    hdhiveTestResult.textContent += ' | ' + data.details.slice(0, 3).join(' ; ');
-                }
-            } catch (err) {
-                hdhiveTestResult.textContent = '测试失败: ' + err.message;
-                hdhiveTestResult.className = 'form-text text-danger';
-            } finally {
-                setHdhiveTestButtons(false);
+                    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+                    body: `action=reorder_groups&group_order=${encodeURIComponent(JSON.stringify(groups))}`
+                }).catch((err) => console.error('更新分组顺序失败:', err));
             }
-        };
+        });
+    }
 
-        if (hdhiveTestBtn && hdhiveTestResult) {
-            hdhiveTestBtn.addEventListener('click', async function () {
-                await runHdhiveTest();
-            });
-        }
-
-        if (hdhiveSymediaRelayCreateTokenBtn && hdhiveSymediaRelayTokenOutput && hdhiveSymediaRelayTokenResult) {
-            hdhiveSymediaRelayCreateTokenBtn.addEventListener('click', async function () {
-                setHdhiveSymediaRelayTokenButton(true);
-                hdhiveSymediaRelayTokenResult.textContent = '正在生成 Token...';
-                hdhiveSymediaRelayTokenResult.className = 'form-text text-muted';
-                hdhiveSymediaRelayTokenOutput.value = '';
-                try {
-                    const response = await fetch((CFG_BOOT.hdhiveRelayCreateTokenUrl || '/api/hdhive/symedia-relay/tokens'), {
-                        method: 'POST',
-                        headers: { 'Content-Type': 'application/json' },
-                        body: JSON.stringify({
-                            label: hdhiveSymediaRelayTokenLabel ? hdhiveSymediaRelayTokenLabel.value : '',
-                            scope: hdhiveSymediaRelayTokenScope ? hdhiveSymediaRelayTokenScope.value : 'query resolve'
-                        })
-                    });
-                    const data = await response.json();
-                    if (data && data.success && data.token) {
-                        hdhiveSymediaRelayTokenOutput.value = data.token;
-                        const base = data.relay_base_url ? `网关地址: ${data.relay_base_url}` : '';
-                        hdhiveSymediaRelayTokenResult.textContent = base || (data.message || 'Token 已生成');
-                        hdhiveSymediaRelayTokenResult.className = 'form-text text-success';
-                    } else {
-                        hdhiveSymediaRelayTokenResult.textContent = (data && data.message) ? data.message : '生成 Token 失败';
-                        hdhiveSymediaRelayTokenResult.className = 'form-text text-danger';
-                    }
-                } catch (err) {
-                    hdhiveSymediaRelayTokenResult.textContent = '生成 Token 失败: ' + err.message;
-                    hdhiveSymediaRelayTokenResult.className = 'form-text text-danger';
-                } finally {
-                    setHdhiveSymediaRelayTokenButton(false);
-                }
-            });
-        }
-
-        if (hdhiveSymediaRelayTokenCopyBtn && hdhiveSymediaRelayTokenOutput && hdhiveSymediaRelayTokenResult) {
-            hdhiveSymediaRelayTokenCopyBtn.addEventListener('click', async function () {
-                const token = hdhiveSymediaRelayTokenOutput.value || '';
-                if (!token) {
-                    hdhiveSymediaRelayTokenResult.textContent = '当前没有可复制的 Token';
-                    hdhiveSymediaRelayTokenResult.className = 'form-text text-warning';
-                    return;
-                }
-                try {
-                    await navigator.clipboard.writeText(token);
-                    hdhiveSymediaRelayTokenResult.textContent = 'Token 已复制';
-                    hdhiveSymediaRelayTokenResult.className = 'form-text text-success';
-                } catch (err) {
-                    hdhiveSymediaRelayTokenOutput.focus();
-                    hdhiveSymediaRelayTokenOutput.select();
-                    hdhiveSymediaRelayTokenResult.textContent = '复制失败，请手动选择 Token';
-                    hdhiveSymediaRelayTokenResult.className = 'form-text text-warning';
-                }
-            });
+    document.addEventListener('click', function (e) {
+        const btn = e.target.closest('.edit-btn');
+        if (!btn) return;
+        try {
+            const data = JSON.parse(btn.getAttribute('data-entry'));
+            editRestricted(data);
+        } catch (error) {
+            console.error('编辑失败:', error);
+            alert('编辑失败，请检查浏览器控制台');
         }
     });
 
+    document.querySelectorAll('[data-channel-mode]').forEach((btn) => {
+        btn.addEventListener('click', () => setEditorMode(btn.dataset.channelMode || 'forward'));
+    });
+
+    const forwardAllCb = document.getElementById('forward_all_types');
+    if (forwardAllCb) {
+        forwardAllCb.addEventListener('change', () => {
+            if (!forwardAllCb.checked) {
+                const typeBoxes = Array.from(document.querySelectorAll('#editorMonitorTypesList input[name="monitor_types"]'));
+                if (typeBoxes.every((cb) => !cb.checked)) {
+                    const textCb = document.getElementById('monitor_text');
+                    if (textCb) textCb.checked = true;
+                }
+            }
+            syncForwardTypesVisibility();
+        });
+    }
+
+    [
+        'use_drama_library',
+        'force_forward_all',
+        'blacklist_keywords',
+        'whitelist_keywords',
+        'offline_target_cid',
+        'share_folder_clean_channel',
+        'guangya_use_message_title_channel'
+    ].forEach((id) => {
+        const el = document.getElementById(id);
+        if (!el) return;
+        const evt = (el.type === 'text' || el.tagName === 'TEXTAREA') ? 'input' : 'change';
+        el.addEventListener(evt, updateEditorFoldBadges);
+    });
+
+    const searchInput = document.getElementById('channelSearchInput');
+    if (searchInput) {
+        searchInput.addEventListener('input', applyChannelFilter);
+    }
+
+    const statusButtons = Array.from(document.querySelectorAll('[data-channel-status]'));
+    statusButtons.forEach((btn) => {
+        btn.addEventListener('click', () => {
+            activeStatusFilter = btn.dataset.channelStatus || 'all';
+            statusButtons.forEach((item) => {
+                const active = item === btn;
+                item.classList.toggle('active', active);
+                item.classList.toggle('btn-primary', active);
+                item.classList.toggle('btn-outline-secondary', !active);
+                item.setAttribute('aria-pressed', String(active));
+            });
+            applyChannelFilter();
+        });
+    });
+
+    const toggleAllBtn = document.getElementById('toggleAllGroupsBtn');
+    if (toggleAllBtn) {
+        toggleAllBtn.addEventListener('click', () => {
+            const expand = toggleAllBtn.dataset.expanded !== 'true';
+            document.querySelectorAll('#channelAccordion .accordion-item').forEach((item) => {
+                if (item.classList.contains('d-none')) return;
+                const col = item.querySelector('.accordion-collapse');
+                if (!col || !window.bootstrap || !window.bootstrap.Collapse) return;
+                const instance = window.bootstrap.Collapse.getOrCreateInstance(col, { toggle: false });
+                if (expand) instance.show();
+                else instance.hide();
+            });
+            toggleAllBtn.dataset.expanded = expand ? 'true' : 'false';
+            toggleAllBtn.innerHTML = expand
+                ? '<i class="bi bi-arrows-collapse me-1"></i>全部折叠'
+                : '<i class="bi bi-arrows-expand me-1"></i>全部展开';
+        });
+    }
+
+    document.querySelectorAll('#channelAccordion .accordion-collapse').forEach((col) => {
+        col.addEventListener('shown.bs.collapse', updateToggleAllGroupsButton);
+        col.addEventListener('hidden.bs.collapse', updateToggleAllGroupsButton);
+    });
+
+    document.querySelectorAll('[data-settings-jump]').forEach((link) => {
+        link.addEventListener('click', (event) => {
+            if (link.getAttribute('href') === '#section-editor') {
+                event.preventDefault();
+                openRestrictedEditorModal(true);
+            }
+        });
+    });
+
+    if (window.location.hash === '#section-editor') {
+        window.setTimeout(() => openRestrictedEditorModal(true), 80);
+    }
+
+    updateBulkUI();
+    setEditorMode('forward');
+    updateToggleAllGroupsButton();
+});

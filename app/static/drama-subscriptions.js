@@ -5,6 +5,109 @@
     const message = document.getElementById('dramaSubscriptionsMessage');
     const search = document.getElementById('dramaSubscriptionsSearch');
     const refresh = document.getElementById('dramaSubscriptionsRefresh');
+    const refreshBadges = document.getElementById('dramaSubscriptionsRefreshBadges');
+    const driveScopeBar = document.getElementById('dramaDriveScopeBar');
+    const driveCustomWrap = document.getElementById('dramaDriveCustomWrap');
+    const driveCustomInput = document.getElementById('dramaDriveCustomInput');
+    const driveCustomApply = document.getElementById('dramaDriveCustomApply');
+    const drivePathLabel = document.getElementById('dramaDriveScopePathLabel');
+    if (driveScopeBar && root.dataset.driveScopeUrl) {
+        const driveButtons = [...driveScopeBar.querySelectorAll('.drama-drive-pill')];
+        const presetButtons = driveButtons.filter(btn => btn.dataset.driveMode === 'preset' && btn.dataset.driveLabel);
+        let selectedLabels = presetButtons
+            .filter(btn => btn.classList.contains('active'))
+            .map(btn => btn.dataset.driveLabel);
+        const setDriveBusy = busy => {
+            driveButtons.forEach(btn => { btn.disabled = busy; });
+            if (driveCustomApply) driveCustomApply.disabled = busy;
+        };
+        const applyDriveScopeUi = (scope, pathPrefixes) => {
+            if (!scope) return;
+            const nextSelected = Array.isArray(scope.selected_labels)
+                ? scope.selected_labels.map(v => String(v || '').trim()).filter(Boolean)
+                : (scope.mode === 'preset' && scope.matched_label ? [String(scope.matched_label).trim()] : []);
+            selectedLabels = scope.mode === 'preset' ? nextSelected : [];
+            driveButtons.forEach(btn => {
+                const mode = btn.dataset.driveMode || '';
+                const isActive = (scope.mode === 'all' && mode === 'all')
+                    || (scope.mode === 'custom' && mode === 'custom')
+                    || (scope.mode === 'preset' && mode === 'preset' && selectedLabels.includes(btn.dataset.driveLabel));
+                btn.classList.toggle('active', isActive);
+                btn.setAttribute('aria-pressed', String(isActive));
+            });
+            if (drivePathLabel) drivePathLabel.textContent = pathPrefixes || '不过滤（合并全部网盘）';
+            if (driveCustomWrap) driveCustomWrap.hidden = scope.mode !== 'custom';
+            if (driveCustomInput) driveCustomInput.value = pathPrefixes || '';
+            const heroChip = document.querySelector('[data-drama-drive-chip]');
+            if (heroChip) heroChip.textContent = scope.active_label || '全部网盘';
+            const writeInput = document.getElementById('drama_emby_path_prefixes_write');
+            if (writeInput) {
+                writeInput.value = pathPrefixes || '';
+                writeInput.dispatchEvent(new Event('input', {bubbles: true}));
+            }
+        };
+        const submitDriveScope = body => {
+            setDriveBusy(true);
+            fetch(root.dataset.driveScopeUrl, {
+                method: 'POST',
+                headers: {'Content-Type': 'application/json', 'Accept': 'application/json'},
+                body: JSON.stringify(body),
+            }).then(resp => resp.json().then(data => ({ok: resp.ok, data}))).then(({ok, data}) => {
+                if (!ok || !data.success) throw new Error(data.message || '切换统计网盘失败');
+                applyDriveScopeUi(data.scope, data.path_prefixes);
+                showMessage(data.message || '统计网盘已更新');
+                [3000, 10000, 22000].forEach(delay => {
+                    window.setTimeout(() => { if (document.getElementById('dramaSubscriptions')) loadLibrary(false); }, delay);
+                });
+            }).catch(error => {
+                showMessage(error.message || '切换统计网盘失败，请重试。');
+            }).finally(() => {
+                setDriveBusy(false);
+            });
+        };
+        driveButtons.forEach(btn => {
+            btn.addEventListener('click', () => {
+                const mode = btn.dataset.driveMode || 'all';
+                if (mode === 'custom') {
+                    if (driveCustomWrap) driveCustomWrap.hidden = false;
+                    if (driveCustomInput) driveCustomInput.focus();
+                    return;
+                }
+                if (mode === 'all') {
+                    submitDriveScope({mode: 'all'});
+                    return;
+                }
+                const targetLabel = (btn.dataset.driveLabel || '').trim();
+                const currentSet = new Set(selectedLabels);
+                if (currentSet.has(targetLabel)) {
+                    currentSet.delete(targetLabel);
+                } else if (targetLabel) {
+                    currentSet.add(targetLabel);
+                }
+                const orderedLabels = presetButtons
+                    .map(b => (b.dataset.driveLabel || '').trim())
+                    .filter(lbl => lbl && currentSet.has(lbl));
+                if (orderedLabels.length === 0) {
+                    submitDriveScope({mode: 'all'});
+                } else {
+                    submitDriveScope({mode: 'preset', labels: orderedLabels});
+                }
+            });
+        });
+        if (driveCustomApply && driveCustomInput) {
+            const applyCustom = () => {
+                const val = driveCustomInput.value.trim();
+                submitDriveScope({mode: val ? 'custom' : 'all', path_prefixes: val});
+            };
+            driveCustomApply.addEventListener('click', applyCustom);
+            driveCustomInput.addEventListener('keydown', event => {
+                if (event.key === 'Enter') {
+                    event.preventDefault();
+                    applyCustom();
+                }
+            });
+        }
+    }
     const filters = [...root.querySelectorAll('[data-subscription-filter]')];
     const sourceFilters = document.getElementById('dramaSubscriptionsSourceFilters');
     let items = [], filter = 'all', regionFilter = '', libraryFilter = '', generation = 0, controller;
@@ -251,9 +354,10 @@
                 : (count === 0 ? '未入库' : (count === '—' ? '—' : (isMovie ? '已入库' : (total === '—' ? `${count} 集` : `${count}/${total}`))));
             const libraryBadge = element('span', `drama-subscription-library is-${library.state}`, badgeText);
             libraryBadge.setAttribute('aria-label', library.label);
-            libraryBadge.title = library.episodes?.length
-                ? `${library.label}；已入库集号：${library.episodes.join('、')}`
-                : library.label;
+            const tooltipParts = [library.label];
+            if (library.episodes?.length) tooltipParts.push(`已入库集号：${library.episodes.join('、')}`);
+            if (library.filtered_by_path > 0) tooltipParts.push(`另有 ${library.filtered_by_path} 集不在路径白名单内`);
+            libraryBadge.title = tooltipParts.join('；');
             art.append(libraryBadge);
             // 完结且配置了自动清理：角标下方展示剩余保留天数
             if (item.status === 'finished' && item.prune_in_days !== null && item.prune_in_days !== undefined) {
@@ -409,7 +513,8 @@
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({title: candidate.title, tmdb_id: candidate.tmdb_id,
-                        media_type: candidate.media_type, year: candidate.year}),
+                        media_type: candidate.media_type, year: candidate.year,
+                        poster: candidate.poster || ''}),
                 }).then(resp => resp.json()).then(data => {
                     if (!data.success) throw new Error(data.message || '添加失败');
                     closeAddModal();
@@ -557,6 +662,26 @@
     filters.forEach(button => button.addEventListener('click', () => {filter = button.dataset.subscriptionFilter; render();}));
     search.addEventListener('input', render);
     refresh.addEventListener('click', () => load(true));
+    if (refreshBadges && root.dataset.refreshBadgesUrl) {
+        refreshBadges.addEventListener('click', () => {
+            refreshBadges.disabled = true;
+            fetch(root.dataset.refreshBadgesUrl, {
+                method: 'POST',
+                headers: {'Accept': 'application/json'},
+            }).then(resp => resp.json().then(data => ({ok: resp.ok, data}))).then(({ok, data}) => {
+                if (!ok || !data.success) throw new Error(data.message || '触发角标刷新失败');
+                showMessage(data.message || '已触发后台角标刷新，稍后自动更新');
+                [4000, 12000, 25000].forEach(delay => {
+                    window.setTimeout(() => { if (document.getElementById('dramaSubscriptions')) loadLibrary(false); }, delay);
+                });
+            }).catch(error => {
+                showMessage(error.message || '触发角标刷新失败，请重试。');
+            }).finally(() => {
+                refreshBadges.disabled = false;
+            });
+        });
+    }
+    window.addEventListener('drama:run-finished', () => load(false));
     load();
     window.setInterval(() => loadLibrary(), 60000);
 })();

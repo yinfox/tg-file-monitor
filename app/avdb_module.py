@@ -220,7 +220,7 @@ def _normalize_avdb_tasks(raw_tasks: list) -> List[dict]:
                 parts = str(rule).split("=>", 1)
                 if len(parts) != 2:
                     continue
-                pattern, replacement = parts
+                pattern, replacement = parts[0].strip(), parts[1].strip()
             if pattern:
                 rules.append({"pattern": pattern, "replacement": replacement})
         task["rename_rules"] = rules
@@ -597,6 +597,8 @@ def run_avdb_automation(
         return _empty_automation_result("AVdb API Key 未配置")
     if not enabled_tasks:
         return _empty_automation_result("没有启用的下载任务", ok=True, status="warning")
+    if not cfg.get("base_url"):
+        return _empty_automation_result("AVdb API 地址未配置")
 
     combined = {
         "ok": True,
@@ -915,7 +917,7 @@ def _new_avdb_state() -> dict:
 
 def save_avdb_state(path: str, state: dict) -> None:
     os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
-    tmp_path = f"{path}.tmp.{os.getpid()}.{int(time.time() * 1000)}"
+    tmp_path = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}.{time.time_ns()}"
     try:
         with open(tmp_path, "w", encoding="utf-8") as handle:
             json.dump(state, handle, ensure_ascii=False, indent=2)

@@ -108,12 +108,18 @@
     <div class="extension-top">
         <div class="p-3 p-lg-4">
             <h3 class="extension-title" data-help-content="扩展服务、Bot、代理和网盘风控按服务拆成卡片，进入卡片后维护对应配置。"><i class="bi bi-puzzle me-2"></i>扩展配置</h3>
-            <div class="extension-filter-row">
-                <button type="button" class="extension-filter active" data-extension-filter="all">全部</button>
-                <button type="button" class="extension-filter" data-extension-filter="service">扩展服务</button>
-                <button type="button" class="extension-filter" data-extension-filter="bot">Bot</button>
-                <button type="button" class="extension-filter" data-extension-filter="network">代理</button>
-                <button type="button" class="extension-filter" data-extension-filter="storage">网盘与风控</button>
+            <div class="extension-toolbar">
+                <div class="extension-filter-row">
+                    <button type="button" class="extension-filter active" data-extension-filter="all">全部</button>
+                    <button type="button" class="extension-filter" data-extension-filter="service">扩展服务</button>
+                    <button type="button" class="extension-filter" data-extension-filter="bot">Bot</button>
+                    <button type="button" class="extension-filter" data-extension-filter="network">代理</button>
+                    <button type="button" class="extension-filter" data-extension-filter="storage">网盘与风控</button>
+                </div>
+                <div class="input-group input-group-sm extension-search">
+                    <span class="input-group-text"><i class="bi bi-search"></i></span>
+                    <input type="search" id="extensionSearchInput" class="form-control" placeholder="搜索扩展服务..." aria-label="搜索扩展服务">
+                </div>
             </div>
         </div>
     </div>
@@ -133,6 +139,7 @@
             {{ plugin_card('section-guangya', '光鸭云盘转存', '光鸭 Access Token、默认目录和路径', 'bi-cloud-arrow-down', 'green', '已配置' if config.get('guangya_access_token') else '未配置', config.get('guangya_access_token'), 'storage') }}
             {{ plugin_card('section-risk', '下载风控', '下载频率、队列告警和自动降速', 'bi-shield-check', 'green', '开启' if risk.get('enabled', True) else '关闭', risk.get('enabled', True), 'storage') }}
         </div>
+        <div id="extensionSearchEmpty" class="text-center text-muted py-4 small d-none">没有匹配的扩展服务</div>
     </div>
 
     <section class="extension-panel" id="section-startup" hidden>
@@ -240,9 +247,8 @@
                     </div>
 
                     <div class="extension-muted-box mt-3">
-                        <div class="extension-danger-note mb-2" data-help-keep>此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
                         <details class="extension-fold">
-                            <summary>Symedia 直连桥接</summary>
+                            <summary><span>Symedia 直连桥接</span><span class="badge bg-warning-subtle text-warning-emphasis border">主机端配置</span></summary>
                             <div class="row g-2 mt-2">
                         <div class="col-12">
                             <div class="form-check form-switch">
@@ -320,9 +326,8 @@
                     </div>
 
                     <div class="extension-muted-box mt-3">
-                        <div class="extension-danger-note mb-2" data-help-keep>此选项为影巢桥接主机配置项，非主机用户无需打开配置</div>
                         <details class="extension-fold">
-                            <summary>本机授权网关</summary>
+                            <summary><span>本机授权网关</span><span class="badge bg-warning-subtle text-warning-emphasis border">主机端配置</span></summary>
                             <div class="row g-2 mt-2">
                                 <div class="col-12">
                                     <div class="form-check form-switch">
@@ -513,7 +518,8 @@
                         </div>
                     </div>
 
-                    <div class="row g-2 mb-2">
+                    <div id="selfServiceOpenApiOptions" class="row g-2 mb-2">
+                        <input type="hidden" name="self_service_open_api_no_site_fallback_present" value="1">
                         <div class="col-md-6">
                             <label for="self_service_open_api_rate_limit_per_minute" class="form-label">Open API 本地限速(次/分钟)</label>
                             <input type="number" class="form-control form-control-sm" id="self_service_open_api_rate_limit_per_minute"
@@ -647,6 +653,11 @@
                         </div>
                     </div>
                     <button type="submit" class="btn btn-success btn-sm w-100 mt-3">保存 MP / TMDB 配置</button>
+                    <div class="text-end mt-2">
+                        <a href="{{ url_for('drama_calendar_settings') }}" class="btn btn-outline-secondary btn-sm">
+                            <i class="bi bi-calendar-week me-1"></i>前往追剧配置中心
+                        </a>
+                    </div>
                 </form>
             </div>
         </div>
@@ -688,84 +699,91 @@
                             <div class="form-text">只有勾选的栏目会被抓取和下载，取消勾选的栏目整轮跳过（定时任务与“保存后立即抓取一次”都生效）；全都不勾等于恢复全部栏目。</div>
                         </div>
                         <div class="col-12">
-                            <label class="form-label" for="huangguo_short_drama_category_urls">栏目地址（每行一个，可选）</label>
-                            <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="3" placeholder="https://huangguoai.io/ai-duanju/&#10;https://huangguoai.io/ai-manju/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
-                            <input type="hidden" name="huangguo_short_drama_category_url" value="{{ hg.get('category_url', '') }}">
-                            <div class="form-text">内置栏目地址按上面的勾选自动生效，这里只用于追加自定义栏目地址。统一调度、保存目录、增量状态和日志。</div>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_interval_minutes">执行间隔（分钟）</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="10080" id="huangguo_short_drama_interval_minutes" name="huangguo_short_drama_interval_minutes" value="{{ hg.get('interval_minutes', 360) }}">
-                        </div>
-                        <div class="col-md-8">
-                            <label class="form-label" for="huangguo_short_drama_cron_expr">Cron（可选）</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_cron_expr" name="huangguo_short_drama_cron_expr" value="{{ hg.get('cron_expr', '') }}" placeholder="0 */6 * * *">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_max_pages">每次抓取页数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="1000" id="huangguo_short_drama_max_pages" name="huangguo_short_drama_max_pages" value="{{ hg.get('max_pages', 1) }}">
-                            <div class="form-text">0 = 不限制，自动翻页抓完全部栏目</div>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_max_series">最多抓取短剧</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="5000" id="huangguo_short_drama_max_series" name="huangguo_short_drama_max_series" value="{{ hg.get('max_series', 20) }}">
-                            <div class="form-text">0 = 不限制（每个栏目全部条目）</div>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_max_episodes">每轮最多下载集数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_short_drama_max_episodes" name="huangguo_short_drama_max_episodes" value="{{ hg.get('max_episodes', 20) }}">
-                            <div class="form-text">0 = 不限制（本轮缺口全部下载）</div>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_incremental_stop_after">增量早停</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_short_drama_incremental_stop_after" name="huangguo_short_drama_incremental_stop_after" value="{{ hg.get('incremental_stop_after', 20) }}">
-                            <div class="form-text">增量模式下，列表由新到旧连续 N 部都「已下齐」才停止翻页；短剧按站点最新集数判定，有新集不算齐（仍会抓取）；0 = 关闭早停（全量扫完）</div>
-                        </div>
-                        <div class="col-12">
                             <label class="form-label" for="huangguo_short_drama_save_path">默认保存目录</label>
                             <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path" name="huangguo_short_drama_save_path" value="{{ hg.get('save_path', '') }}" placeholder="downloads/黄果短剧">
                             <div class="form-text">未填写分类目录时使用此路径；相对路径以项目根目录为基准，Docker 中建议使用挂载目录。</div>
                         </div>
                         {% set hg_paths = hg.get('category_save_paths', {}) %}
-                        <div class="col-md-6">
-                            <label class="form-label" for="huangguo_short_drama_save_path_duanju">黄果短剧保存目录</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_duanju" name="huangguo_short_drama_save_path_duanju" value="{{ hg_paths.get('duanju', '') }}" placeholder="默认目录">
+                        {% set hg_has_custom_paths = hg_paths.get('duanju') or hg_paths.get('manju') or hg.get('category_urls') %}
+                        <div class="col-12">
+                            <details class="extension-fold mt-1">
+                                <summary><span>栏目独立目录与自定义地址</span><span class="badge {% if hg_has_custom_paths %}bg-primary text-white{% else %}bg-light text-dark border{% endif %}">{{ '已配置' if hg_has_custom_paths else '默认' }}</span></summary>
+                                <div class="row g-2 mt-2">
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="huangguo_short_drama_save_path_duanju">黄果短剧保存目录</label>
+                                        <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_duanju" name="huangguo_short_drama_save_path_duanju" value="{{ hg_paths.get('duanju', '') }}" placeholder="默认目录">
+                                    </div>
+                                    <div class="col-md-6">
+                                        <label class="form-label" for="huangguo_short_drama_save_path_manju">AI 成人漫剧保存目录</label>
+                                        <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_manju" name="huangguo_short_drama_save_path_manju" value="{{ hg_paths.get('manju', '') }}" placeholder="默认目录">
+                                    </div>
+                                    <div class="col-12">
+                                        <label class="form-label" for="huangguo_short_drama_category_urls">栏目地址（每行一个，可选）</label>
+                                        <textarea class="form-control form-control-sm" id="huangguo_short_drama_category_urls" name="huangguo_short_drama_category_urls" rows="3" placeholder="https://huangguoai.io/ai-duanju/&#10;https://huangguoai.io/ai-manju/">{{ (hg.get('category_urls') or [hg.get('category_url', '')])|join('\n') }}</textarea>
+                                        <input type="hidden" name="huangguo_short_drama_category_url" value="{{ hg.get('category_url', '') }}">
+                                        <div class="form-text">内置栏目地址按上面的勾选自动生效，这里只用于追加自定义栏目地址。统一调度、保存目录、增量状态和日志。</div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
-                        <div class="col-md-6">
-                            <label class="form-label" for="huangguo_short_drama_save_path_manju">AI 成人漫剧保存目录</label>
-                            <input class="form-control form-control-sm" type="text" id="huangguo_short_drama_save_path_manju" name="huangguo_short_drama_save_path_manju" value="{{ hg_paths.get('manju', '') }}" placeholder="默认目录">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_quality_mode">下载画质</label>
-                            <select class="form-select form-select-sm" id="huangguo_short_drama_quality_mode" name="huangguo_short_drama_quality_mode">
-                                <option value="super_fast_720p" {% if hg.get('quality_mode') == 'super_fast_720p' %}selected{% endif %}>快速 720p</option>
-                                <option value="fast_compatible" {% if hg.get('quality_mode') == 'fast_compatible' %}selected{% endif %}>快速兼容</option>
-                                <option value="balanced_hd" {% if hg.get('quality_mode', 'balanced_hd') == 'balanced_hd' %}selected{% endif %}>均衡高清</option>
-                                <option value="ultra_quality" {% if hg.get('quality_mode') == 'ultra_quality' %}selected{% endif %}>最高画质</option>
-                            </select>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_timeout_seconds">请求超时（秒）</label>
-                            <input class="form-control form-control-sm" type="number" min="5" max="120" id="huangguo_short_drama_timeout_seconds" name="huangguo_short_drama_timeout_seconds" value="{{ hg.get('request_timeout_seconds', 25) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_retry_count">失败重试次数</label>
-                            <input class="form-control form-control-sm" type="number" min="0" max="5" id="huangguo_short_drama_retry_count" name="huangguo_short_drama_retry_count" value="{{ hg.get('retry_count', 2) }}">
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_detail_fetch_workers">抓取并发</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="16" id="huangguo_short_drama_detail_fetch_workers" name="huangguo_short_drama_detail_fetch_workers" value="{{ hg.get('detail_fetch_workers', 8) }}">
-                            <div class="form-text">详情页并行抓取线程数（1-16），越高全量扫描越快</div>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_download_workers">下载并发</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="4" id="huangguo_short_drama_download_workers" name="huangguo_short_drama_download_workers" value="{{ hg.get('download_workers', 2) }}">
-                            <div class="form-text">同时下载的集数（1-4），1 = 串行下载</div>
-                        </div>
-                        <div class="col-md-4">
-                            <label class="form-label" for="huangguo_short_drama_concurrent_fragments">分片并发</label>
-                            <input class="form-control form-control-sm" type="number" min="1" max="16" id="huangguo_short_drama_concurrent_fragments" name="huangguo_short_drama_concurrent_fragments" value="{{ hg.get('concurrent_fragments', 8) }}">
-                            <div class="form-text">单集 m3u8 分片并行连接数（1-16），单集提速的关键</div>
+                        <div class="col-12">
+                            <details class="extension-fold mt-1">
+                                <summary><span>抓取限额、画质与并发（高级）</span><span class="badge bg-light text-dark border">默认可不改</span></summary>
+                                <div class="row g-2 mt-2">
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_max_pages">每次抓取页数</label>
+                                        <input class="form-control form-control-sm" type="number" min="0" max="1000" id="huangguo_short_drama_max_pages" name="huangguo_short_drama_max_pages" value="{{ hg.get('max_pages', 1) }}">
+                                        <div class="form-text">0 = 不限制，自动翻页抓完全部栏目</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_max_series">最多抓取短剧</label>
+                                        <input class="form-control form-control-sm" type="number" min="0" max="5000" id="huangguo_short_drama_max_series" name="huangguo_short_drama_max_series" value="{{ hg.get('max_series', 20) }}">
+                                        <div class="form-text">0 = 不限制（每个栏目全部条目）</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_max_episodes">每轮最多下载集数</label>
+                                        <input class="form-control form-control-sm" type="number" min="0" max="10000" id="huangguo_short_drama_max_episodes" name="huangguo_short_drama_max_episodes" value="{{ hg.get('max_episodes', 20) }}">
+                                        <div class="form-text">0 = 不限制（本轮缺口全部下载）</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_incremental_stop_after">增量早停</label>
+                                        <input class="form-control form-control-sm" type="number" min="0" max="500" id="huangguo_short_drama_incremental_stop_after" name="huangguo_short_drama_incremental_stop_after" value="{{ hg.get('incremental_stop_after', 20) }}">
+                                        <div class="form-text">连续 N 部都「已下齐」才停止翻页；0 = 关闭早停</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_quality_mode">下载画质</label>
+                                        <select class="form-select form-select-sm" id="huangguo_short_drama_quality_mode" name="huangguo_short_drama_quality_mode">
+                                            <option value="super_fast_720p" {% if hg.get('quality_mode') == 'super_fast_720p' %}selected{% endif %}>快速 720p</option>
+                                            <option value="fast_compatible" {% if hg.get('quality_mode') == 'fast_compatible' %}selected{% endif %}>快速兼容</option>
+                                            <option value="balanced_hd" {% if hg.get('quality_mode', 'balanced_hd') == 'balanced_hd' %}selected{% endif %}>均衡高清</option>
+                                            <option value="ultra_quality" {% if hg.get('quality_mode') == 'ultra_quality' %}selected{% endif %}>最高画质</option>
+                                        </select>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_timeout_seconds">请求超时（秒）</label>
+                                        <input class="form-control form-control-sm" type="number" min="5" max="120" id="huangguo_short_drama_timeout_seconds" name="huangguo_short_drama_timeout_seconds" value="{{ hg.get('request_timeout_seconds', 25) }}">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_retry_count">失败重试次数</label>
+                                        <input class="form-control form-control-sm" type="number" min="0" max="5" id="huangguo_short_drama_retry_count" name="huangguo_short_drama_retry_count" value="{{ hg.get('retry_count', 2) }}">
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_detail_fetch_workers">抓取并发</label>
+                                        <input class="form-control form-control-sm" type="number" min="1" max="16" id="huangguo_short_drama_detail_fetch_workers" name="huangguo_short_drama_detail_fetch_workers" value="{{ hg.get('detail_fetch_workers', 8) }}">
+                                        <div class="form-text">详情页并行抓取线程数（1-16）</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_download_workers">下载并发</label>
+                                        <input class="form-control form-control-sm" type="number" min="1" max="4" id="huangguo_short_drama_download_workers" name="huangguo_short_drama_download_workers" value="{{ hg.get('download_workers', 2) }}">
+                                        <div class="form-text">同时下载的集数（1-4），1 = 串行下载</div>
+                                    </div>
+                                    <div class="col-md-4">
+                                        <label class="form-label" for="huangguo_short_drama_concurrent_fragments">分片并发</label>
+                                        <input class="form-control form-control-sm" type="number" min="1" max="16" id="huangguo_short_drama_concurrent_fragments" name="huangguo_short_drama_concurrent_fragments" value="{{ hg.get('concurrent_fragments', 8) }}">
+                                        <div class="form-text">单集 m3u8 分片并行连接数（1-16）</div>
+                                    </div>
+                                </div>
+                            </details>
                         </div>
                     </div>
                     <div class="form-check mt-3">
@@ -777,6 +795,7 @@
                         <label class="form-check-label small" for="huangguo_short_drama_incremental_only">增量模式（勾选后启用「增量早停」，不必每轮翻完全部页面）</label>
                     </div>
                     <div class="form-check mt-2">
+                        <input type="hidden" name="huangguo_short_drama_emby_compare_present" value="1">
                         <input class="form-check-input" type="checkbox" id="huangguo_short_drama_emby_compare_enabled" name="huangguo_short_drama_emby_compare_enabled" {% if hg.get('emby_compare_enabled', True) %}checked{% endif %}>
                         <label class="form-check-label small" for="huangguo_short_drama_emby_compare_enabled">下载前与 Emby 媒体库校对（库中已有的集数/视频跳过，失败或转移缺失会自动补齐）</label>
                     </div>
@@ -787,9 +806,9 @@
                     </div>
                     <button type="submit" class="btn btn-primary btn-sm w-100 mt-3">保存黄果内容配置</button>
                 </form>
-                <div class="border rounded p-2 mt-3">
-                    <div class="small fw-semibold mb-2">清除下载记录</div>
-                    <div class="form-text mb-2">只清除增量下载记录，不删除已下载的视频和海报；清除后对应类别会重新进入下载队列。</div>
+                <details class="extension-fold mt-3">
+                    <summary><span>维护：清除下载记录</span><span class="badge bg-warning-subtle text-warning-emphasis border">谨慎操作</span></summary>
+                    <div class="form-text mt-2 mb-2">只清除增量下载记录，不删除已下载的视频和海报；清除后对应类别会重新进入下载队列。</div>
                     <div class="d-flex flex-wrap gap-2">
                         {% for category_key, category_label in [('duanju', '黄果短剧'), ('manju', 'AI 成人漫剧')] %}
                         <form action="{{ url_for('clear_huangguo_download_records') }}" method="post" class="flex-grow-1">
@@ -800,7 +819,7 @@
                         </form>
                         {% endfor %}
                     </div>
-                </div>
+                </details>
                 <div class="extension-muted-box mt-3 small" id="huangguoShortDramaStatus" style="white-space:pre-line">
                     <div class="d-flex justify-content-between gap-2"><span>运行状态</span><strong>{{ '运行中' if hg_state.get('running') else ('已启用' if hg_state.get('enabled') else '未启用') }}</strong></div>
                     <div class="mt-1">上次执行：{{ hg_state.get('last_run_at') or '暂无' }}{% if hg_state.get('last_message') %} · {{ hg_state.get('last_message') }}{% endif %}</div>
@@ -907,44 +926,52 @@
                         <label class="form-check-label" for="guangya_use_message_title">光鸭转存默认按消息标题创建文件夹</label>
                     </div>
                     <div class="form-text">作为未单独配置监控频道的默认值。每个 TG 监控频道可单独关闭标题命名，关闭后保留分享原目录和文件名。</div>
-                    <hr class="my-3">
-                    <div class="form-check form-switch">
-                        <input class="form-check-input" type="checkbox" role="switch"
-                            id="guangya_flash_sync_enabled" name="guangya_flash_sync_enabled"
-                            {% if config.get('guangya_flash_sync_enabled', false) %}checked{% endif %}>
-                        <label class="form-check-label" for="guangya_flash_sync_enabled">文件同步到光鸭挂载时优先 GCID 秒传</label>
-                    </div>
-                    <div class="mb-2 mt-2">
-                        <label for="cloudfs_guangya_mount_roots" class="form-label small">光鸭挂载根目录（每行一个）</label>
-                        <textarea class="form-control form-control-sm font-monospace" id="cloudfs_guangya_mount_roots"
-                            name="cloudfs_guangya_mount_roots" rows="2"
-                            placeholder="例如：/CloudNAS/guangya">{{ (config.get('cloudfs_guangya_mount_roots') or []) | join('\n') if config.get('cloudfs_guangya_mount_roots') is not string else config.get('cloudfs_guangya_mount_roots', '') }}</textarea>
-                        <div class="form-text">文件同步目标目录位于这些挂载下时，先计算 GCID 尝试秒传；云端未命中自动回退本地复制/移动。挂载根即 CloudDrive 中光鸭账号的挂载路径。</div>
-                    </div>
-                    <button type="submit" class="btn btn-dark btn-sm w-100 mt-2">保存光鸭配置</button>
+                    {% set gy_flash_on = config.get('guangya_flash_sync_enabled', false) %}
+                    <details class="extension-fold mt-3">
+                        <summary><span>文件同步 GCID 秒传</span><span class="badge {% if gy_flash_on %}bg-primary text-white{% else %}bg-light text-dark border{% endif %}">{{ '已启用' if gy_flash_on else '默认关' }}</span></summary>
+                        <div class="mt-2">
+                            <div class="form-check form-switch">
+                                <input class="form-check-input" type="checkbox" role="switch"
+                                    id="guangya_flash_sync_enabled" name="guangya_flash_sync_enabled"
+                                    {% if gy_flash_on %}checked{% endif %}>
+                                <label class="form-check-label" for="guangya_flash_sync_enabled">文件同步到光鸭挂载时优先 GCID 秒传</label>
+                            </div>
+                            <div class="mt-2">
+                                <label for="cloudfs_guangya_mount_roots" class="form-label small">光鸭挂载根目录（每行一个）</label>
+                                <textarea class="form-control form-control-sm font-monospace" id="cloudfs_guangya_mount_roots"
+                                    name="cloudfs_guangya_mount_roots" rows="2"
+                                    placeholder="例如：/CloudNAS/guangya">{{ (config.get('cloudfs_guangya_mount_roots') or []) | join('\n') if config.get('cloudfs_guangya_mount_roots') is not string else config.get('cloudfs_guangya_mount_roots', '') }}</textarea>
+                                <div class="form-text">文件同步目标目录位于这些挂载下时，先计算 GCID 尝试秒传；云端未命中自动回退本地复制/移动。</div>
+                            </div>
+                        </div>
+                    </details>
+                    <button type="submit" class="btn btn-dark btn-sm w-100 mt-3">保存光鸭配置</button>
                 </form>
             </div>
             <div class="extension-form-card mt-3">
-                <form action="{{ url_for('extension_config') }}" method="post" id="guangyaFlashImportForm">
-                    <input type="hidden" name="action" value="import_guangya_flash_json">
-                    <div class="row g-2">
-                        <div class="col-12">
-                            <label for="guangya_flash_json" class="form-label">秒传 JSON 导入</label>
-                            <textarea class="form-control form-control-sm font-monospace" id="guangya_flash_json" name="guangya_flash_json" rows="8"
-                                placeholder='支持单条对象或数组，例如：[{"path":"剧集/东游记.mkv","size":"2477729178","gcid":"..."}]'></textarea>
-                            <div class="form-text">按 path 自动创建目录；仅当光鸭命中 GCID 时秒传，不会下载或上传实际文件。</div>
+                <details class="extension-fold" id="guangyaFlashImportFold">
+                    <summary><span>秒传 JSON 批量导入</span><span class="badge bg-light text-dark border">低频工具</span></summary>
+                    <form action="{{ url_for('extension_config') }}" method="post" id="guangyaFlashImportForm" class="mt-2">
+                        <input type="hidden" name="action" value="import_guangya_flash_json">
+                        <div class="row g-2">
+                            <div class="col-12">
+                                <label for="guangya_flash_json" class="form-label">秒传 JSON 内容</label>
+                                <textarea class="form-control form-control-sm font-monospace" id="guangya_flash_json" name="guangya_flash_json" rows="6"
+                                    placeholder='支持单条对象或数组，例如：[{"path":"剧集/东游记.mkv","size":"2477729178","gcid":"..."}]'></textarea>
+                                <div class="form-text">按 path 自动创建目录；仅当光鸭命中 GCID 时秒传，不会下载或上传实际文件。</div>
+                            </div>
+                            <div class="col-md-6">
+                                <label for="guangya_flash_target_cid" class="form-label">导入目标目录 ID（可选）</label>
+                                <input type="text" class="form-control form-control-sm" id="guangya_flash_target_cid" name="guangya_flash_target_cid"
+                                    placeholder="留空使用上方默认目标目录；均留空则从光鸭根目录创建">
+                            </div>
                         </div>
-                        <div class="col-md-6">
-                            <label for="guangya_flash_target_cid" class="form-label">导入目标目录 ID（可选）</label>
-                            <input type="text" class="form-control form-control-sm" id="guangya_flash_target_cid" name="guangya_flash_target_cid"
-                                placeholder="留空使用上方默认目标目录；均留空则从光鸭根目录创建">
-                        </div>
-                    </div>
-                    <button type="submit" class="btn btn-success btn-sm w-100 mt-2" id="guangyaFlashImportButton" onclick="return confirm('确认开始光鸭 GCID 秒传导入吗？');">
-                        导入秒传 JSON
-                    </button>
-                    <div class="alert alert-secondary py-2 px-3 mt-2 mb-0 small" id="guangyaFlashImportStatus" style="display:none;"></div>
-                </form>
+                        <button type="submit" class="btn btn-success btn-sm w-100 mt-2" id="guangyaFlashImportButton" onclick="return confirm('确认开始光鸭 GCID 秒传导入吗？');">
+                            导入秒传 JSON
+                        </button>
+                        <div class="alert alert-secondary py-2 px-3 mt-2 mb-0 small" id="guangyaFlashImportStatus" style="display:none;"></div>
+                    </form>
+                </details>
             </div>
         </div>
     </section>
@@ -988,27 +1015,8 @@
                             class="form-control form-control-sm"
                             placeholder="粘贴 115 Cookie">{{ config.get('115_cookie') or config.get('web_115_cookie', '') }}</textarea>
                     </div>
-                    <div class="col-lg-6">
-                        <label for="secondary_cookie_115" class="form-label">115 副账号 Cookie</label>
-                        <textarea id="secondary_cookie_115" name="secondary_cookie_115" rows="3"
-                            class="form-control form-control-sm" placeholder="粘贴副账号 Cookie">{{ config.get('115_secondary_cookie', '') }}</textarea>
-                        <div class="form-text">主账号云下载配额不足时，ed2k/磁力离线任务自动切换副账号，目标目录改用副账号默认 CID（消息里显式 cid= 优先）。</div>
-                    </div>
-                    <div class="col-lg-6">
-                        <label for="secondary_target_cid" class="form-label">115 副账号默认目标 CID</label>
-                        <input id="secondary_target_cid" name="secondary_target_cid" class="form-control form-control-sm"
-                            value="{{ config.get('115_secondary_target_cid', '') }}" placeholder="副账号目录 CID">
-                        <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
-                            data-target-input="secondary_target_cid" data-account="secondary"
-                            data-cookie-input="secondary_cookie_115">浏览副号目录选 CID</button>
-                    </div>
-                    <div class="col-12">
-                        <label for="cid_aliases_115" class="form-label">115 目录别名（可选）</label>
-                        <textarea id="cid_aliases_115" name="cid_aliases_115" rows="3"
-                            class="form-control form-control-sm"
-                            placeholder="每行一个：名称=CID，例如&#10;电影=123456789&#10;剧集=987654321&#10;综艺=111222333|444555666（主号CID|副号CID）">{{ config.get('115_cid_aliases') | cid_alias_lines }}</textarea>
-                        <div class="form-text">发消息时用 <code>cid=别名</code> 指定目录（数字 CID 照常），主/副 Bot 和监控转发消息都生效。CID 是账号私有的：别名写成 <code>主号CID|副号CID</code> 后，配额 failover 到副号会自动换用副号目录；只填主号 CID 的别名在副号不生效（落副号默认目录）；主号侧留空（<code>名称=|副号CID</code>）表示该别名直接走副账号，不经过主号。</div>
-                    </div>
+                    {% set has_115_secondary = config.get('115_secondary_cookie') or config.get('115_secondary_target_cid') or config.get('115_cid_aliases') %}
+                    {% set has_115_auto = config.get('115_auto_cleanup_enabled', False) or config.get('115_jav_rename_enabled', False) %}
                     <div class="col-12">
                         <div class="extension-muted-box">
                             <input type="hidden" name="share_folder_clean_present" value="1">
@@ -1020,7 +1028,7 @@
                                     转存目录名清洗（全局默认）
                                 </label>
                             </div>
-                            <div class="form-text small">115 分享转存后自动把顶层文件夹名里的 4K/HDR/高码率 等标签剥掉，方便 symedia/Emby 识别；监控频道可单独覆盖本设置。</div>
+                            <div class="form-text small">115 分享转存后自动剥掉顶层文件夹名里的 4K/HDR 等标签，方便 symedia/Emby 识别。</div>
                             <div class="form-check form-switch mt-2">
                                 <input class="form-check-input" type="checkbox" id="share_folder_clean_append_year"
                                     name="share_folder_clean_append_year"
@@ -1032,82 +1040,117 @@
                         </div>
                     </div>
                     <div class="col-12">
-                        <div class="extension-muted-box">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" id="auto_cleanup_115_enabled"
-                                    name="auto_cleanup_115_enabled"
-                                    {% if config.get('115_auto_cleanup_enabled', False) %}checked{% endif %}>
-                                <label class="form-check-label small fw-semibold" for="auto_cleanup_115_enabled">
-                                    启用定时删除 115 目录文件
-                                </label>
-                            </div>
+                        <details class="extension-fold">
+                            <summary><span>副账号与目录别名</span><span class="badge {% if has_115_secondary %}bg-primary text-white{% else %}bg-light text-dark border{% endif %}">{{ '已配置' if has_115_secondary else '默认' }}</span></summary>
                             <div class="row g-2 mt-2">
-                                <div class="col-md-7">
-                                    <label for="auto_cleanup_115_cid" class="form-label">清理目录 CID</label>
-                                    <input type="text" id="auto_cleanup_115_cid" name="auto_cleanup_115_cid"
-                                        class="form-control form-control-sm"
-                                        placeholder="留空则使用上面的默认目标 CID"
-                                        value="{{ config.get('115_auto_cleanup_cid', '') }}">
+                                <div class="col-lg-6">
+                                    <label for="secondary_cookie_115" class="form-label">115 副账号 Cookie</label>
+                                    <textarea id="secondary_cookie_115" name="secondary_cookie_115" rows="3"
+                                        class="form-control form-control-sm" placeholder="粘贴副账号 Cookie">{{ config.get('115_secondary_cookie', '') }}</textarea>
+                                    <div class="form-text">主账号云下载配额不足时自动切换副账号。</div>
+                                </div>
+                                <div class="col-lg-6">
+                                    <label for="secondary_target_cid" class="form-label">115 副账号默认目标 CID</label>
+                                    <input id="secondary_target_cid" name="secondary_target_cid" class="form-control form-control-sm"
+                                        value="{{ config.get('115_secondary_target_cid', '') }}" placeholder="副账号目录 CID">
                                     <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
-                                        data-target-input="auto_cleanup_115_cid" data-account="primary"
-                                        data-cookie-input="cookie_115">浏览目录选 CID</button>
+                                        data-target-input="secondary_target_cid" data-account="secondary"
+                                        data-cookie-input="secondary_cookie_115">浏览副号目录选 CID</button>
                                 </div>
-                                <div class="col-md-5">
-                                    <label for="auto_cleanup_115_interval_minutes" class="form-label">清理间隔(分钟)</label>
-                                    <input type="number" id="auto_cleanup_115_interval_minutes" name="auto_cleanup_115_interval_minutes"
-                                        class="form-control form-control-sm" min="1" max="43200"
-                                        value="{{ config.get('115_auto_cleanup_interval_minutes', 1440) }}">
+                                <div class="col-12">
+                                    <label for="cid_aliases_115" class="form-label">115 目录别名（可选）</label>
+                                    <textarea id="cid_aliases_115" name="cid_aliases_115" rows="3"
+                                        class="form-control form-control-sm"
+                                        placeholder="每行一个：名称=CID，例如&#10;电影=123456789&#10;综艺=111222333|444555666（主号CID|副号CID）">{{ config.get('115_cid_aliases') | cid_alias_lines }}</textarea>
+                                    <div class="form-text">发消息用 <code>cid=别名</code> 指定目录；支持 <code>主号CID|副号CID</code>，主号留空（<code>名称=|副号CID</code>）直接走副账号。</div>
                                 </div>
                             </div>
-                            <div class="form-check mt-2">
-                                <input class="form-check-input" type="checkbox" id="auto_cleanup_115_include_dirs"
-                                    name="auto_cleanup_115_include_dirs"
-                                    {% if config.get('115_auto_cleanup_include_dirs', False) %}checked{% endif %}>
-                                <label class="form-check-label small" for="auto_cleanup_115_include_dirs">
-                                    同时删除子目录（默认仅删除文件）
-                                </label>
-                            </div>
-                            <div class="extension-warning">
-                                <i class="bi bi-exclamation-triangle me-1"></i>高风险操作，建议先在空目录测试。
-                            </div>
-                        </div>
+                        </details>
                     </div>
                     <div class="col-12">
-                        <div class="extension-muted-box">
-                            <div class="form-check form-switch">
-                                <input class="form-check-input" type="checkbox" id="jav_rename_115_enabled"
-                                    name="jav_rename_115_enabled"
-                                    {% if config.get('115_jav_rename_enabled', False) %}checked{% endif %}>
-                                <label class="form-check-label small fw-semibold" for="jav_rename_115_enabled">
-                                    启用 115 云下载目录番号自动改名
-                                </label>
-                            </div>
-                            <div class="form-text small">周期扫描指定目录，把「番号+长标题」文件改为纯番号.扩展名，避免长名导致 mdc 识别失败、路径超 255 字节、CloudFS 报 ENOENT。已是纯番号/目标重名/文件过新均跳过，幂等。</div>
+                        <details class="extension-fold">
+                            <summary><span>定时清理与番号自动改名</span><span class="badge {% if has_115_auto %}bg-primary text-white{% else %}bg-light text-dark border{% endif %}">{{ '已启用' if has_115_auto else '未启用' }}</span></summary>
                             <div class="row g-2 mt-2">
-                                <div class="col-md-7">
-                                    <label for="jav_rename_115_cid" class="form-label">改名目录 CID</label>
-                                    <input type="text" id="jav_rename_115_cid" name="jav_rename_115_cid"
-                                        class="form-control form-control-sm"
-                                        placeholder="云下载目录 CID（必填）"
-                                        value="{{ config.get('115_jav_rename_cid', '') }}">
-                                    <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
-                                        data-target-input="jav_rename_115_cid" data-account="primary"
-                                        data-cookie-input="cookie_115">浏览目录选 CID</button>
+                                <div class="col-12">
+                                    <div class="extension-muted-box">
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" id="auto_cleanup_115_enabled"
+                                                name="auto_cleanup_115_enabled"
+                                                {% if config.get('115_auto_cleanup_enabled', False) %}checked{% endif %}>
+                                            <label class="form-check-label small fw-semibold" for="auto_cleanup_115_enabled">
+                                                启用定时删除 115 目录文件
+                                            </label>
+                                        </div>
+                                        <div class="row g-2 mt-2">
+                                            <div class="col-md-7">
+                                                <label for="auto_cleanup_115_cid" class="form-label">清理目录 CID</label>
+                                                <input type="text" id="auto_cleanup_115_cid" name="auto_cleanup_115_cid"
+                                                    class="form-control form-control-sm"
+                                                    placeholder="留空则使用上面的默认目标 CID"
+                                                    value="{{ config.get('115_auto_cleanup_cid', '') }}">
+                                                <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
+                                                    data-target-input="auto_cleanup_115_cid" data-account="primary"
+                                                    data-cookie-input="cookie_115">浏览目录选 CID</button>
+                                            </div>
+                                            <div class="col-md-5">
+                                                <label for="auto_cleanup_115_interval_minutes" class="form-label">清理间隔(分钟)</label>
+                                                <input type="number" id="auto_cleanup_115_interval_minutes" name="auto_cleanup_115_interval_minutes"
+                                                    class="form-control form-control-sm" min="1" max="43200"
+                                                    value="{{ config.get('115_auto_cleanup_interval_minutes', 1440) }}">
+                                            </div>
+                                        </div>
+                                        <div class="form-check mt-2">
+                                            <input class="form-check-input" type="checkbox" id="auto_cleanup_115_include_dirs"
+                                                name="auto_cleanup_115_include_dirs"
+                                                {% if config.get('115_auto_cleanup_include_dirs', False) %}checked{% endif %}>
+                                            <label class="form-check-label small" for="auto_cleanup_115_include_dirs">
+                                                同时删除子目录（默认仅删除文件）
+                                            </label>
+                                        </div>
+                                        <div class="extension-warning">
+                                            <i class="bi bi-exclamation-triangle me-1"></i>高风险操作，建议先在空目录测试。
+                                        </div>
+                                    </div>
                                 </div>
-                                <div class="col-md-3">
-                                    <label for="jav_rename_115_interval_minutes" class="form-label">扫描间隔(分钟)</label>
-                                    <input type="number" id="jav_rename_115_interval_minutes" name="jav_rename_115_interval_minutes"
-                                        class="form-control form-control-sm" min="1" max="43200"
-                                        value="{{ config.get('115_jav_rename_interval_minutes', 5) }}">
-                                </div>
-                                <div class="col-md-2">
-                                    <label for="jav_rename_115_min_age_seconds" class="form-label">最小年龄(秒)</label>
-                                    <input type="number" id="jav_rename_115_min_age_seconds" name="jav_rename_115_min_age_seconds"
-                                        class="form-control form-control-sm" min="0" max="86400"
-                                        value="{{ config.get('115_jav_rename_min_age_seconds', 120) }}">
+                                <div class="col-12">
+                                    <div class="extension-muted-box">
+                                        <div class="form-check form-switch">
+                                            <input class="form-check-input" type="checkbox" id="jav_rename_115_enabled"
+                                                name="jav_rename_115_enabled"
+                                                {% if config.get('115_jav_rename_enabled', False) %}checked{% endif %}>
+                                            <label class="form-check-label small fw-semibold" for="jav_rename_115_enabled">
+                                                启用 115 云下载目录番号自动改名
+                                            </label>
+                                        </div>
+                                        <div class="form-text small">周期扫描指定目录，把「番号+长标题」改为纯番号.扩展名。</div>
+                                        <div class="row g-2 mt-2">
+                                            <div class="col-md-7">
+                                                <label for="jav_rename_115_cid" class="form-label">改名目录 CID</label>
+                                                <input type="text" id="jav_rename_115_cid" name="jav_rename_115_cid"
+                                                    class="form-control form-control-sm"
+                                                    placeholder="云下载目录 CID（必填）"
+                                                    value="{{ config.get('115_jav_rename_cid', '') }}">
+                                                <button type="button" class="btn btn-outline-secondary btn-sm mt-1 cid115-browse-btn"
+                                                    data-target-input="jav_rename_115_cid" data-account="primary"
+                                                    data-cookie-input="cookie_115">浏览目录选 CID</button>
+                                            </div>
+                                            <div class="col-md-3">
+                                                <label for="jav_rename_115_interval_minutes" class="form-label">扫描间隔(分钟)</label>
+                                                <input type="number" id="jav_rename_115_interval_minutes" name="jav_rename_115_interval_minutes"
+                                                    class="form-control form-control-sm" min="1" max="43200"
+                                                    value="{{ config.get('115_jav_rename_interval_minutes', 5) }}">
+                                            </div>
+                                            <div class="col-md-2">
+                                                <label for="jav_rename_115_min_age_seconds" class="form-label">最小年龄(秒)</label>
+                                                <input type="number" id="jav_rename_115_min_age_seconds" name="jav_rename_115_min_age_seconds"
+                                                    class="form-control form-control-sm" min="0" max="86400"
+                                                    value="{{ config.get('115_jav_rename_min_age_seconds', 120) }}">
+                                            </div>
+                                        </div>
+                                    </div>
                                 </div>
                             </div>
-                        </div>
+                        </details>
                     </div>
                     <div class="col-12">
                         <div class="d-flex flex-wrap gap-2">
@@ -1173,62 +1216,64 @@
                             class="form-control form-control-sm" min="0" step="0.1" value="{{ risk.get('min_free_space_gb', 5) }}">
                     </div>
 
+                    {% set queue_has_on = queue_alert.get('enabled', False) or queue_throttle.get('enabled', True) %}
                     <div class="col-12 mt-2">
-                        <div class="border-top pt-2 small text-muted fw-semibold">下载队列设置</div>
-                    </div>
-                    <div class="col-md-6 col-xl-3">
-                        <label for="download_queue_maxsize" class="form-label">下载队列上限</label>
-                        <input type="number" id="download_queue_maxsize" name="download_queue_maxsize"
-                            class="form-control form-control-sm" min="10" max="5000" value="{{ config.get('download_queue_maxsize', 200) }}">
-                    </div>
-                    <div class="col-md-6 col-xl-3">
-                        <label for="download_queue_alert_threshold" class="form-label">队列告警阈值</label>
-                        <input type="number" id="download_queue_alert_threshold" name="download_queue_alert_threshold"
-                            class="form-control form-control-sm" min="1" value="{{ queue_alert.get('threshold', 100) }}">
-                    </div>
-                    <div class="col-md-6 col-xl-3">
-                        <label for="download_queue_alert_cooldown_seconds" class="form-label">告警冷却(秒)</label>
-                        <input type="number" id="download_queue_alert_cooldown_seconds" name="download_queue_alert_cooldown_seconds"
-                            class="form-control form-control-sm" min="30" value="{{ queue_alert.get('cooldown_seconds', 600) }}">
-                    </div>
-                    <div class="col-md-6 col-xl-3">
-                        <label for="download_queue_alert_notify_user_ids" class="form-label">告警通知用户ID</label>
-                        <input type="text" id="download_queue_alert_notify_user_ids" name="download_queue_alert_notify_user_ids"
-                            class="form-control form-control-sm" placeholder="123456, @user"
-                            value="{{ queue_alert.get('notify_user_ids', '') }}">
-                    </div>
-                    <div class="col-md-6 mb-2">
-                        <div class="form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="download_queue_alert_enabled" name="download_queue_alert_enabled"
-                                {% if queue_alert.get('enabled', False) %}checked{% endif %}>
-                            <label class="form-check-label small fw-semibold" for="download_queue_alert_enabled">启用下载队列告警</label>
-                        </div>
-                    </div>
-
-                    <div class="col-12 mt-2">
-                        <div class="border-top pt-2 small text-muted fw-semibold">队列自动降速</div>
-                    </div>
-                    <div class="col-md-6 col-xl-4">
-                        <label for="download_queue_throttle_threshold" class="form-label">降速阈值</label>
-                        <input type="number" id="download_queue_throttle_threshold" name="download_queue_throttle_threshold"
-                            class="form-control form-control-sm" min="1" value="{{ queue_throttle.get('threshold', queue_alert.get('threshold', 100)) }}">
-                    </div>
-                    <div class="col-md-6 col-xl-4">
-                        <label for="download_queue_throttle_recover_threshold" class="form-label">恢复阈值(0自动)</label>
-                        <input type="number" id="download_queue_throttle_recover_threshold" name="download_queue_throttle_recover_threshold"
-                            class="form-control form-control-sm" min="0" value="{{ queue_throttle.get('recover_threshold', 0) }}">
-                    </div>
-                    <div class="col-md-6 col-xl-4">
-                        <label for="download_queue_throttle_min_concurrency" class="form-label">最低并发</label>
-                        <input type="number" id="download_queue_throttle_min_concurrency" name="download_queue_throttle_min_concurrency"
-                            class="form-control form-control-sm" min="1" value="{{ queue_throttle.get('min_concurrency', 1) }}">
-                    </div>
-                    <div class="col-md-6 mb-2">
-                        <div class="form-check form-switch">
-                            <input class="form-check-input" type="checkbox" id="download_queue_throttle_enabled" name="download_queue_throttle_enabled"
-                                {% if queue_throttle.get('enabled', True) %}checked{% endif %}>
-                            <label class="form-check-label small fw-semibold" for="download_queue_throttle_enabled">启用队列自动降速</label>
-                        </div>
+                        <details class="extension-fold">
+                            <summary><span>下载队列告警与自动降速</span><span class="badge {% if queue_has_on %}bg-primary text-white{% else %}bg-light text-dark border{% endif %}">{{ '已启用' if queue_has_on else '默认' }}</span></summary>
+                            <div class="row g-2 mt-2">
+                                <div class="col-md-6 col-xl-3">
+                                    <label for="download_queue_maxsize" class="form-label">下载队列上限</label>
+                                    <input type="number" id="download_queue_maxsize" name="download_queue_maxsize"
+                                        class="form-control form-control-sm" min="10" max="5000" value="{{ config.get('download_queue_maxsize', 200) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-3">
+                                    <label for="download_queue_alert_threshold" class="form-label">队列告警阈值</label>
+                                    <input type="number" id="download_queue_alert_threshold" name="download_queue_alert_threshold"
+                                        class="form-control form-control-sm" min="1" value="{{ queue_alert.get('threshold', 100) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-3">
+                                    <label for="download_queue_alert_cooldown_seconds" class="form-label">告警冷却(秒)</label>
+                                    <input type="number" id="download_queue_alert_cooldown_seconds" name="download_queue_alert_cooldown_seconds"
+                                        class="form-control form-control-sm" min="30" value="{{ queue_alert.get('cooldown_seconds', 600) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-3">
+                                    <label for="download_queue_alert_notify_user_ids" class="form-label">告警通知用户ID</label>
+                                    <input type="text" id="download_queue_alert_notify_user_ids" name="download_queue_alert_notify_user_ids"
+                                        class="form-control form-control-sm" placeholder="123456, @user"
+                                        value="{{ queue_alert.get('notify_user_ids', '') }}">
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="download_queue_alert_enabled" name="download_queue_alert_enabled"
+                                            {% if queue_alert.get('enabled', False) %}checked{% endif %}>
+                                        <label class="form-check-label small fw-semibold" for="download_queue_alert_enabled">启用下载队列告警</label>
+                                    </div>
+                                </div>
+                                <div class="col-12"><div class="border-top pt-2 small text-muted fw-semibold">队列自动降速</div></div>
+                                <div class="col-md-6 col-xl-4">
+                                    <label for="download_queue_throttle_threshold" class="form-label">降速阈值</label>
+                                    <input type="number" id="download_queue_throttle_threshold" name="download_queue_throttle_threshold"
+                                        class="form-control form-control-sm" min="1" value="{{ queue_throttle.get('threshold', queue_alert.get('threshold', 100)) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-4">
+                                    <label for="download_queue_throttle_recover_threshold" class="form-label">恢复阈值(0自动)</label>
+                                    <input type="number" id="download_queue_throttle_recover_threshold" name="download_queue_throttle_recover_threshold"
+                                        class="form-control form-control-sm" min="0" value="{{ queue_throttle.get('recover_threshold', 0) }}">
+                                </div>
+                                <div class="col-md-6 col-xl-4">
+                                    <label for="download_queue_throttle_min_concurrency" class="form-label">最低并发</label>
+                                    <input type="number" id="download_queue_throttle_min_concurrency" name="download_queue_throttle_min_concurrency"
+                                        class="form-control form-control-sm" min="1" value="{{ queue_throttle.get('min_concurrency', 1) }}">
+                                </div>
+                                <div class="col-12">
+                                    <div class="form-check form-switch">
+                                        <input class="form-check-input" type="checkbox" id="download_queue_throttle_enabled" name="download_queue_throttle_enabled"
+                                            {% if queue_throttle.get('enabled', True) %}checked{% endif %}>
+                                        <label class="form-check-label small fw-semibold" for="download_queue_throttle_enabled">启用队列自动降速</label>
+                                    </div>
+                                </div>
+                            </div>
+                        </details>
                     </div>
                     <div class="col-12">
                         <button type="submit" class="btn btn-warning btn-sm w-100">保存下载风控设置</button>
@@ -1263,7 +1308,7 @@
 {% block scripts %}
 <script id="extensionConfigBootData" type="application/json">
 {{ {
-  "allowedBrowsePath": config.allowed_browse_path,
+  "allowedBrowsePath": config.get('allowed_browse_path') or '/',
   "extensionConfigUrl": url_for('extension_config'),
   "guangyaFlashImportStatusUrl": url_for('api_guangya_flash_import_status'),
   "hdhiveTestConnectionUrl": url_for('api_hdhive_test_connection'),

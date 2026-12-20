@@ -100,12 +100,19 @@ def _execute_avdb_run(config: dict, trigger: str) -> dict:
     # after each run so completed RAR downloads are unpacked in place.
     rar_summary = {'scanned': 0, 'extracted': 0, 'failed': 0}
     avdb_cfg = config.get('avdb') if isinstance(config, dict) else {}
+    scanned_rar_paths = set()
     for task in (_app().normalize_avdb_config(avdb_cfg).get('tasks') or []):
+        if not task.get('enabled'):
+            continue
         save_path = str(task.get('save_path') or '').strip()
         if not os.path.isabs(save_path) or not os.path.isdir(save_path):
             continue
+        normalized_save_path = os.path.abspath(save_path)
+        if normalized_save_path in scanned_rar_paths:
+            continue
+        scanned_rar_paths.add(normalized_save_path)
         extracted = _app().extract_rar_archives_in_directory(
-            save_path,
+            normalized_save_path,
             log=lambda line: _app().append_avdb_log(_app().AVDB_LOG_FILE, [f'[{now_str}] [INFO] {line}']),
         )
         for key in rar_summary:
@@ -174,7 +181,10 @@ def _avdb_scheduler_loop():
             next_run_ts = _app().time.time() + 5 if enabled else 0
 
         if not enabled:
-            _app()._set_avdb_scheduler_state(enabled=False, running=False, next_run_at='未启用')
+            state_updates = {'enabled': False, 'next_run_at': '未启用'}
+            if not _app()._AVDB_RUN_LOCK.locked():
+                state_updates['running'] = False
+            _app()._set_avdb_scheduler_state(**state_updates)
             _app()._AVDB_SCHEDULER_STOP_EVENT.wait(2)
             continue
 
@@ -182,11 +192,13 @@ def _avdb_scheduler_loop():
         if next_run_ts <= 0:
             next_run_ts = now + 5
         if now < next_run_ts:
-            _app()._set_avdb_scheduler_state(
-                enabled=True,
-                running=False,
-                next_run_at=_app()._format_scheduler_ts(next_run_ts),
-            )
+            state_updates = {
+                'enabled': True,
+                'next_run_at': _app()._format_scheduler_ts(next_run_ts),
+            }
+            if not _app()._AVDB_RUN_LOCK.locked():
+                state_updates['running'] = False
+            _app()._set_avdb_scheduler_state(**state_updates)
             _app()._AVDB_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
             continue
 
@@ -205,7 +217,10 @@ def _avdb_scheduler_loop():
             next_run_at=_app()._format_scheduler_ts(next_run_ts),
         )
 
-    _app()._set_avdb_scheduler_state(running=False, next_run_at='已停止')
+    stop_updates = {'next_run_at': '已停止'}
+    if not _app()._AVDB_RUN_LOCK.locked():
+        stop_updates['running'] = False
+    _app()._set_avdb_scheduler_state(**stop_updates)
 
 __all__ = [
     "_avdb_child_entry",

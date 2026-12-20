@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import hashlib
 import json
 import os
@@ -11,148 +12,277 @@ import time
 
 from flask import flash, jsonify, redirect, render_template, request, url_for
 
+_DRAMA_MANUAL_LAUNCH_LOCK = threading.Lock()
+
+
+def _spawn_drama_background_thread(target, args=(), kwargs=None, *, name: str = "drama-bg"):
+    thread = threading.Thread(target=target, args=args, kwargs=(kwargs or {}), daemon=True, name=name)
+    thread.start()
+    return thread
+
+
+def _normalize_drive_prefix(raw: str) -> str:
+    return str(raw or "").strip().replace("\\", "/").rstrip("/")
+
+
+def _split_drive_prefixes(raw: str) -> list[str]:
+    text = str(raw or "").strip()
+    if not text:
+        return []
+    parts = re.split(r"[,，;\r\n]+", text)
+    items: list[str] = []
+    seen: set[str] = set()
+    for part in parts:
+        cleaned = str(part or "").strip()
+        if not cleaned:
+            continue
+        norm = _normalize_drive_prefix(cleaned)
+        if not norm or norm in seen:
+            continue
+        seen.add(norm)
+        items.append(cleaned)
+    return items
+
+
+def _build_emby_drive_scope_view(app_mod, drama_cfg: dict) -> dict:
+    emby_cfg = (drama_cfg or {}).get("emby_gap_fill") if isinstance(drama_cfg, dict) else {}
+    if not isinstance(emby_cfg, dict):
+        emby_cfg = {}
+    path_prefixes = str(emby_cfg.get("path_prefixes") or "").strip()
+    rules = app_mod._normalize_emby_duplicate_source_rules(
+        emby_cfg.get("duplicate_source_rules"),
+        use_defaults=True,
+    )
+    prefix_items = _split_drive_prefixes(path_prefixes)
+    mode = "all"
+    active_label = "全部网盘"
+    matched_label = ""
+    selected_labels: list[str] = []
+    if prefix_items:
+        rule_by_norm: dict[str, tuple[int, str]] = {}
+        for idx, rule in enumerate(rules):
+            if not isinstance(rule, dict):
+                continue
+            rule_path = str(rule.get("path") or "").strip()
+            rule_label = str(rule.get("label") or "").strip()
+            norm_rule = _normalize_drive_prefix(rule_path)
+            if norm_rule and rule_label and norm_rule not in rule_by_norm:
+                rule_by_norm[norm_rule] = (idx, rule_label)
+        matched_entries: list[tuple[int, str]] = []
+        all_matched = True
+        seen_labels: set[str] = set()
+        for item in prefix_items:
+            norm_item = _normalize_drive_prefix(item)
+            hit = rule_by_norm.get(norm_item)
+            if not hit:
+                all_matched = False
+                break
+            if hit[1] not in seen_labels:
+                seen_labels.add(hit[1])
+                matched_entries.append(hit)
+        if all_matched and matched_entries:
+            matched_entries.sort(key=lambda pair: pair[0])
+            selected_labels = [lbl for _, lbl in matched_entries]
+            mode = "preset"
+            matched_label = " + ".join(selected_labels)
+            active_label = f"仅 {matched_label}"
+        else:
+            mode = "custom"
+            active_label = "自定义路径"
+    return {
+        "mode": mode,
+        "active_label": active_label,
+        "matched_label": matched_label,
+        "selected_labels": selected_labels,
+        "path_prefixes": path_prefixes,
+        "rules": rules,
+    }
+
+
+def _lookup_emby_library_cache(app_mod, emby_sig: str, item: dict):
+    """纯读 Emby 角标缓存；有 TMDB ID 未命中时回退检查旧的无 ID 标题键。"""
+    key = app_mod.drama_subscriptions.library_key(item)
+    cached = app_mod._cache_get(
+        app_mod._DRAMA_SUBSCRIPTIONS_CACHE,
+        app_mod._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
+        ("emby-library", emby_sig, key),
+        300,
+    )
+    if cached is not None:
+        return cached
+    if app_mod.drama_subscriptions.positive_int(item.get("tmdb_id")) and item.get("title"):
+        fallback_key = f"{item.get('media_type', '')}:0:0:{app_mod.drama_subscriptions._norm(item.get('title'))}"
+        return app_mod._cache_get(
+            app_mod._DRAMA_SUBSCRIPTIONS_CACHE,
+            app_mod._DRAMA_SUBSCRIPTIONS_CACHE_LOCK,
+            ("emby-library", emby_sig, fallback_key),
+            300,
+        )
+    return None
+
 
 def _drama_cfg_from_form(app_mod, base: dict) -> dict:
     drama = dict(base or {})
-    drama["source"] = app_mod._normalize_drama_sources(request.form.getlist("drama_source"))
-    drama["home_url"] = (request.form.get("drama_home_url") or "").strip()
-    drama["post_url"] = (request.form.get("drama_post_url") or "").strip()
+    form_present = request.form.get("drama_form_present") == "1"
+
+    if form_present or "drama_source" in request.form:
+        drama["source"] = app_mod._normalize_drama_sources(request.form.getlist("drama_source"))
+    else:
+        drama["source"] = app_mod._normalize_drama_sources(drama.get("source", ["calendar"]))
+
+    if "drama_home_url" in request.form:
+        drama["home_url"] = (request.form.get("drama_home_url") or "").strip()
+    if "drama_post_url" in request.form:
+        drama["post_url"] = (request.form.get("drama_post_url") or "").strip()
+
     # MP 推荐榜入库过滤规则（类别/地区/在播状态多选，逗号分隔白名单，空=该维度不过滤）
-    drama["mp_ranking_categories"] = ",".join(
-        c for c in (v.strip() for v in request.form.getlist("drama_mp_ranking_categories")) if c
-    )
-    drama["mp_ranking_regions"] = ",".join(
-        c for c in (v.strip() for v in request.form.getlist("drama_mp_ranking_regions")) if c
-    )
-    drama["mp_ranking_air_statuses"] = ",".join(
-        c for c in (v.strip() for v in request.form.getlist("drama_mp_ranking_air_statuses")) if c
-    )
+    if form_present or "drama_mp_ranking_categories" in request.form:
+        drama["mp_ranking_categories"] = ",".join(
+            c for c in (v.strip() for v in request.form.getlist("drama_mp_ranking_categories")) if c
+        )
+    if form_present or "drama_mp_ranking_regions" in request.form:
+        drama["mp_ranking_regions"] = ",".join(
+            c for c in (v.strip() for v in request.form.getlist("drama_mp_ranking_regions")) if c
+        )
+    if form_present or "drama_mp_ranking_air_statuses" in request.form:
+        drama["mp_ranking_air_statuses"] = ",".join(
+            c for c in (v.strip() for v in request.form.getlist("drama_mp_ranking_air_statuses")) if c
+        )
+
     # 自定义源（博客源）入库过滤规则（同样三维白名单，入库时直接砍掉不符合的）
-    drama["calendar_categories"] = ",".join(
-        c for c in (v.strip() for v in request.form.getlist("drama_calendar_categories")) if c
-    )
-    drama["calendar_regions"] = ",".join(
-        c for c in (v.strip() for v in request.form.getlist("drama_calendar_regions")) if c
-    )
-    drama["calendar_air_statuses"] = ",".join(
-        c for c in (v.strip() for v in request.form.getlist("drama_calendar_air_statuses")) if c
-    )
-    try:
-        drama["mp_ranking_min_year"] = max(0, int((request.form.get("drama_mp_ranking_min_year") or "0").strip() or 0))
-    except Exception:
-        drama["mp_ranking_min_year"] = 0
-    try:
-        drama["mp_ranking_ended_grace_days"] = max(
-            0, int((request.form.get("drama_mp_ranking_ended_grace_days") or "14").strip() or 14)
+    if form_present or "drama_calendar_categories" in request.form:
+        drama["calendar_categories"] = ",".join(
+            c for c in (v.strip() for v in request.form.getlist("drama_calendar_categories")) if c
         )
-    except Exception:
-        drama["mp_ranking_ended_grace_days"] = 14
-    drama["calendar_whitelist_keywords"] = (request.form.get("drama_calendar_whitelist_keywords") or "").strip()
-    drama["calendar_blacklist_keywords"] = (request.form.get("drama_calendar_blacklist_keywords") or "").strip()
-    exclude_short_drama_raw = request.form.get("drama_exclude_short_drama")
-    if exclude_short_drama_raw is None:
+    if form_present or "drama_calendar_regions" in request.form:
+        drama["calendar_regions"] = ",".join(
+            c for c in (v.strip() for v in request.form.getlist("drama_calendar_regions")) if c
+        )
+    if form_present or "drama_calendar_air_statuses" in request.form:
+        drama["calendar_air_statuses"] = ",".join(
+            c for c in (v.strip() for v in request.form.getlist("drama_calendar_air_statuses")) if c
+        )
+
+    drama["mp_ranking_min_year"] = app_mod._parse_drama_form_int(
+        request.form,
+        "drama_mp_ranking_min_year",
+        drama.get("mp_ranking_min_year", 0),
+        0,
+        min_value=0,
+    )
+    drama["mp_ranking_ended_grace_days"] = app_mod._parse_drama_form_int(
+        request.form,
+        "drama_mp_ranking_ended_grace_days",
+        drama.get("mp_ranking_ended_grace_days", 14),
+        14,
+        min_value=0,
+    )
+    if "drama_calendar_whitelist_keywords" in request.form:
+        drama["calendar_whitelist_keywords"] = (request.form.get("drama_calendar_whitelist_keywords") or "").strip()
+    if "drama_calendar_blacklist_keywords" in request.form:
+        drama["calendar_blacklist_keywords"] = (request.form.get("drama_calendar_blacklist_keywords") or "").strip()
+
+    if "drama_exclude_short_drama_present" in request.form:
+        drama["exclude_short_drama"] = request.form.get("drama_exclude_short_drama") == "on"
+    elif "drama_exclude_short_drama" in request.form:
+        drama["exclude_short_drama"] = request.form.get("drama_exclude_short_drama") == "on"
+    else:
         drama["exclude_short_drama"] = bool(drama.get("exclude_short_drama", True))
-    else:
-        drama["exclude_short_drama"] = exclude_short_drama_raw == "on"
-    drama["maoyan_url"] = (
-        (request.form.get("drama_maoyan_url") or "").strip() or "https://piaofang.maoyan.com/box-office?ver=normal"
-    )
-    try:
-        drama["maoyan_top_n"] = max(0, int((request.form.get("drama_maoyan_top_n") or "0").strip() or 0))
-    except Exception:
-        drama["maoyan_top_n"] = 0
-    drama["maoyan_flaresolverr_url"] = (request.form.get("drama_maoyan_flaresolverr_url") or "").strip()
-    drama["maoyan_dashboard_url"] = (
-        (request.form.get("drama_maoyan_dashboard_url") or "").strip()
-        or "https://piaofang.maoyan.com/i/dashboard/movie"
-    )
-    drama["include_maoyan_web_heat"] = request.form.get("drama_include_maoyan_web_heat") == "on"
-    drama["maoyan_web_heat_url"] = (
-        (request.form.get("drama_maoyan_web_heat_url") or "").strip() or "https://piaofang.maoyan.com/web-heat"
-    )
-    try:
-        drama["maoyan_web_heat_top_n"] = max(
-            0, int((request.form.get("drama_maoyan_web_heat_top_n") or "0").strip() or 0)
-        )
-    except Exception:
-        drama["maoyan_web_heat_top_n"] = 0
-    drama["maoyan_web_movie_url"] = (
-        (request.form.get("drama_maoyan_web_movie_url") or "").strip() or "https://piaofang.maoyan.com/web-heat#4"
-    )
-    try:
-        drama["maoyan_web_movie_top_n"] = max(
-            0, int((request.form.get("drama_maoyan_web_movie_top_n") or "0").strip() or 0)
-        )
-    except Exception:
-        drama["maoyan_web_movie_top_n"] = 0
-    drama["maoyan_whitelist_keywords"] = (request.form.get("drama_maoyan_whitelist_keywords") or "").strip()
-    drama["maoyan_blacklist_keywords"] = (request.form.get("drama_maoyan_blacklist_keywords") or "").strip()
-    drama["maoyan_web_movie_whitelist_keywords"] = (
-        request.form.get("drama_maoyan_web_movie_whitelist_keywords") or ""
-    ).strip()
-    drama["maoyan_web_movie_blacklist_keywords"] = (
-        request.form.get("drama_maoyan_web_movie_blacklist_keywords") or ""
-    ).strip()
-    drama["douban_url"] = app_mod._normalize_douban_collection_url(
-        (request.form.get("drama_douban_url") or "").strip(),
-        fallback_url="https://m.douban.com/subject_collection/tv_american",
-    )
-    raw_douban_top_n = request.form.get("drama_douban_top_n")
-    if raw_douban_top_n is None:
-        drama["douban_top_n"] = int(drama.get("douban_top_n", 0) or 0)
-    else:
-        try:
-            drama["douban_top_n"] = max(0, int((raw_douban_top_n or "0").strip() or 0))
-        except Exception:
-            drama["douban_top_n"] = int(drama.get("douban_top_n", 0) or 0)
 
-    def _parse_optional_top_n(field_name: str, fallback_key: str) -> int:
-        raw_value = request.form.get(field_name)
-        if raw_value is None:
-            return int(drama.get(fallback_key, drama.get("douban_top_n", 0)) or 0)
-        try:
-            return max(0, int((raw_value or "0").strip() or 0))
-        except Exception:
-            return int(drama.get(fallback_key, drama.get("douban_top_n", 0)) or 0)
+    # 已下线的历史猫眼/豆瓣/env 字段：仅当表单实际提交该字段时才更新，避免保存时静默清空或置 False。
+    if "drama_maoyan_url" in request.form:
+        drama["maoyan_url"] = (
+            (request.form.get("drama_maoyan_url") or "").strip() or "https://piaofang.maoyan.com/box-office?ver=normal"
+        )
+    if "drama_maoyan_top_n" in request.form:
+        drama["maoyan_top_n"] = app_mod._parse_drama_form_int(
+            request.form, "drama_maoyan_top_n", drama.get("maoyan_top_n", 0), 0, min_value=0
+        )
+    if "drama_maoyan_flaresolverr_url" in request.form:
+        drama["maoyan_flaresolverr_url"] = (request.form.get("drama_maoyan_flaresolverr_url") or "").strip()
+    if "drama_maoyan_dashboard_url" in request.form:
+        drama["maoyan_dashboard_url"] = (
+            (request.form.get("drama_maoyan_dashboard_url") or "").strip()
+            or "https://piaofang.maoyan.com/i/dashboard/movie"
+        )
+    if "drama_include_maoyan_web_heat" in request.form:
+        drama["include_maoyan_web_heat"] = request.form.get("drama_include_maoyan_web_heat") == "on"
+    if "drama_maoyan_web_heat_url" in request.form:
+        drama["maoyan_web_heat_url"] = (
+            (request.form.get("drama_maoyan_web_heat_url") or "").strip() or "https://piaofang.maoyan.com/web-heat"
+        )
+    if "drama_maoyan_web_heat_top_n" in request.form:
+        drama["maoyan_web_heat_top_n"] = app_mod._parse_drama_form_int(
+            request.form, "drama_maoyan_web_heat_top_n", drama.get("maoyan_web_heat_top_n", 0), 0, min_value=0
+        )
+    if "drama_maoyan_web_movie_url" in request.form:
+        drama["maoyan_web_movie_url"] = (
+            (request.form.get("drama_maoyan_web_movie_url") or "").strip() or "https://piaofang.maoyan.com/web-heat#4"
+        )
+    if "drama_maoyan_web_movie_top_n" in request.form:
+        drama["maoyan_web_movie_top_n"] = app_mod._parse_drama_form_int(
+            request.form, "drama_maoyan_web_movie_top_n", drama.get("maoyan_web_movie_top_n", 0), 0, min_value=0
+        )
+    for kw_field in (
+        "maoyan_whitelist_keywords",
+        "maoyan_blacklist_keywords",
+        "maoyan_web_movie_whitelist_keywords",
+        "maoyan_web_movie_blacklist_keywords",
+        "douban_whitelist_keywords",
+        "douban_blacklist_keywords",
+        "douban_asia_whitelist_keywords",
+        "douban_asia_blacklist_keywords",
+        "douban_domestic_whitelist_keywords",
+        "douban_domestic_blacklist_keywords",
+        "douban_variety_whitelist_keywords",
+        "douban_variety_blacklist_keywords",
+        "douban_animation_whitelist_keywords",
+        "douban_animation_blacklist_keywords",
+    ):
+        form_key = f"drama_{kw_field}"
+        if form_key in request.form:
+            drama[kw_field] = (request.form.get(form_key) or "").strip()
 
-    drama["douban_asia_top_n"] = _parse_optional_top_n("drama_douban_asia_top_n", "douban_asia_top_n")
-    drama["douban_domestic_top_n"] = _parse_optional_top_n("drama_douban_domestic_top_n", "douban_domestic_top_n")
-    drama["douban_variety_top_n"] = _parse_optional_top_n("drama_douban_variety_top_n", "douban_variety_top_n")
-    drama["douban_animation_top_n"] = _parse_optional_top_n("drama_douban_animation_top_n", "douban_animation_top_n")
-    drama["douban_whitelist_keywords"] = (request.form.get("drama_douban_whitelist_keywords") or "").strip()
-    drama["douban_blacklist_keywords"] = (request.form.get("drama_douban_blacklist_keywords") or "").strip()
-    drama["douban_asia_whitelist_keywords"] = (request.form.get("drama_douban_asia_whitelist_keywords") or "").strip()
-    drama["douban_asia_blacklist_keywords"] = (request.form.get("drama_douban_asia_blacklist_keywords") or "").strip()
-    drama["douban_domestic_whitelist_keywords"] = (
-        request.form.get("drama_douban_domestic_whitelist_keywords") or ""
-    ).strip()
-    drama["douban_domestic_blacklist_keywords"] = (
-        request.form.get("drama_douban_domestic_blacklist_keywords") or ""
-    ).strip()
-    drama["douban_variety_whitelist_keywords"] = (
-        request.form.get("drama_douban_variety_whitelist_keywords") or ""
-    ).strip()
-    drama["douban_variety_blacklist_keywords"] = (
-        request.form.get("drama_douban_variety_blacklist_keywords") or ""
-    ).strip()
-    drama["douban_animation_whitelist_keywords"] = (
-        request.form.get("drama_douban_animation_whitelist_keywords") or ""
-    ).strip()
-    drama["douban_animation_blacklist_keywords"] = (
-        request.form.get("drama_douban_animation_blacklist_keywords") or ""
-    ).strip()
-    try:
-        drama["remove_movie_premiere_after_days"] = int(
-            (request.form.get("drama_remove_movie_premiere_after_days") or "365").strip() or 365
+    if "drama_douban_url" in request.form:
+        drama["douban_url"] = app_mod._normalize_douban_collection_url(
+            (request.form.get("drama_douban_url") or "").strip(),
+            fallback_url="https://m.douban.com/subject_collection/tv_american",
         )
-    except Exception:
-        drama["remove_movie_premiere_after_days"] = 365
-    try:
-        drama["remove_web_movie_after_days"] = int(
-            (request.form.get("drama_remove_web_movie_after_days") or "-1").strip() or -1
+    if "drama_douban_top_n" in request.form:
+        drama["douban_top_n"] = app_mod._parse_drama_form_int(
+            request.form, "drama_douban_top_n", drama.get("douban_top_n", 0), 0, min_value=0
         )
-    except Exception:
-        drama["remove_web_movie_after_days"] = -1
+    for top_key in (
+        "douban_asia_top_n",
+        "douban_domestic_top_n",
+        "douban_variety_top_n",
+        "douban_animation_top_n",
+    ):
+        form_key = f"drama_{top_key}"
+        if form_key in request.form:
+            drama[top_key] = app_mod._parse_drama_form_int(
+                request.form,
+                form_key,
+                drama.get(top_key, drama.get("douban_top_n", 0)),
+                0,
+                min_value=0,
+            )
+
+    if "drama_remove_movie_premiere_after_days" in request.form:
+        drama["remove_movie_premiere_after_days"] = app_mod._parse_drama_form_int(
+            request.form,
+            "drama_remove_movie_premiere_after_days",
+            drama.get("remove_movie_premiere_after_days", 365),
+            365,
+        )
+    if "drama_remove_web_movie_after_days" in request.form:
+        drama["remove_web_movie_after_days"] = app_mod._parse_drama_form_int(
+            request.form,
+            "drama_remove_web_movie_after_days",
+            drama.get("remove_web_movie_after_days", -1),
+            -1,
+        )
+
     drama["remove_finished_after_days"] = app_mod._parse_drama_form_int(
         request.form,
         "drama_remove_finished_after_days",
@@ -163,28 +293,51 @@ def _drama_cfg_from_form(app_mod, base: dict) -> dict:
         request.form,
         "drama_movie_finish_after_days",
         drama.get("movie_finish_after_days", 14),
-        0,
+        14,
+        min_value=0,
     )
-    drama["line_keywords"] = (request.form.get("drama_line_keywords") or "").strip() or "上线,开播"
-    drama["title_alias_map"] = (request.form.get("drama_title_alias_map") or "").strip()
-    drama["env_files"] = (request.form.get("drama_env_files") or "").strip()
-    drama["env_key"] = (request.form.get("drama_env_key") or "").strip() or "DRAMA_CALENDAR_REGEX"
-    drama["backup_before_write"] = request.form.get("drama_backup_before_write") == "on"
-    drama["append_to_whitelist"] = request.form.get("drama_append_to_whitelist") == "on"
-    drama["managed_scope_source_only"] = request.form.get("drama_managed_scope_source_only") == "on"
+    if "drama_line_keywords" in request.form:
+        drama["line_keywords"] = (request.form.get("drama_line_keywords") or "").strip() or "上线,开播"
+    if "drama_title_alias_map" in request.form:
+        drama["title_alias_map"] = (request.form.get("drama_title_alias_map") or "").strip()
+    if "drama_env_files" in request.form:
+        drama["env_files"] = (request.form.get("drama_env_files") or "").strip()
+    if "drama_env_key" in request.form:
+        drama["env_key"] = (request.form.get("drama_env_key") or "").strip() or "DRAMA_CALENDAR_REGEX"
+    if "drama_backup_before_write" in request.form:
+        drama["backup_before_write"] = request.form.get("drama_backup_before_write") == "on"
+    if form_present or "drama_append_to_whitelist" in request.form:
+        drama["append_to_whitelist"] = request.form.get("drama_append_to_whitelist") == "on"
+    else:
+        drama["append_to_whitelist"] = bool(drama.get("append_to_whitelist", True))
+    if "drama_managed_scope_source_only" in request.form:
+        drama["managed_scope_source_only"] = request.form.get("drama_managed_scope_source_only") == "on"
+    else:
+        drama["managed_scope_source_only"] = bool(drama.get("managed_scope_source_only", True))
+
     drama = app_mod._drama_linkage_cfg_from_form(drama, request.form)
-    drama["auto_sync_enabled"] = request.form.get("drama_auto_sync_enabled") == "on"
-    try:
-        drama["auto_sync_interval_minutes"] = max(
-            1, int((request.form.get("drama_auto_sync_interval_minutes") or "60").strip() or 60)
-        )
-    except Exception:
-        drama["auto_sync_interval_minutes"] = 60
-    cron_expr = (request.form.get("drama_auto_sync_cron_expr") or "").strip()
-    if cron_expr and not app_mod._cron_expr_valid(cron_expr):
-        flash("Cron 表达式无效，已自动改为按分钟间隔执行。", "warning")
-        cron_expr = ""
-    drama["auto_sync_cron_expr"] = cron_expr
+
+    if form_present or "drama_auto_sync_enabled" in request.form:
+        drama["auto_sync_enabled"] = request.form.get("drama_auto_sync_enabled") == "on"
+    else:
+        drama["auto_sync_enabled"] = bool(drama.get("auto_sync_enabled", False))
+    drama["auto_sync_interval_minutes"] = app_mod._parse_drama_form_int(
+        request.form,
+        "drama_auto_sync_interval_minutes",
+        drama.get("auto_sync_interval_minutes", 60),
+        60,
+        min_value=1,
+    )
+    if form_present or "drama_auto_sync_cron_expr" in request.form:
+        cron_expr = (request.form.get("drama_auto_sync_cron_expr") or "").strip()
+        if cron_expr and not app_mod._cron_expr_valid(cron_expr):
+            flash("Cron 表达式无效，已自动改为按分钟间隔执行。", "warning")
+            cron_expr = ""
+        drama["auto_sync_cron_expr"] = cron_expr
+    if request.form.get("drama_emby_path_prefixes_present") == "1":
+        emby_gap_fill = dict(drama.get("emby_gap_fill") or {})
+        emby_gap_fill["path_prefixes"] = (request.form.get("drama_emby_path_prefixes") or "").strip()
+        drama["emby_gap_fill"] = emby_gap_fill
     return drama
 
 
@@ -355,6 +508,8 @@ def _handle_update_drama_library_items(app_mod, config: dict):
     before_count = len(before_titles)
 
     renamed = 0
+    conflicts = 0
+    items_list = library_data.setdefault("items", [])
     for orig, new in zip(orig_list, title_list):
         orig = (orig or "").strip()
         new = (new or "").strip()
@@ -364,10 +519,28 @@ def _handle_update_drama_library_items(app_mod, config: dict):
         if not item:
             continue
         if orig in remove_set:
-            app_mod.drama_library.remove_items(library_data, titles=[orig])
+            if item in items_list:
+                items_list.remove(item)
         elif new and new != orig:
-            item["title"] = new
-            renamed += 1
+            new_norm = app_mod.drama_library.normalize_title(new)
+            item_mtype = str(item.get("media_type") or "")
+            conflict = False
+            for other in items_list:
+                if other is item or not isinstance(other, dict):
+                    continue
+                other_mtype = str(other.get("media_type") or "")
+                if item_mtype and other_mtype and item_mtype != other_mtype:
+                    continue
+                other_norms = {app_mod.drama_library.normalize_title(other.get("title"))}
+                other_norms.update(app_mod.drama_library.normalize_title(a) for a in (other.get("aliases") or []))
+                if new_norm and new_norm in other_norms:
+                    conflict = True
+                    break
+            if conflict:
+                conflicts += 1
+            else:
+                item["title"] = new
+                renamed += 1
 
     for t in add_titles:
         app_mod.drama_library.upsert_item(library_data, t, source="manual")
@@ -377,31 +550,57 @@ def _handle_update_drama_library_items(app_mod, config: dict):
     ]
     after_count = len(after_titles)
     if app_mod.drama_library.save_library(library_data, app_mod.DRAMA_LIBRARY_FILE):
-        flash(f"追剧大名单已更新（{before_count} → {after_count}，改名 {renamed} 条）。", "success")
+        conflict_tip = f"，跳过重名 {conflicts} 条" if conflicts else ""
+        flash(f"追剧大名单已更新（{before_count} → {after_count}，改名 {renamed} 条{conflict_tip}）。", "success" if not conflicts else "warning")
         ts = time.strftime("%Y-%m-%d %H:%M:%S")
         app_mod._append_drama_calendar_log([
-            f"[{ts}] [INFO] [DRAMA][LIB-EDIT] {app_mod.DRAMA_LIBRARY_FILE} {before_count}->{after_count} renamed={renamed}",
+            f"[{ts}] [INFO] [DRAMA][LIB-EDIT] {app_mod.DRAMA_LIBRARY_FILE} {before_count}->{after_count} renamed={renamed} conflicts={conflicts}",
         ])
         _sync_custom_and_changed_titles(app_mod, config, library_data, before_titles, after_titles, "lib-edit")
     else:
         flash("写入 drama_library.json 失败。", "error")
 
 
-def _handle_backfill_tv_filters_sources(app_mod, config: dict):
+def _execute_backfill_tv_filters_sources(app_mod, drama_cfg: dict) -> dict:
+    result = {"ok": False, "summary": "", "message": ""}
     if not app_mod._DRAMA_RUN_LOCK.acquire(blocking=False):
-        flash(app_mod.DRAMA_RUN_BUSY_MESSAGE, "warning")
-        return
+        result["message"] = app_mod.DRAMA_RUN_BUSY_MESSAGE
+        app_mod._set_drama_scheduler_state(
+            running=False,
+            last_run_at=app_mod._format_scheduler_ts(time.time()),
+            last_status="warning",
+            last_message=app_mod.DRAMA_RUN_BUSY_MESSAGE,
+        )
+        return result
     try:
-        drama_cfg = config.get("drama_calendar", {})
+        ts = time.strftime("%Y-%m-%d %H:%M:%S")
+        app_mod._append_drama_calendar_log([
+            f"[{ts}] [INFO] [DRAMA][BACKFILL] 开始后台联网回填分类",
+        ])
         ok, source_map, err = app_mod._run_drama_calendar_source_map(drama_cfg)
-    finally:
-        app_mod._DRAMA_RUN_LOCK.release()
+        if not ok:
+            msg = f"回填失败：{err}"
+            app_mod._append_drama_calendar_log([f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [DRAMA][BACKFILL] {msg}"])
+            app_mod._set_drama_scheduler_state(
+                running=False,
+                last_run_at=app_mod._format_scheduler_ts(time.time()),
+                last_status="error",
+                last_message=msg,
+            )
+            result["message"] = msg
+            return result
+        if not source_map:
+            msg = "未获取到来源数据，无法回填分类。"
+            app_mod._append_drama_calendar_log([f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [WARN] [DRAMA][BACKFILL] {msg}"])
+            app_mod._set_drama_scheduler_state(
+                running=False,
+                last_run_at=app_mod._format_scheduler_ts(time.time()),
+                last_status="warning",
+                last_message=msg,
+            )
+            result["message"] = msg
+            return result
 
-    if not ok:
-        flash(f"回填失败：{err}", "error")
-    elif not source_map:
-        flash("未获取到来源数据，无法回填分类。", "warning")
-    else:
         library_data = app_mod.drama_library.load_library(app_mod.DRAMA_LIBRARY_FILE)
         tagged = {}
         for tag, titles in (source_map or {}).items():
@@ -420,104 +619,219 @@ def _handle_backfill_tv_filters_sources(app_mod, config: dict):
             if count:
                 tagged[tag_name] = count
         if not tagged:
-            flash("未匹配到可分类的剧名，请稍后重试。", "warning")
-        else:
-            app_mod.drama_library.save_library(library_data, app_mod.DRAMA_LIBRARY_FILE)
-            summary = " / ".join(f"{app_mod._label_for_source_tag(tag)} +{n}" for tag, n in tagged.items())
-            flash(f"已回填分类：{summary}", "success")
-            ts = time.strftime("%Y-%m-%d %H:%M:%S")
+            msg = "未匹配到可分类的剧名，请稍后重试。"
+            app_mod._append_drama_calendar_log([f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][BACKFILL] {msg}"])
+            app_mod._set_drama_scheduler_state(
+                running=False,
+                last_run_at=app_mod._format_scheduler_ts(time.time()),
+                last_status="warning",
+                last_message=msg,
+            )
+            result["message"] = msg
+            return result
+
+        app_mod.drama_library.save_library(library_data, app_mod.DRAMA_LIBRARY_FILE)
+        summary = " / ".join(f"{app_mod._label_for_source_tag(tag)} +{n}" for tag, n in tagged.items())
+        msg = f"已回填分类：{summary}"
+        app_mod._append_drama_calendar_log([
+            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][TV-EDIT] 已回填分类 {summary}",
+        ])
+        app_mod._set_drama_scheduler_state(
+            running=False,
+            last_run_at=app_mod._format_scheduler_ts(time.time()),
+            last_status="success",
+            last_message=msg,
+            last_summary={"extract": "", "removed": "无", "result": "回填分类完成"},
+        )
+        result.update(ok=True, summary=summary, message=msg)
+        return result
+    except Exception as exc:
+        msg = f"回填分类异常：{exc}"
+        app_mod._append_drama_calendar_log([f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [DRAMA][BACKFILL] {msg}"])
+        app_mod._set_drama_scheduler_state(
+            running=False,
+            last_run_at=app_mod._format_scheduler_ts(time.time()),
+            last_status="error",
+            last_message=msg,
+        )
+        result["message"] = msg
+        return result
+    finally:
+        app_mod._DRAMA_RUN_LOCK.release()
+
+
+def _handle_backfill_tv_filters_sources(app_mod, config: dict):
+    drama_cfg = copy.deepcopy(config.get("drama_calendar", {}) if isinstance(config, dict) else {})
+    with _DRAMA_MANUAL_LAUNCH_LOCK:
+        if app_mod._DRAMA_RUN_LOCK.locked() or bool(app_mod.get_drama_scheduler_state().get("running")):
+            flash(app_mod.DRAMA_RUN_BUSY_MESSAGE, "warning")
+            return False
+        app_mod._set_drama_scheduler_state(
+            running=True,
+            last_message="正在后台联网回填分类...",
+            last_summary={"extract": "...", "removed": "...", "result": "回填分类中..."},
+        )
+        try:
+            _spawn_drama_background_thread(
+                _execute_backfill_tv_filters_sources,
+                args=(app_mod, drama_cfg),
+                name="drama-backfill-sources",
+            )
+        except Exception as exc:
+            app_mod._set_drama_scheduler_state(running=False, last_status="error", last_message=f"启动回填失败：{exc}")
+            flash(f"启动回填分类任务失败：{exc}", "error")
+            return False
+    flash("已提交后台联网回填分类任务，页面顶部状态卡和日志页将自动更新结果。", "info")
+    return True
+
+
+def _execute_drama_calendar_run(app_mod, drama_cfg: dict, *, dry_run: bool, trigger: str = "manual") -> dict:
+    run_label = "预览" if dry_run else "写入"
+    try:
+        ok, out, err = app_mod._run_drama_calendar_update(drama_cfg, dry_run=dry_run, trigger=trigger)
+        output_lines = [ln for ln in (out or "").splitlines() if ln.strip()]
+        err_lines = [ln for ln in (err or "").splitlines() if ln.strip()]
+        summary_items = app_mod._build_drama_summary_items(output_lines, err_lines, ok=ok, dry_run=dry_run)
+
+        if ok:
+            summary = app_mod._summarize_drama_output_lines(output_lines, prefer_write=not dry_run, max_parts=6) or "无输出"
+            prune_info = app_mod._prune_tv_filters_finished_titles(
+                drama_cfg,
+                trigger="preview" if dry_run else trigger,
+                **({"dry_run": True} if dry_run else {}),
+            )
+            removed_auto = int(prune_info.get("removed") or 0)
+            prune_items = prune_info.get("items") or []
+            prune_status = prune_info.get("status") or ""
+            prune_message = prune_info.get("message") or ""
+            if prune_status == "skipped":
+                prune_mode = "skipped"
+                prune_at = ""
+            else:
+                prune_mode = "preview" if dry_run else "apply"
+                prune_at = app_mod._format_scheduler_ts(time.time())
+            if removed_auto > 0:
+                prune_text = f"预计清理 {removed_auto}" if dry_run else f"自动清理 {removed_auto}"
+                current_removed = summary_items.get("removed") if isinstance(summary_items, dict) else ""
+                if current_removed and current_removed != "无":
+                    summary_items["removed"] = f"{current_removed} / {prune_text}"
+                else:
+                    summary_items["removed"] = prune_text
+                summary = f"{summary} / {prune_text}"
+            if not dry_run:
+                try:
+                    app_mod._queue_emby_badge_refresh_all(force=True)
+                except Exception:
+                    pass
+            app_mod._set_drama_scheduler_state(
+                running=False,
+                last_run_at=app_mod._format_scheduler_ts(time.time()),
+                last_status="success",
+                last_message=summary,
+                last_summary=summary_items,
+                last_prune_items=prune_items,
+                last_prune_count=removed_auto,
+                last_prune_mode=prune_mode,
+                last_prune_status=prune_status,
+                last_prune_message=prune_message,
+                last_prune_at=prune_at,
+            )
+            return {"ok": True, "status": "success", "summary": summary, "summary_items": summary_items}
+        if (err or "").strip() == app_mod.DRAMA_RUN_BUSY_MESSAGE:
+            app_mod._set_drama_scheduler_state(
+                running=False,
+                last_run_at=app_mod._format_scheduler_ts(time.time()),
+                last_status="warning",
+                last_message=app_mod.DRAMA_RUN_BUSY_MESSAGE,
+                last_summary={"extract": "", "removed": "", "result": "已有任务运行"},
+                last_prune_items=[],
+                last_prune_count=0,
+                last_prune_mode="",
+                last_prune_status="",
+                last_prune_message="",
+                last_prune_at="",
+            )
+            return {"ok": False, "status": "warning", "summary": app_mod.DRAMA_RUN_BUSY_MESSAGE}
+        summary_out = " | ".join(output_lines[:4]) if output_lines else ""
+        summary_err = " | ".join(err_lines[:4]) if err_lines else "未知错误"
+        message = (summary_out + " " + summary_err).strip()
+        app_mod._set_drama_scheduler_state(
+            running=False,
+            last_run_at=app_mod._format_scheduler_ts(time.time()),
+            last_status="error",
+            last_message=message,
+            last_summary=summary_items,
+            last_prune_items=[],
+            last_prune_count=0,
+            last_prune_mode="",
+            last_prune_status="",
+            last_prune_message="",
+            last_prune_at="",
+        )
+        return {"ok": False, "status": "error", "summary": message, "summary_items": summary_items}
+    except Exception as exc:
+        message = f"{run_label}任务异常：{exc}"
+        try:
             app_mod._append_drama_calendar_log([
-                f"[{ts}] [INFO] [DRAMA][TV-EDIT] 已回填分类 {summary}",
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] [DRAMA] {message}"
             ])
+        except Exception:
+            pass
+        app_mod._set_drama_scheduler_state(
+            running=False,
+            last_run_at=app_mod._format_scheduler_ts(time.time()),
+            last_status="error",
+            last_message=message,
+            last_summary={"extract": "", "removed": "", "result": f"{run_label}异常"},
+        )
+        return {"ok": False, "status": "error", "summary": message}
+    finally:
+        app_mod._set_drama_scheduler_state(running=False)
 
 
 def _handle_run_drama_calendar(app_mod, config: dict):
-    drama_cfg = config.get("drama_calendar", {})
-    if request.form.get("drama_source") is not None:
-        drama_cfg = _drama_cfg_from_form(app_mod, drama_cfg)
-        config["drama_calendar"] = drama_cfg
-        app_mod.save_config(config)
+    drama_cfg = config.get("drama_calendar", {}) if isinstance(config, dict) else {}
     run_mode = (request.form.get("run_mode") or "preview").strip().lower()
     dry_run = run_mode != "apply"
-    ok, out, err = app_mod._run_drama_calendar_update(drama_cfg, dry_run=dry_run, trigger="manual")
-    output_lines = [ln for ln in (out or "").splitlines() if ln.strip()]
-    err_lines = [ln for ln in (err or "").splitlines() if ln.strip()]
-    summary_items = app_mod._build_drama_summary_items(output_lines, err_lines, ok=ok, dry_run=dry_run)
-
-    if ok:
-        label = "预览成功" if dry_run else "写入成功"
-        summary = app_mod._summarize_drama_output_lines(output_lines, prefer_write=not dry_run, max_parts=6) or "无输出"
-        prune_info = app_mod._prune_tv_filters_finished_titles(
-            drama_cfg,
-            trigger="preview" if dry_run else "manual",
-            **({"dry_run": True} if dry_run else {}),
-        )
-        removed_auto = int(prune_info.get("removed") or 0)
-        prune_items = prune_info.get("items") or []
-        prune_status = prune_info.get("status") or ""
-        prune_message = prune_info.get("message") or ""
-        if prune_status == "skipped":
-            prune_mode = "skipped"
-            prune_at = ""
-        else:
-            prune_mode = "preview" if dry_run else "apply"
-            prune_at = app_mod._format_scheduler_ts(time.time())
-        if removed_auto > 0:
-            prune_text = f"预计清理 {removed_auto}" if dry_run else f"自动清理 {removed_auto}"
-            current_removed = summary_items.get("removed") if isinstance(summary_items, dict) else ""
-            if current_removed and current_removed != "无":
-                summary_items["removed"] = f"{current_removed} / {prune_text}"
-            else:
-                summary_items["removed"] = prune_text
-            summary = f"{summary} / {prune_text}"
+    effective_cfg = drama_cfg
+    if request.form.get("drama_form_present") == "1" or request.form.get("drama_source") is not None:
+        effective_cfg = _drama_cfg_from_form(app_mod, drama_cfg)
+        # 预览模式严格只用内存中的临时配置执行，不写回 config.json。
         if not dry_run:
-            try:
-                app_mod._queue_emby_badge_refresh_all(force=True)
-            except Exception:
-                pass
-        flash(f"{label}：{summary}", "success")
+            config["drama_calendar"] = effective_cfg
+            app_mod.save_config(config)
+
+    run_label = "预览" if dry_run else "写入"
+    with _DRAMA_MANUAL_LAUNCH_LOCK:
+        if app_mod._DRAMA_RUN_LOCK.locked() or bool(app_mod.get_drama_scheduler_state().get("running")):
+            flash(app_mod.DRAMA_RUN_BUSY_MESSAGE, "warning")
+            return False
         app_mod._set_drama_scheduler_state(
-            last_run_at=app_mod._format_scheduler_ts(time.time()),
-            last_status="success",
-            last_message=summary,
-            last_summary=summary_items,
-            last_prune_items=prune_items,
-            last_prune_count=removed_auto,
-            last_prune_mode=prune_mode,
-            last_prune_status=prune_status,
-            last_prune_message=prune_message,
-            last_prune_at=prune_at,
+            running=True,
+            last_message=f"正在后台执行{run_label}...",
+            last_summary={"extract": "...", "removed": "...", "result": f"{run_label}中..."},
         )
-    elif (err or "").strip() == app_mod.DRAMA_RUN_BUSY_MESSAGE:
-        flash(app_mod.DRAMA_RUN_BUSY_MESSAGE, "warning")
-        app_mod._set_drama_scheduler_state(
-            last_run_at=app_mod._format_scheduler_ts(time.time()),
-            last_status="warning",
-            last_message=app_mod.DRAMA_RUN_BUSY_MESSAGE,
-            last_summary={"extract": "", "removed": "", "result": "已有任务运行"},
-            last_prune_items=[],
-            last_prune_count=0,
-            last_prune_mode="",
-            last_prune_status="",
-            last_prune_message="",
-            last_prune_at="",
-        )
+        try:
+            _spawn_drama_background_thread(
+                _execute_drama_calendar_run,
+                args=(app_mod, copy.deepcopy(effective_cfg)),
+                kwargs={"dry_run": dry_run, "trigger": "manual"},
+                name=f"drama-manual-{'preview' if dry_run else 'apply'}",
+            )
+        except Exception as exc:
+            app_mod._set_drama_scheduler_state(
+                running=False,
+                last_status="error",
+                last_message=f"启动{run_label}任务失败：{exc}",
+            )
+            flash(f"启动{run_label}任务失败：{exc}", "error")
+            return False
+
+    if dry_run:
+        flash("已提交后台预览任务（不会修改配置），页面顶部状态卡和日志页将自动更新结果。", "info")
     else:
-        summary_out = " | ".join(output_lines[:4]) if output_lines else ""
-        summary_err = " | ".join(err_lines[:4]) if err_lines else "未知错误"
-        flash(f"追剧日历执行失败：{summary_out} {summary_err}".strip(), "error")
-        app_mod._set_drama_scheduler_state(
-            last_run_at=app_mod._format_scheduler_ts(time.time()),
-            last_status="error",
-            last_message=(summary_out + " " + summary_err).strip(),
-            last_summary=summary_items,
-            last_prune_items=[],
-            last_prune_count=0,
-            last_prune_mode="",
-            last_prune_status="",
-            last_prune_message="",
-            last_prune_at="",
-        )
+        flash("已提交后台写入任务，页面顶部状态卡和日志页将自动更新结果。", "info")
+    return True
 
 
 def register_drama_routes(flask_app, app_mod) -> None:
@@ -530,18 +844,29 @@ def register_drama_routes(flask_app, app_mod) -> None:
             action = (action_values[-1] if action_values else request.form.get("action") or "").strip()
 
             if action == "update_drama_calendar_settings":
-                drama = _drama_cfg_from_form(app_mod, config.get("drama_calendar", {}))
+                old_drama = config.get("drama_calendar", {}) if isinstance(config.get("drama_calendar"), dict) else {}
+                old_path_prefixes = str(((old_drama.get("emby_gap_fill") or {})).get("path_prefixes") or "").strip()
+                drama = _drama_cfg_from_form(app_mod, old_drama)
                 config["drama_calendar"] = drama
                 app_mod.save_config(config)
                 app_mod._ensure_drama_scheduler_started()
                 app_mod._ensure_emby_gap_fill_scheduler_started()
+                new_emby_cfg = drama.get("emby_gap_fill") or {}
+                new_path_prefixes = str(new_emby_cfg.get("path_prefixes") or "").strip()
+                drive_tip = ""
+                if new_path_prefixes != old_path_prefixes and new_emby_cfg.get("base_url") and new_emby_cfg.get("api_key"):
+                    try:
+                        app_mod._queue_emby_badge_refresh_all(force=True)
+                        drive_tip = "；入库统计网盘已变更，已触发 Emby 角标重算"
+                    except Exception:
+                        pass
                 auto_tip = "已开启" if bool(drama.get("auto_sync_enabled")) else "未开启"
                 plan_tip = (
                     f"Cron: {drama.get('auto_sync_cron_expr')}"
                     if drama.get("auto_sync_cron_expr")
                     else f"间隔 {int(drama.get('auto_sync_interval_minutes', 60) or 60)} 分钟"
                 )
-                flash(f"追剧日历配置已保存。自动抓取：{auto_tip}（{plan_tip}）", "success")
+                flash(f"追剧日历配置已保存。自动抓取：{auto_tip}（{plan_tip}）{drive_tip}", "success")
             elif action == "add_custom_tv_category":
                 early_resp = _handle_add_custom_tv_category(app_mod, config)
                 if early_resp is not None:
@@ -576,6 +901,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
 
         env_edit_sources, env_edit_errors = app_mod._build_tv_filters_edit_view()
         drama_library_merged = app_mod._build_drama_library_merged_view()
+        emby_drive_scope = _build_emby_drive_scope_view(app_mod, config.get("drama_calendar") or {})
         return render_template(
             "drama_calendar.html",
             config=config,
@@ -583,6 +909,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
             env_edit_sources=env_edit_sources,
             env_edit_errors=env_edit_errors,
             drama_library_merged=drama_library_merged,
+            emby_drive_scope=emby_drive_scope,
         )
 
     @flask_app.route("/api/drama_calendar/subscriptions")
@@ -600,10 +927,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
             if norm:
                 mp_by_title.setdefault(norm, card)
         items = []
-        try:
-            remove_days = int(drama_cfg.get("remove_finished_after_days", -1) or -1)
-        except Exception:
-            remove_days = -1
+        remove_days = app_mod._drama_cfg_int(drama_cfg, "remove_finished_after_days", -1)
         now_ts = time.time()
         for it in merged["items"]:
             media_type = it.get("media_type") or ""
@@ -664,10 +988,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
                     json.dumps([_emby_base, _emby_key, _emby_cfg.get("user_id"), _emby_cfg.get("path_prefixes") or ""]).encode()
                 ).hexdigest()
                 for it in items:
-                    _ck = ("emby-library", _emby_sig, app_mod.drama_subscriptions.library_key(it))
-                    _cached = app_mod._cache_get(
-                        app_mod._DRAMA_SUBSCRIPTIONS_CACHE, app_mod._DRAMA_SUBSCRIPTIONS_CACHE_LOCK, _ck, 300
-                    )
+                    _cached = _lookup_emby_library_cache(app_mod, _emby_sig, it)
                     if _cached is not None:
                         it["library"] = _cached
         except Exception:
@@ -743,10 +1064,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
         app_mod._load_drama_poster_disk_cache()
         for item in cleaned:
             key = app_mod.drama_subscriptions.library_key(item)
-            cache_key = ("emby-library", signature, key)
-            cached = app_mod._cache_get(
-                app_mod._DRAMA_SUBSCRIPTIONS_CACHE, app_mod._DRAMA_SUBSCRIPTIONS_CACHE_LOCK, cache_key, 300
-            )
+            cached = _lookup_emby_library_cache(app_mod, signature, item)
             if cached is not None:
                 states[key] = cached
             else:
@@ -904,6 +1222,113 @@ def register_drama_routes(flask_app, app_mod) -> None:
         app_mod._cache_set(app_mod._DRAMA_MISC_CACHE, app_mod._DRAMA_MISC_CACHE_LOCK, cache_key, candidates, max_items=256, ttl=3600)
         return jsonify(success=True, results=candidates)
 
+    @flask_app.route("/api/drama_calendar/run_status")
+    @app_mod.login_required
+    def drama_calendar_run_status():
+        return jsonify(success=True, state=app_mod.get_drama_scheduler_state())
+
+    @flask_app.route("/api/drama_calendar/refresh_emby_badges", methods=["POST"])
+    @app_mod.login_required
+    def drama_subscription_refresh_badges():
+        config = app_mod.load_config()
+        emby_cfg = (config.get("drama_calendar") or {}).get("emby_gap_fill") or {}
+        base_url = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+        api_key = str(emby_cfg.get("api_key") or "").strip()
+        if not base_url or not api_key:
+            return jsonify(success=False, message="Emby 未配置，请先在 Emby 管理页填写地址与 API Key"), 400
+        queued = app_mod._queue_emby_badge_refresh_all(force=True)
+        return jsonify(
+            success=True,
+            queued=int(queued or 0),
+            message=f"已提交 {queued} 条 Emby 入库角标刷新任务，稍后自动更新" if queued else "当前无待刷新条目或刷新任务已在队列中",
+        )
+
+    @flask_app.route("/api/drama_calendar/emby_path_scope", methods=["POST"])
+    @app_mod.login_required
+    def drama_calendar_emby_path_scope():
+        """快捷切换 Emby 入库统计网盘（统一写入 emby_gap_fill.path_prefixes）。"""
+        payload = request.get_json(silent=True) or {}
+        mode = str(payload.get("mode") or "").strip().lower()
+        label = str(payload.get("label") or "").strip()
+        raw_prefixes = str(payload.get("path_prefixes") or "").strip()
+        if mode not in ("all", "preset", "custom"):
+            return jsonify(success=False, message="不支持的网盘筛选模式"), 400
+
+        config = app_mod.load_config()
+        drama_cfg = config.setdefault("drama_calendar", {})
+        emby_cfg = drama_cfg.setdefault("emby_gap_fill", {})
+        rules = app_mod._normalize_emby_duplicate_source_rules(
+            emby_cfg.get("duplicate_source_rules"),
+            use_defaults=True,
+        )
+
+        if mode == "all":
+            new_prefixes = ""
+        elif mode == "preset":
+            raw_labels = payload.get("labels")
+            requested_labels: list[str] = []
+            seen_req: set[str] = set()
+            if isinstance(raw_labels, list):
+                for item in raw_labels:
+                    cleaned = str(item or "").strip()
+                    if cleaned and cleaned not in seen_req:
+                        seen_req.add(cleaned)
+                        requested_labels.append(cleaned)
+            elif label:
+                requested_labels.append(label)
+
+            if not requested_labels:
+                new_prefixes = ""
+            else:
+                rule_map = {
+                    str(r.get("label") or "").strip(): str(r.get("path") or "").strip()
+                    for r in rules
+                    if isinstance(r, dict) and str(r.get("label") or "").strip()
+                }
+                selected_paths: list[str] = []
+                seen_norm_paths: set[str] = set()
+                for req_label in requested_labels:
+                    matched_path = rule_map.get(req_label, "")
+                    if not matched_path:
+                        return jsonify(success=False, message=f"未找到网盘规则：{req_label}"), 400
+                    norm_path = _normalize_drive_prefix(matched_path)
+                    if norm_path and norm_path not in seen_norm_paths:
+                        seen_norm_paths.add(norm_path)
+                        selected_paths.append(matched_path)
+                new_prefixes = ", ".join(selected_paths)
+        else:
+            new_prefixes = raw_prefixes
+
+        emby_cfg["path_prefixes"] = new_prefixes
+        app_mod.save_config(config)
+        with app_mod._WATCH_CALENDAR_CACHE_LOCK:
+            app_mod._WATCH_CALENDAR_CACHE.clear()
+        scope = _build_emby_drive_scope_view(app_mod, drama_cfg)
+        app_mod._append_drama_calendar_log([
+            f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][DRIVE-SCOPE] 已切换入库统计网盘: {scope['active_label']} ({new_prefixes or '不过滤'})"
+        ])
+
+        emby_base = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+        emby_key = str(emby_cfg.get("api_key") or "").strip()
+        queued = 0
+        if emby_base and emby_key:
+            queued = int(app_mod._queue_emby_badge_refresh_all(force=True) or 0)
+            msg = (
+                f"已切换为「{scope['active_label']}」，已提交 {queued} 条角标重算任务（同步生效于订阅核对与查漏补缺）"
+                if queued
+                else f"已切换为「{scope['active_label']}」，稍后随刷新更新（同步生效于订阅核对与查漏补缺）"
+            )
+        else:
+            msg = f"已保存为「{scope['active_label']}」（Emby 尚未配置，配置后自动生效）"
+
+        return jsonify(
+            success=True,
+            path_prefixes=new_prefixes,
+            scope=scope,
+            queued=queued,
+            message=msg,
+        )
+
     @flask_app.route("/api/drama_calendar/manual_add", methods=["POST"])
     @app_mod.login_required
     def drama_subscription_manual_add():
@@ -915,6 +1340,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
         year = str(payload.get("year") or "").strip()
         year = year if re.fullmatch(r"\d{4}", year) else ""
         category = str(payload.get("category") or "").strip()
+        poster = app_mod.drama_subscriptions.tmdb_poster(payload.get("poster"))
         if not category and media_type == "movie":
             category = "movie"
         if not title:
@@ -934,20 +1360,53 @@ def register_drama_routes(flask_app, app_mod) -> None:
         )
         if item is None:
             return jsonify(success=False, message=f"「{title}」在黑名单里，请先在黑名单面板恢复后再添加"), 409
+        if poster and not item.get("poster"):
+            item["poster"] = poster
         if not app_mod.drama_library.save_library(data, app_mod.DRAMA_LIBRARY_FILE):
             return jsonify(success=False, message="写入 drama_library.json 失败"), 500
         app_mod._append_drama_calendar_log([
             f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] [DRAMA][MANUAL-ADD] {'新增' if created else '更新'}「{item.get('title')}」tmdbid={item.get('tmdbid')}"
         ])
         if created:
+            cfg_now = app_mod.load_config()
+            drama_cfg_now = (cfg_now.get("drama_calendar") or {}) if isinstance(cfg_now, dict) else {}
             try:
                 threading.Thread(
                     target=app_mod._sync_added_titles_to_moviepilot,
-                    args=([str(item.get("title") or "")], (app_mod.load_config().get("drama_calendar") or {})),
+                    args=([str(item.get("title") or "")], drama_cfg_now),
                     kwargs={"trigger": "manual-add"},
                     daemon=True,
                     name="drama-manual-add-mp-sync",
                 ).start()
+            except Exception:
+                pass
+            try:
+                emby_cfg = drama_cfg_now.get("emby_gap_fill") or {}
+                emby_base = str(emby_cfg.get("base_url") or "").strip().rstrip("/")
+                emby_key = str(emby_cfg.get("api_key") or "").strip()
+                if emby_base and emby_key:
+                    emby_sig = hashlib.sha256(
+                        json.dumps([emby_base, emby_key, emby_cfg.get("user_id"), emby_cfg.get("path_prefixes") or ""]).encode()
+                    ).hexdigest()
+                    item_kind = item.get("media_type") or ("movie" if item.get("category") == "movie" else "tv")
+                    entry_item = {
+                        "media_type": item_kind,
+                        "tmdb_id": app_mod.drama_subscriptions.positive_int(item.get("tmdbid")),
+                        "season": 0,
+                        "total_episode": 0,
+                        "title": str(item.get("title") or ""),
+                    }
+                    lib_key = app_mod.drama_subscriptions.library_key(entry_item)
+                    cache_key = ("emby-library", emby_sig, lib_key)
+                    app_mod._queue_emby_status_prefetch(
+                        emby_base,
+                        emby_key,
+                        str(emby_cfg.get("user_id") or ""),
+                        [(entry_item, lib_key, cache_key)],
+                        force=True,
+                        tmdb_api_key=str(drama_cfg_now.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip(),
+                        tmdb_language=str(drama_cfg_now.get("tmdb_language") or "zh-CN"),
+                    )
             except Exception:
                 pass
         return jsonify(
@@ -958,6 +1417,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
                 "tmdb_id": item.get("tmdbid") or 0,
                 "media_type": item.get("media_type") or "",
                 "year": item.get("year") or "",
+                "poster": item.get("poster") or "",
             },
             message=f"「{item.get('title')}」已加入名单" if created else f"「{item.get('title')}」已在名单，已补充信息",
         )

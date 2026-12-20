@@ -104,15 +104,18 @@ def apply_self_service_form(app_mod, config: dict) -> None:
     )
     open_api_rate_limit_raw = (request.form.get("self_service_open_api_rate_limit_per_minute") or "").strip()
     open_api_no_site_fallback_raw = request.form.get("self_service_open_api_no_site_fallback")
-    if open_api_no_site_fallback_raw is None:
-        open_api_no_site_fallback = bool(config.get("self_service_open_api_no_site_fallback", True))
-    else:
-        open_api_no_site_fallback = str(open_api_no_site_fallback_raw).strip().lower() in (
+    if (
+        "self_service_open_api_no_site_fallback_present" in request.form
+        or open_api_no_site_fallback_raw is not None
+    ):
+        open_api_no_site_fallback = str(open_api_no_site_fallback_raw or "").strip().lower() in (
             "1",
             "true",
             "on",
             "yes",
         )
+    else:
+        open_api_no_site_fallback = bool(config.get("self_service_open_api_no_site_fallback", True))
     try:
         max_results = int(max_results_raw) if max_results_raw != "" else 5
     except Exception:
@@ -189,11 +192,18 @@ def apply_115_form(app_mod, config: dict) -> None:
     jav_rename_interval_minutes = max(1, min(jav_rename_interval_minutes, 60 * 24 * 30))
 
     jav_min_age_raw = (request.form.get("jav_rename_115_min_age_seconds") or "").strip()
+    raw_existing_min_age = config.get("115_jav_rename_min_age_seconds")
     try:
-        jav_rename_min_age_seconds = int(jav_min_age_raw or 120)
+        fallback_min_age = (
+            120 if raw_existing_min_age is None or str(raw_existing_min_age).strip() == "" else int(raw_existing_min_age)
+        )
+    except (TypeError, ValueError):
+        fallback_min_age = 120
+    try:
+        jav_rename_min_age_seconds = int(jav_min_age_raw) if jav_min_age_raw != "" else fallback_min_age
     except Exception:
-        jav_rename_min_age_seconds = 120
-        flash("115 番号改名最小文件年龄无效，已回退为 120 秒。", "warning")
+        jav_rename_min_age_seconds = fallback_min_age
+        flash("115 番号改名最小文件年龄无效，已回退为原值。", "warning")
     jav_rename_min_age_seconds = max(0, min(jav_rename_min_age_seconds, 86400))
 
     app_mod._set_115_cookie(config, cookie_115)

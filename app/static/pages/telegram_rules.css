@@ -279,6 +279,18 @@
         font-weight: 700;
     }
 
+    .tg-rules-accent-primary {
+        --metric-accent: #496b86;
+    }
+
+    .tg-rules-accent-teal {
+        --metric-accent: #0d9488;
+    }
+
+    .tg-rules-accent-orange {
+        --metric-accent: #ea580c;
+    }
+
     @media (max-width: 991.98px) {
         .tg-rules-grid {
             grid-template-columns: 1fr;

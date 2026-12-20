@@ -48,6 +48,22 @@ def _drama_sources_csv(raw_sources) -> str:
     return ','.join(_normalize_drama_sources(raw_sources))
 
 
+def _drama_cfg_int(cfg, key: str, default: int, *, min_value=None, max_value=None) -> int:
+    """Safely read an integer from config without swallowing explicit 0 via ``or``."""
+    raw_value = cfg.get(key) if isinstance(cfg, dict) and key in cfg else None
+    if raw_value is None or str(raw_value).strip() == "":
+        raw_value = default
+    try:
+        value = int(str(raw_value).strip())
+    except Exception:
+        value = int(default)
+    if min_value is not None:
+        value = max(min_value, value)
+    if max_value is not None:
+        value = min(max_value, value)
+    return value
+
+
 def _parse_drama_form_int(form, field_name: str, current_value, default_value: int, min_value=None, max_value=None) -> int:
     raw_value = form.get(field_name) if field_name in form else current_value
     if raw_value is None or str(raw_value).strip() == "":
@@ -1361,8 +1377,8 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             tmdb_language=(drama_cfg.get('tmdb_language') or 'zh-CN').strip() or 'zh-CN',
             tmdb_region=(drama_cfg.get('tmdb_region') or 'CN').strip() or 'CN',
             tmdb_timeout=8,
-            tmdb_year_tolerance=max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2)),
-            tmdb_min_score=max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70)),
+            tmdb_year_tolerance=_drama_cfg_int(drama_cfg, 'tmdb_year_tolerance', 2, min_value=0),
+            tmdb_min_score=_drama_cfg_int(drama_cfg, 'tmdb_min_score', 70, min_value=1),
             all_seasons=True,
             emby_base_url=str(emby_cfg.get('base_url') or ''),
             emby_api_key=str(emby_cfg.get('api_key') or ''),
@@ -1425,7 +1441,7 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
             guard_cache_file = getattr(drama_env, 'DEFAULT_TMDB_CACHE_FILE',
                                        os.path.join(_app().CONFIG_DIR, 'tmdb_tv_status_cache.json'))
             guard_tmdb_cache = drama_env._load_tmdb_cache(guard_cache_file)
-            guard_stale_days = int(drama_cfg.get('stale_finished_days', 14) or 14)
+            guard_stale_days = _drama_cfg_int(drama_cfg, 'stale_finished_days', 14, min_value=0)
 
             def guard_finish_checker(title, _item=None):
                 try:
@@ -1438,9 +1454,9 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
                         cache=guard_tmdb_cache,
                         cache_ttl_hours=24,
                         reference_year=None,
-                        year_tolerance=max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2)),
-                        min_confidence_score=max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70)),
-                        stale_finished_days=max(0, guard_stale_days),
+                        year_tolerance=_drama_cfg_int(drama_cfg, 'tmdb_year_tolerance', 2, min_value=0),
+                        min_confidence_score=_drama_cfg_int(drama_cfg, 'tmdb_min_score', 70, min_value=1),
+                        stale_finished_days=guard_stale_days,
                     )
                 except Exception:
                     return False
@@ -1648,8 +1664,8 @@ def _estimate_drama_run_timeout(drama_cfg: dict) -> int:
     source_count = 7 if 'all' in sources else len(sources)
     finish_mode = str(drama_cfg.get('finish_detect_mode') or 'hybrid').strip().lower()
     has_tmdb_key = bool((drama_cfg.get('tmdb_api_key') or os.environ.get('TMDB_API_KEY') or '').strip())
-    remove_finished_days = int(drama_cfg.get('remove_finished_after_days', -1) or -1)
-    remove_movie_days = int(drama_cfg.get('remove_movie_premiere_after_days', 365) if drama_cfg.get('remove_movie_premiere_after_days', 365) is not None else 365)
+    remove_finished_days = _drama_cfg_int(drama_cfg, 'remove_finished_after_days', -1)
+    remove_movie_days = _drama_cfg_int(drama_cfg, 'remove_movie_premiere_after_days', 365)
 
     timeout_seconds = 180
     if source_count >= 3:
@@ -1679,6 +1695,8 @@ def _summarize_drama_output_lines(lines, *, prefer_write: bool = False, max_part
         return ''
 
     priority_markers = [
+        '[INFO] 已写入追剧总名单:',
+        '[DRY-RUN] 将写入追剧总名单:',
         '[OK] 已写入',
         '[INFO] 提取剧名数:',
         '[INFO] 已移除完结剧:',
@@ -1691,7 +1709,14 @@ def _summarize_drama_output_lines(lines, *, prefer_write: bool = False, max_part
         '[INFO] 来源链接:',
     ]
     if prefer_write:
-        priority_markers = ['[OK] 已写入', '[INFO] 本次无新增剧名可写入'] + [m for m in priority_markers if m not in ('[OK] 已写入', '[INFO] 本次无新增剧名可写入')]
+        priority_markers = [
+            '[INFO] 已写入追剧总名单:',
+            '[OK] 已写入',
+            '[INFO] 本次无新增剧名可写入',
+        ] + [
+            m for m in priority_markers
+            if m not in ('[INFO] 已写入追剧总名单:', '[OK] 已写入', '[INFO] 本次无新增剧名可写入')
+        ]
 
     picked: List[str] = []
     seen: Set[str] = set()
@@ -1747,7 +1772,27 @@ def _build_drama_summary_items(output_lines, err_lines, *, ok: bool, dry_run: bo
     skipped_existing = _extract_drama_count(lines, '[INFO] 已跳过历史已监控剧名:')
 
     if ok:
-        if any('[OK] 已写入' in line for line in lines):
+        library_write_line = next((line for line in lines if '[INFO] 已写入追剧总名单:' in line), '')
+        if library_write_line:
+            stats_match = re.search(r'[（(]([^）)]+)[）)]', library_write_line)
+            if stats_match:
+                stats_text = stats_match.group(1)
+                add_m = re.search(r'新增\s*(\d+)', stats_text)
+                rem_m = re.search(r'移除\s*(\d+)', stats_text)
+                tot_m = re.search(r'总计\s*(\d+)', stats_text)
+                stat_parts = []
+                if add_m:
+                    stat_parts.append(f'新增 {add_m.group(1)}')
+                if rem_m:
+                    stat_parts.append(f'移除 {rem_m.group(1)}')
+                if tot_m:
+                    stat_parts.append(f'共 {tot_m.group(1)}')
+                result_text = f"已写入总名单（{' / '.join(stat_parts)}）" if stat_parts else '已写入追剧总名单'
+            else:
+                result_text = '已写入追剧总名单'
+        elif dry_run and any('[DRY-RUN] 将写入追剧总名单:' in line for line in lines):
+            result_text = '预览完成（未写入）'
+        elif any('[OK] 已写入' in line for line in lines):
             env_write_count = sum(1 for line in lines if '[OK] 已写入' in line)
             result_text = f'已写入 {env_write_count} 个 .env'
         elif any('本次无新增剧名可写入' in line for line in lines):
@@ -1806,10 +1851,7 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         "items": [],
     }
 
-    try:
-        remove_days = int(drama_cfg.get('remove_finished_after_days', -1) or -1)
-    except Exception:
-        remove_days = -1
+    remove_days = _drama_cfg_int(drama_cfg, 'remove_finished_after_days', -1)
     if remove_days < 0:
         result["message"] = "remove_finished_after_days disabled"
         return result
@@ -1825,16 +1867,28 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         return result
 
     data = _app().drama_library.load_library(_app().DRAMA_LIBRARY_FILE)
+
+    def _is_prune_candidate(item: dict) -> bool:
+        if not isinstance(item, dict):
+            return False
+        media_type = item.get('media_type') or ('movie' if item.get('category') == 'movie' else 'tv')
+        if media_type == 'movie':
+            return False
+        if item.get('from_list'):
+            return False
+        sources = [str(s or '').strip() for s in (item.get('sources') or []) if str(s or '').strip()]
+        if 'manual' in sources:
+            return False
+        return True
+
     # 电影不参与剧集完结判定：TMDB search/tv 撞完结剧集会误判「完结 N 天」，
     # 电影的生命周期由首映/上线超期规则负责。
-    # from_list 条目（自定义源「TMDB 命名格式」清单）同样跳过：清单是主人维护的
-    # 权威名单，多为待播续集/翻拍，按标题判完结会撞到同名老剧，清掉后下一轮
-    # 调度又被清单加回来，形成「清理→回签→订阅→再清理」抖动。
+    # from_list 条目（自定义源清单）与 manual 条目（手动订阅）同样跳过，
+    # 避免撞到同名老剧被误删或形成清理->回加抖动。
     unique_titles = [
         str(item.get('title') or '').strip()
         for item in _app().drama_library.active_items(data)
-        if (item.get('media_type') or ('movie' if item.get('category') == 'movie' else 'tv')) != 'movie'
-        and not item.get('from_list')
+        if _is_prune_candidate(item)
     ]
     unique_titles = [t for t in unique_titles if t]
 
@@ -1852,14 +1906,9 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
 
     tmdb_language = (drama_cfg.get('tmdb_language') or 'zh-CN').strip() or 'zh-CN'
     tmdb_region = (drama_cfg.get('tmdb_region') or 'CN').strip() or 'CN'
-    try:
-        tmdb_year_tolerance = max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2))
-    except Exception:
-        tmdb_year_tolerance = 2
-    try:
-        tmdb_min_score = max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70))
-    except Exception:
-        tmdb_min_score = 70
+    tmdb_year_tolerance = _drama_cfg_int(drama_cfg, 'tmdb_year_tolerance', 2, min_value=0)
+    tmdb_min_score = _drama_cfg_int(drama_cfg, 'tmdb_min_score', 70, min_value=1)
+    stale_finished_days = _drama_cfg_int(drama_cfg, 'stale_finished_days', 14, min_value=0)
 
     tmdb_cache_file = getattr(drama_env, 'DEFAULT_TMDB_CACHE_FILE', os.path.join(_app().CONFIG_DIR, 'tmdb_tv_status_cache.json'))
     tmdb_cache = drama_env._load_tmdb_cache(tmdb_cache_file)
@@ -1879,6 +1928,7 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         tmdb_min_score=tmdb_min_score,
         tmdb_marked_finished_titles=tmdb_marked,
         tmdb_max_workers=getattr(drama_env, 'TMDB_MAX_WORKERS_DEFAULT', 6),
+        tmdb_stale_finished_days=stale_finished_days,
     )
 
     if cache_dirty and not dry_run:
@@ -1900,7 +1950,26 @@ def _prune_tv_filters_finished_titles(drama_cfg: dict, trigger: str = 'scheduler
         return result
 
     removed_titles_list = [title for title, _days in removed]
-    removed_items = _app().drama_library.remove_items(data, titles=removed_titles_list)
+    removed_norms = {
+        _app().drama_library.normalize_title(title)
+        for title in removed_titles_list
+        if _app().drama_library.normalize_title(title)
+    }
+    removed_items = []
+    kept_items = []
+    for item in data.get('items') or []:
+        if not _is_prune_candidate(item):
+            kept_items.append(item)
+            continue
+        item_norms = {_app().drama_library.normalize_title(item.get('title'))}
+        for alias in item.get('aliases') or []:
+            item_norms.add(_app().drama_library.normalize_title(alias))
+        item_norms.discard('')
+        if item_norms & removed_norms:
+            removed_items.append(item)
+        else:
+            kept_items.append(item)
+    data['items'] = kept_items
     if not removed_items:
         result["status"] = "no_change"
         return result
@@ -1954,7 +2023,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         ])
         return False, '', _app().DRAMA_RUN_BUSY_MESSAGE
 
-    _reset_drama_calendar_log()
+    # 保留历史日志与同步记录，不再清空整个 drama_calendar.log；体积由 _append_drama_calendar_log 自动裁剪。
     calendar_blacklist_keywords = _app()._compose_calendar_blacklist_keywords(
         drama_cfg.get('calendar_blacklist_keywords') or '',
         exclude_short_drama=bool(drama_cfg.get('exclude_short_drama', True)),
@@ -2002,10 +2071,10 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         '--douban-variety-blacklist-keywords', (drama_cfg.get('douban_variety_blacklist_keywords') or '').strip(),
         '--douban-animation-whitelist-keywords', (drama_cfg.get('douban_animation_whitelist_keywords') or '').strip(),
         '--douban-animation-blacklist-keywords', (drama_cfg.get('douban_animation_blacklist_keywords') or '').strip(),
-        '--remove-movie-premiere-after-days', str(int(drama_cfg.get('remove_movie_premiere_after_days', 365) if drama_cfg.get('remove_movie_premiere_after_days', 365) is not None else 365)),
-        '--remove-web-movie-after-days', str(int(drama_cfg.get('remove_web_movie_after_days', -1) if drama_cfg.get('remove_web_movie_after_days', -1) is not None else -1)),
-        '--remove-finished-after-days', str(int(drama_cfg.get('remove_finished_after_days', -1) if drama_cfg.get('remove_finished_after_days', -1) is not None else -1)),
-        '--stale-finished-days', str(int(drama_cfg.get('stale_finished_days', 14) if drama_cfg.get('stale_finished_days', 14) is not None else 14)),
+        '--remove-movie-premiere-after-days', str(_drama_cfg_int(drama_cfg, 'remove_movie_premiere_after_days', 365)),
+        '--remove-web-movie-after-days', str(_drama_cfg_int(drama_cfg, 'remove_web_movie_after_days', -1)),
+        '--remove-finished-after-days', str(_drama_cfg_int(drama_cfg, 'remove_finished_after_days', -1)),
+        '--stale-finished-days', str(_drama_cfg_int(drama_cfg, 'stale_finished_days', 14, min_value=0)),
         '--finish-detect-mode', (drama_cfg.get('finish_detect_mode') or 'hybrid').strip(),
         '--line-keywords', (drama_cfg.get('line_keywords') or '上线,开播').strip(),
         '--title-alias-map', (drama_cfg.get('title_alias_map') or '').strip(),
@@ -2019,11 +2088,8 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
     tmdb_language = (drama_cfg.get('tmdb_language') or 'zh-CN').strip() or 'zh-CN'
     tmdb_region = (drama_cfg.get('tmdb_region') or 'CN').strip() or 'CN'
     # 电影匹配允许显式要求同年，不能把 0 当成缺省值。
-    tmdb_year_tolerance = _parse_drama_form_int(drama_cfg, 'tmdb_year_tolerance', 2, 2, min_value=0)
-    try:
-        tmdb_min_score = max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70))
-    except Exception:
-        tmdb_min_score = 70
+    tmdb_year_tolerance = _drama_cfg_int(drama_cfg, 'tmdb_year_tolerance', 2, min_value=0)
+    tmdb_min_score = _drama_cfg_int(drama_cfg, 'tmdb_min_score', 70, min_value=1)
     cmd.extend(['--tmdb-language', tmdb_language, '--tmdb-region', tmdb_region])
     cmd.extend(['--tmdb-year-tolerance', str(tmdb_year_tolerance), '--tmdb-min-score', str(tmdb_min_score)])
 
@@ -2039,10 +2105,7 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
         or os.environ.get('MOVIEPILOT_API_TOKEN')
         or ''
     ).strip()
-    try:
-        moviepilot_timeout = max(3, min(120, int(moviepilot_sync_cfg.get('timeout_seconds', 15) or 15)))
-    except Exception:
-        moviepilot_timeout = 15
+    moviepilot_timeout = _drama_cfg_int(moviepilot_sync_cfg, 'timeout_seconds', 15, min_value=3, max_value=120)
 
     # mp_ranking 来源需要 MoviePilot 地址/token，但独立于「订阅同步」开关
     _selected_sources = _normalize_drama_sources(drama_cfg.get('source'))
@@ -2050,14 +2113,8 @@ def _run_drama_calendar_update(drama_cfg: dict, dry_run: bool = True, trigger: s
     _want_mp_connection = moviepilot_enabled or (_want_mp_ranking and moviepilot_base_url and moviepilot_api_token)
 
     if _want_mp_ranking:
-        try:
-            _mp_min_year = max(0, int(drama_cfg.get('mp_ranking_min_year', 0) or 0))
-        except Exception:
-            _mp_min_year = 0
-        try:
-            _mp_ended_grace = max(0, int(drama_cfg.get('mp_ranking_ended_grace_days', 14) or 0))
-        except Exception:
-            _mp_ended_grace = 14
+        _mp_min_year = _drama_cfg_int(drama_cfg, 'mp_ranking_min_year', 0, min_value=0)
+        _mp_ended_grace = _drama_cfg_int(drama_cfg, 'mp_ranking_ended_grace_days', 14, min_value=0)
         cmd.extend(['--mp-ranking-min-year', str(_mp_min_year)])
         cmd.extend(['--mp-ranking-categories', str(drama_cfg.get('mp_ranking_categories') or '').strip()])
         cmd.extend(['--mp-ranking-regions', str(drama_cfg.get('mp_ranking_regions') or '').strip()])
@@ -2241,10 +2298,10 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         '--douban-variety-blacklist-keywords', (drama_cfg.get('douban_variety_blacklist_keywords') or '').strip(),
         '--douban-animation-whitelist-keywords', (drama_cfg.get('douban_animation_whitelist_keywords') or '').strip(),
         '--douban-animation-blacklist-keywords', (drama_cfg.get('douban_animation_blacklist_keywords') or '').strip(),
-        '--remove-movie-premiere-after-days', str(int(drama_cfg.get('remove_movie_premiere_after_days', 365) if drama_cfg.get('remove_movie_premiere_after_days', 365) is not None else 365)),
-        '--remove-web-movie-after-days', str(int(drama_cfg.get('remove_web_movie_after_days', -1) if drama_cfg.get('remove_web_movie_after_days', -1) is not None else -1)),
-        '--remove-finished-after-days', str(int(drama_cfg.get('remove_finished_after_days', -1) if drama_cfg.get('remove_finished_after_days', -1) is not None else -1)),
-        '--stale-finished-days', str(int(drama_cfg.get('stale_finished_days', 14) if drama_cfg.get('stale_finished_days', 14) is not None else 14)),
+        '--remove-movie-premiere-after-days', str(_drama_cfg_int(drama_cfg, 'remove_movie_premiere_after_days', 365)),
+        '--remove-web-movie-after-days', str(_drama_cfg_int(drama_cfg, 'remove_web_movie_after_days', -1)),
+        '--remove-finished-after-days', str(_drama_cfg_int(drama_cfg, 'remove_finished_after_days', -1)),
+        '--stale-finished-days', str(_drama_cfg_int(drama_cfg, 'stale_finished_days', 14, min_value=0)),
         '--finish-detect-mode', (drama_cfg.get('finish_detect_mode') or 'hybrid').strip(),
         '--line-keywords', (drama_cfg.get('line_keywords') or '上线,开播').strip(),
         '--title-alias-map', (drama_cfg.get('title_alias_map') or '').strip(),
@@ -2259,16 +2316,37 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
         cmd.extend(['--tmdb-api-key', tmdb_api_key])
     tmdb_language = (drama_cfg.get('tmdb_language') or 'zh-CN').strip() or 'zh-CN'
     tmdb_region = (drama_cfg.get('tmdb_region') or 'CN').strip() or 'CN'
-    try:
-        tmdb_year_tolerance = max(0, int(drama_cfg.get('tmdb_year_tolerance', 2) or 2))
-    except Exception:
-        tmdb_year_tolerance = 2
-    try:
-        tmdb_min_score = max(1, int(drama_cfg.get('tmdb_min_score', 70) or 70))
-    except Exception:
-        tmdb_min_score = 70
+    tmdb_year_tolerance = _drama_cfg_int(drama_cfg, 'tmdb_year_tolerance', 2, min_value=0)
+    tmdb_min_score = _drama_cfg_int(drama_cfg, 'tmdb_min_score', 70, min_value=1)
     cmd.extend(['--tmdb-language', tmdb_language, '--tmdb-region', tmdb_region])
     cmd.extend(['--tmdb-year-tolerance', str(tmdb_year_tolerance), '--tmdb-min-score', str(tmdb_min_score)])
+
+    moviepilot_sync_cfg = drama_cfg.get('moviepilot_sync') if isinstance(drama_cfg.get('moviepilot_sync'), dict) else {}
+    moviepilot_base_url = (
+        moviepilot_sync_cfg.get('base_url')
+        or os.environ.get('MOVIEPILOT_BASE_URL')
+        or ''
+    ).strip()
+    moviepilot_api_token = (
+        moviepilot_sync_cfg.get('api_token')
+        or os.environ.get('MOVIEPILOT_API_TOKEN')
+        or ''
+    ).strip()
+    moviepilot_timeout = _drama_cfg_int(moviepilot_sync_cfg, 'timeout_seconds', 15, min_value=3, max_value=120)
+    _selected_sources = _normalize_drama_sources(drama_cfg.get('source'))
+    if ('mp_ranking' in _selected_sources) or ('all' in _selected_sources):
+        _mp_min_year = _drama_cfg_int(drama_cfg, 'mp_ranking_min_year', 0, min_value=0)
+        _mp_ended_grace = _drama_cfg_int(drama_cfg, 'mp_ranking_ended_grace_days', 14, min_value=0)
+        cmd.extend(['--mp-ranking-min-year', str(_mp_min_year)])
+        cmd.extend(['--mp-ranking-categories', str(drama_cfg.get('mp_ranking_categories') or '').strip()])
+        cmd.extend(['--mp-ranking-regions', str(drama_cfg.get('mp_ranking_regions') or '').strip()])
+        cmd.extend(['--mp-ranking-air-statuses', str(drama_cfg.get('mp_ranking_air_statuses') or '').strip()])
+        cmd.extend(['--mp-ranking-ended-grace-days', str(_mp_ended_grace)])
+        if moviepilot_base_url:
+            cmd.extend(['--moviepilot-url', moviepilot_base_url])
+        if moviepilot_api_token:
+            cmd.extend(['--moviepilot-token', moviepilot_api_token])
+        cmd.extend(['--moviepilot-timeout', str(moviepilot_timeout)])
 
     post_url = (drama_cfg.get('post_url') or '').strip()
     if post_url:
@@ -2295,21 +2373,21 @@ def _run_drama_calendar_source_map(drama_cfg: dict) -> tuple:
             return False, {}, err_summary
         if not os.path.exists(dump_path):
             return False, {}, '未生成来源映射文件，请重试。'
-        try:
-            with open(dump_path, 'r', encoding='utf-8') as f:
-                data = json.load(f)
-            if not isinstance(data, dict):
-                return False, {}, '来源映射格式错误。'
-            return True, data, ''
-        finally:
-            try:
-                os.remove(dump_path)
-            except Exception:
-                pass
+        with open(dump_path, 'r', encoding='utf-8') as f:
+            data = json.load(f)
+        if not isinstance(data, dict):
+            return False, {}, '来源映射格式错误。'
+        return True, data, ''
     except _app().subprocess.TimeoutExpired:
         return False, {}, '执行超时，请检查网络连通性后重试。'
     except Exception as e:
         return False, {}, f'执行异常: {e}'
+    finally:
+        try:
+            if os.path.exists(dump_path):
+                os.remove(dump_path)
+        except Exception:
+            pass
 
 
 __all__ = [
@@ -2329,6 +2407,7 @@ __all__ = [
     "_decode_subprocess_output",
     "_default_tv_channel_filters",
     "_drama_calendar_log_cache_key",
+    "_drama_cfg_int",
     "_drama_linkage_cfg_from_form",
     "_drama_sources_csv",
     "_ensure_custom_tv_titles_kept",

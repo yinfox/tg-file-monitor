@@ -75,7 +75,11 @@ def _natural_sort_key(filename: str) -> list:
 
 def _handle_ext_update_monitor_settings(app_mod, config: dict) -> tuple[str, bool]:
     raw_limit = (request.form.get("startup_tv_whitelist_scan_limit") or "").strip()
-    fallback_limit = int(config.get("startup_tv_whitelist_scan_limit", 20) or 20)
+    raw_existing = config.get("startup_tv_whitelist_scan_limit", 20)
+    try:
+        fallback_limit = 20 if raw_existing is None or str(raw_existing).strip() == "" else int(raw_existing)
+    except (TypeError, ValueError):
+        fallback_limit = 20
     try:
         limit = int(raw_limit) if raw_limit != "" else fallback_limit
     except Exception:
@@ -89,7 +93,11 @@ def _handle_ext_update_monitor_settings(app_mod, config: dict) -> tuple[str, boo
 
 
 def _handle_ext_rename_local_files(app_mod) -> Optional[dict]:
-    directory = os.path.abspath(os.path.expanduser((request.form.get("rename_directory") or "").strip()))
+    raw_dir = (request.form.get("rename_directory") or "").strip()
+    if not raw_dir:
+        flash("请先选择或填写本地目录。", "error")
+        return None
+    directory = os.path.abspath(os.path.expanduser(raw_dir))
     pattern = request.form.get("rename_pattern") or ""
     replacement = request.form.get("rename_replacement") or ""
     rename_mode = request.form.get("rename_mode") or "regex"
@@ -134,7 +142,10 @@ def _handle_ext_rename_local_files(app_mod) -> Optional[dict]:
 
 
 def _handle_ext_rename_local_preview():
-    directory = os.path.abspath(os.path.expanduser((request.form.get("rename_directory") or "").strip()))
+    raw_dir = (request.form.get("rename_directory") or "").strip()
+    if not raw_dir:
+        return jsonify({"success": False, "message": "请先选择或填写本地目录。"}), 400
+    directory = os.path.abspath(os.path.expanduser(raw_dir))
     pattern = request.form.get("rename_pattern") or ""
     replacement = request.form.get("rename_replacement") or ""
     rename_mode = request.form.get("rename_mode") or "regex"
@@ -228,7 +239,10 @@ def _handle_ext_update_huangguo_short_drama(app_mod, config: dict) -> str:
         "incremental_only": request.form.get("huangguo_short_drama_incremental_only") == "on",
         "emby_compare_enabled": (
             request.form.get("huangguo_short_drama_emby_compare_enabled") == "on"
-            if "huangguo_short_drama_emby_compare_enabled" in request.form
+            if (
+                "huangguo_short_drama_emby_compare_present" in request.form
+                or "huangguo_short_drama_emby_compare_enabled" in request.form
+            )
             else current_cfg.get("emby_compare_enabled", True)
         ),
         "emby_library_ids": (
@@ -350,18 +364,12 @@ def _handle_ext_update_115(app_mod, config: dict) -> tuple[str, bool]:
 
 
 def _handle_ext_update_download_risk_control(app_mod, config: dict) -> tuple[str, bool]:
-    return "section-risk", apply_download_risk_control_form(app_mod, config)
+    # 下载风控仅由 telegram_monitor.py 消费且每 5 秒热加载，无需重启 file_monitor
+    apply_download_risk_control_form(app_mod, config)
+    return "section-risk", False
 
 
-def _render_avdb_page(
-    app_mod,
-    config: dict,
-    *,
-    search_keyword: str = "",
-    search_results: Optional[list] = None,
-):
-    avdb_cfg = app_mod.normalize_avdb_config(config.get("avdb") if isinstance(config, dict) else {})
-    persisted = app_mod.load_avdb_state(app_mod.AVDB_STATE_FILE)
+def _collect_avdb_state_metrics(avdb_cfg: dict, persisted: dict) -> dict:
     states = []
     task_states = persisted.get("tasks") if isinstance(persisted.get("tasks"), dict) else {}
     if task_states:
@@ -384,8 +392,75 @@ def _render_avdb_page(
                 history.append({**item, "task_name": task_name})
     history.sort(key=lambda item: str(item.get("at") or ""))
     history = list(reversed(history[-100:]))
+    return {
+        "submitted_count": submitted_count,
+        "baseline_count": baseline_count,
+        "history": history,
+        "history_total": len(history),
+    }
+
+
+def _submit_avdb_manual_tid(app_mod, config: dict, current_cfg: dict, tid_raw, task_id: str) -> tuple[bool, int, str]:
+    try:
+        tid = int(str(tid_raw or "").strip())
+    except (TypeError, ValueError):
+        return False, 400, "无效的资源 TID，请传入正整数。"
+    if tid <= 0:
+        return False, 400, "无效的资源 TID，必须大于 0。"
+    if not current_cfg.get("base_url") or not current_cfg.get("api_key"):
+        return False, 400, "请先配置并保存 AVdb API 地址和 API Key。"
+    enabled_tasks = [task for task in current_cfg.get("tasks") or [] if task.get("enabled")]
+    selected_task = next((task for task in enabled_tasks if task.get("id") == task_id), None)
+    if selected_task is None:
+        return False, 400, "请先新增并启用一个下载任务。"
+    try:
+        client = app_mod.AvdbClient(
+            current_cfg.get("base_url"),
+            current_cfg.get("api_key"),
+            timeout=current_cfg.get("timeout_seconds"),
+            proxies=app_mod._build_requests_proxies(config, "service"),
+        )
+        client.manual_download(
+            tid,
+            selected_task.get("downloader"),
+            selected_task.get("save_path"),
+            selected_task.get("rename_rules"),
+            selected_task.get("traditional_to_simplified", True),
+        )
+        app_mod.append_avdb_log(
+            app_mod.AVDB_LOG_FILE,
+            [
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] trigger=manual-search "
+                f"task={selected_task.get('id') or '-'} tid={tid} status=success message=已提交下载"
+            ],
+        )
+        return True, 200, f"AVdb 资源 tid={tid} 已提交到任务“{selected_task.get('name') or '默认任务'}”的目录。"
+    except Exception as exc:
+        app_mod.append_avdb_log(
+            app_mod.AVDB_LOG_FILE,
+            [
+                f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] trigger=manual-search "
+                f"tid={tid} status=error message={str(exc).replace(chr(10), ' ')}"
+            ],
+        )
+        return False, 502, f"AVdb 手动提交失败：{exc}"
+
+
+def _render_avdb_page(
+    app_mod,
+    config: dict,
+    *,
+    search_keyword: str = "",
+    search_results: Optional[list] = None,
+):
+    avdb_cfg = app_mod.normalize_avdb_config(config.get("avdb") if isinstance(config, dict) else {})
+    persisted = app_mod.load_avdb_state(app_mod.AVDB_STATE_FILE)
+    metrics = _collect_avdb_state_metrics(avdb_cfg, persisted)
+    history = metrics["history"]
+    submitted_count = metrics["submitted_count"]
+    baseline_count = metrics["baseline_count"]
     history_per_page = 10
-    history_total = len(history)
+    history_total = metrics["history_total"]
     history_page_count = max(1, (history_total + history_per_page - 1) // history_per_page)
     try:
         history_page = int(request.args.get("history_page") or 1)
@@ -469,10 +544,25 @@ def _handle_avdb_save(app_mod, config: dict, current_cfg: dict):
     if invalid_date_task:
         flash(f"任务“{invalid_date_task.get('name')}”使用指定日期模式时必须配置起始日期。", "error")
         return redirect(url_for("avdb_page"))
+    for task in avdb_cfg.get("tasks") or []:
+        for rule in task.get("rename_rules") or []:
+            pattern = str(rule.get("pattern") or "")
+            if not pattern:
+                continue
+            try:
+                re.compile(pattern)
+            except re.error as exc:
+                flash(f"任务“{task.get('name')}”的重命名规则正则无效（{pattern}）：{exc}", "error")
+                return redirect(url_for("avdb_page"))
     config["avdb"] = avdb_cfg
     app_mod.save_config(config)
     if avdb_cfg.get("enabled"):
         app_mod.start_avdb_scheduler()
+    else:
+        state_updates = {"enabled": False, "next_run_at": "未启用"}
+        if not app_mod._AVDB_RUN_LOCK.locked():
+            state_updates["running"] = False
+        app_mod._set_avdb_scheduler_state(**state_updates)
     flash("AVdb 自动下载配置已保存。", "success")
     return redirect(url_for("avdb_page"))
 
@@ -587,12 +677,22 @@ def register_extension_routes(flask_app, app_mod) -> None:
                     password=(request.form.get("proxy_password") or "").strip(),
                 )
                 app_mod.save_config(config)
+                if proxy_scope == "telegram":
+                    restart_monitor = True
+                    if app_mod.get_bot_monitor_status() == "运行中":
+                        app_mod.stop_bot_monitor_process()
+                        app_mod.start_bot_monitor_process()
                 flash(f"{app_mod._proxy_scope_label(proxy_scope)}已更新！", "success")
             elif action == "clear_proxy":
                 anchor = "section-proxy"
                 proxy_scope = app_mod._normalize_proxy_scope(request.form.get("proxy_scope") or "service")
                 app_mod._clear_proxy_scope(config, proxy_scope)
                 app_mod.save_config(config)
+                if proxy_scope == "telegram":
+                    restart_monitor = True
+                    if app_mod.get_bot_monitor_status() == "运行中":
+                        app_mod.stop_bot_monitor_process()
+                        app_mod.start_bot_monitor_process()
                 flash(f"{app_mod._proxy_scope_label(proxy_scope)}已清除！", "info")
             elif action == "update_115":
                 anchor, restart_file_monitor = _handle_ext_update_115(app_mod, config)
@@ -611,12 +711,19 @@ def register_extension_routes(flask_app, app_mod) -> None:
                 app_mod.stop_monitor_process()
                 app_mod.start_monitor_process()
 
-            if restart_file_monitor and app_mod.get_file_monitor_status() == "运行中":
-                if app_mod._has_file_monitor_tasks(config):
-                    app_mod.stop_file_monitor_process()
+            if restart_file_monitor:
+                if app_mod.get_file_monitor_status() == "运行中":
+                    if app_mod._has_file_monitor_tasks(config):
+                        app_mod.stop_file_monitor_process()
+                        app_mod.start_file_monitor_process()
+                    else:
+                        app_mod.stop_file_monitor_process()
+                elif (
+                    action == "update_115"
+                    and (config.get("115_auto_cleanup_enabled") or config.get("115_jav_rename_enabled"))
+                    and app_mod._has_file_monitor_tasks(config)
+                ):
                     app_mod.start_file_monitor_process()
-                else:
-                    app_mod.stop_file_monitor_process()
 
             if action == "rename_local_files" and rename_result is not None:
                 return render_template(
@@ -706,6 +813,12 @@ def register_extension_routes(flask_app, app_mod) -> None:
             return redirect(url_for("avdb_page"))
 
         if action == "run":
+            if not current_cfg.get("base_url") or not current_cfg.get("api_key"):
+                flash("请先配置并保存 AVdb API 地址和 API Key。", "warning")
+                return redirect(url_for("avdb_page"))
+            if not any(task.get("enabled") for task in current_cfg.get("tasks") or []):
+                flash("请先新增并启用至少一个下载任务。", "warning")
+                return redirect(url_for("avdb_page"))
             if app_mod._start_avdb_background_task("manual"):
                 flash("AVdb 自动下载任务已在后台启动。", "success")
             else:
@@ -719,6 +832,9 @@ def register_extension_routes(flask_app, app_mod) -> None:
 
         if action == "search":
             keyword = (request.form.get("keyword") or "").strip()
+            if not keyword:
+                flash("请输入番号或关键词后再查询。", "warning")
+                return redirect(url_for("avdb_page"))
             try:
                 client = app_mod.AvdbClient(
                     current_cfg.get("base_url"),
@@ -741,47 +857,15 @@ def register_extension_routes(flask_app, app_mod) -> None:
                 return _render_avdb_page(app_mod, config, search_keyword=keyword, search_results=[])
 
         if action == "download_tid":
-            try:
-                tid = int(request.form.get("tid") or 0)
-                task_id = (request.form.get("task_id") or "").strip()
-                enabled_tasks = [task for task in current_cfg.get("tasks") or [] if task.get("enabled")]
-                selected_task = next((task for task in enabled_tasks if task.get("id") == task_id), None)
-                if selected_task is None:
-                    flash("请先新增并启用一个下载任务。", "warning")
-                    return redirect(url_for("avdb_page"))
-                client = app_mod.AvdbClient(
-                    current_cfg.get("base_url"),
-                    current_cfg.get("api_key"),
-                    timeout=current_cfg.get("timeout_seconds"),
-                    proxies=app_mod._build_requests_proxies(config, "service"),
-                )
-                client.manual_download(
-                    tid,
-                    selected_task.get("downloader"),
-                    selected_task.get("save_path"),
-                    selected_task.get("rename_rules"),
-                    selected_task.get("traditional_to_simplified", True),
-                )
-                app_mod.append_avdb_log(
-                    app_mod.AVDB_LOG_FILE,
-                    [
-                        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [INFO] trigger=manual-search "
-                        f"task={selected_task.get('id') or '-'} tid={tid} status=success message=已提交下载"
-                    ],
-                )
-                flash(
-                    f"AVdb 资源 tid={tid} 已提交到任务“{selected_task.get('name') or '默认任务'}”的目录。",
-                    "success",
-                )
-            except Exception as exc:
-                app_mod.append_avdb_log(
-                    app_mod.AVDB_LOG_FILE,
-                    [
-                        f"[{time.strftime('%Y-%m-%d %H:%M:%S')}] [ERROR] trigger=manual-search "
-                        f"tid={request.form.get('tid') or '-'} status=error message={str(exc).replace(chr(10), ' ')}"
-                    ],
-                )
-                flash(f"AVdb 手动提交失败：{exc}", "error")
+            ok, status_code, message = _submit_avdb_manual_tid(
+                app_mod,
+                config,
+                current_cfg,
+                request.form.get("tid"),
+                (request.form.get("task_id") or "").strip(),
+            )
+            category = "success" if ok else ("warning" if status_code == 400 else "error")
+            flash(message, category)
             return redirect(url_for("avdb_page"))
 
         flash("未知的 AVdb 操作。", "warning")
@@ -810,22 +894,78 @@ def register_extension_routes(flask_app, app_mod) -> None:
         except Exception as exc:
             return jsonify({"ok": False, "error": str(exc), "sections": []}), 502
 
+    @flask_app.route("/api/avdb/test", methods=["POST"])
+    @app_mod.login_required
+    def avdb_test_api():
+        config = app_mod.load_config()
+        current_cfg = app_mod.normalize_avdb_config(config.get("avdb") if isinstance(config, dict) else {})
+        payload = request.get_json(silent=True) or {}
+        base_url = str(payload.get("base_url") or current_cfg.get("base_url") or "").strip().rstrip("/")
+        clear_api_key = bool(payload.get("clear_api_key"))
+        api_key_input = str(payload.get("api_key") or "").strip()
+        api_key = "" if clear_api_key else (api_key_input or str(current_cfg.get("api_key") or "").strip())
+        timeout_raw = payload.get("timeout_seconds")
+        timeout_seconds = current_cfg.get("timeout_seconds")
+        if timeout_raw not in (None, ""):
+            try:
+                timeout_seconds = max(3, min(int(timeout_raw), 120))
+            except (TypeError, ValueError):
+                timeout_seconds = current_cfg.get("timeout_seconds")
+        if not re.match(r"^https?://", base_url, flags=re.IGNORECASE):
+            return jsonify({"ok": False, "error": "AVdb API 地址必须以 http:// 或 https:// 开头。"}), 400
+        if not api_key:
+            return jsonify({"ok": False, "error": "AVdb API Key 未配置。"}), 400
+        try:
+            client = app_mod.AvdbClient(
+                base_url,
+                api_key,
+                timeout=timeout_seconds,
+                proxies=app_mod._build_requests_proxies(config, "service"),
+            )
+            stats_payload = client.stats()
+            options = app_mod.extract_section_options(stats_payload)
+            return jsonify(
+                {
+                    "ok": True,
+                    "message": "AVdb API 连接和鉴权测试成功。",
+                    "sections": options,
+                }
+            )
+        except Exception as exc:
+            return jsonify({"ok": False, "error": f"AVdb API 测试失败：{exc}"}), 502
+
+    @flask_app.route("/api/avdb/download_tid", methods=["POST"])
+    @app_mod.login_required
+    def avdb_download_tid_api():
+        config = app_mod.load_config()
+        current_cfg = app_mod.normalize_avdb_config(config.get("avdb") if isinstance(config, dict) else {})
+        payload = request.get_json(silent=True) or {}
+        ok, status_code, message = _submit_avdb_manual_tid(
+            app_mod,
+            config,
+            current_cfg,
+            payload.get("tid"),
+            str(payload.get("task_id") or "").strip(),
+        )
+        return jsonify({"ok": ok, "message": message}), status_code
+
     @flask_app.route("/api/avdb/status")
     @app_mod.login_required
     def avdb_status_api():
+        config = app_mod.load_config()
+        avdb_cfg = app_mod.normalize_avdb_config(config.get("avdb") if isinstance(config, dict) else {})
+        tasks = avdb_cfg.get("tasks") or []
         state = app_mod.get_avdb_scheduler_state()
         persisted = app_mod.load_avdb_state(app_mod.AVDB_STATE_FILE)
-        task_states = persisted.get("tasks") if isinstance(persisted.get("tasks"), dict) else {}
-        if task_states:
-            state["submitted_count"] = sum(
-                len(task_state.get("submitted_tids") or []) + len(task_state.get("submitted_magnets") or [])
-                for task_state in task_states.values()
-                if isinstance(task_state, dict)
-            )
-        else:
-            state["submitted_count"] = len(persisted.get("submitted_tids") or []) + len(
-                persisted.get("submitted_magnets") or []
-            )
+        metrics = _collect_avdb_state_metrics(avdb_cfg, persisted)
+        state["submitted_count"] = metrics["submitted_count"]
+        state["baseline_count"] = metrics["baseline_count"]
+        state["history_total"] = metrics["history_total"]
+        state["task_count"] = len(tasks)
+        state["enabled_task_count"] = sum(1 for task in tasks if task.get("enabled"))
+        state["keyword_count"] = sum(
+            len(app_mod.parse_whitelist_keywords(task.get("whitelist_keywords"))) for task in tasks
+        )
         return jsonify(state)
 
     @flask_app.route("/proxy_config", methods=["GET", "POST"])
@@ -847,10 +987,24 @@ def register_extension_routes(flask_app, app_mod) -> None:
                     password=(request.form.get("proxy_password") or "").strip(),
                 )
                 app_mod.save_config(config)
+                if proxy_scope == "telegram":
+                    if app_mod.get_monitor_status() == "运行中":
+                        app_mod.stop_monitor_process()
+                        app_mod.start_monitor_process()
+                    if app_mod.get_bot_monitor_status() == "运行中":
+                        app_mod.stop_bot_monitor_process()
+                        app_mod.start_bot_monitor_process()
                 flash(f"{app_mod._proxy_scope_label(proxy_scope)}已更新！", "success")
             elif action == "clear_proxy":
                 app_mod._clear_proxy_scope(config, proxy_scope)
                 app_mod.save_config(config)
+                if proxy_scope == "telegram":
+                    if app_mod.get_monitor_status() == "运行中":
+                        app_mod.stop_monitor_process()
+                        app_mod.start_monitor_process()
+                    if app_mod.get_bot_monitor_status() == "运行中":
+                        app_mod.stop_bot_monitor_process()
+                        app_mod.start_bot_monitor_process()
                 flash(f"{app_mod._proxy_scope_label(proxy_scope)}已清除！", "info")
             return app_mod._extension_config_redirect("section-proxy")
 

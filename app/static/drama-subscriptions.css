@@ -13,6 +13,22 @@
 .drama-subscriptions-filters button.active { color: var(--mp-primary-strong); background: var(--mp-primary-soft); border-color: var(--mp-primary); }
 .drama-subscriptions-filters button span { margin-left: .2rem; }
 .drama-subscriptions-source-filters { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; margin: -.4rem 0 .9rem; }
+.drama-drive-scope-bar { margin: -.3rem 0 .95rem; padding: .6rem .85rem; border-radius: .65rem; border: 1px solid var(--mp-border); background: var(--mp-surface); display: flex; flex-direction: column; gap: .45rem; }
+.drama-drive-scope-head { display: flex; align-items: center; flex-wrap: wrap; gap: .5rem .65rem; }
+.drama-drive-scope-title { font-size: .78rem; font-weight: 700; color: var(--mp-ink); white-space: nowrap; }
+.drama-drive-scope-pills { display: flex; align-items: center; flex-wrap: wrap; gap: .35rem; }
+.drama-drive-pill { border: 1px solid var(--mp-border); border-radius: 999px; background: transparent; color: var(--mp-muted); padding: .24rem .72rem; font-size: .74rem; font-weight: 600; white-space: nowrap; cursor: pointer; transition: all .15s ease; }
+.drama-drive-pill:hover { border-color: var(--mp-primary); color: var(--mp-primary-strong); }
+.drama-drive-pill.active { background: var(--mp-primary-soft); border-color: var(--mp-primary); color: var(--mp-primary-strong); }
+.drama-drive-pill:disabled { opacity: .6; cursor: wait; }
+.drama-drive-scope-path { font-size: .72rem; color: var(--mp-muted); background: var(--ui-neutral-soft); padding: .18rem .55rem; border-radius: .35rem; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.drama-drive-scope-custom { display: flex; align-items: center; flex-wrap: wrap; gap: .45rem; }
+.drama-drive-scope-custom input { flex: 1 1 260px; min-width: 0; }
+.drama-drive-scope-hint { width: 100%; font-size: .71rem; color: var(--mp-muted); }
+@media (max-width: 575.98px) {
+    .drama-drive-scope-bar { padding: .55rem .65rem; }
+    .drama-drive-scope-path { width: 100%; }
+}
 .drama-subscriptions-source-filters button { border: 1px dashed var(--mp-border); border-radius: 999px; background: transparent; color: var(--mp-muted); padding: .22rem .65rem; font-size: .72rem; white-space: nowrap; }
 .drama-subscriptions-source-filters button.active { color: var(--mp-primary-strong); background: var(--mp-primary-soft); border-color: var(--mp-primary); border-style: solid; }
 .drama-subscriptions-source-filters button span { margin-left: .2rem; opacity: .75; }

@@ -86,6 +86,9 @@ def _parse_accounts_115(raw_list, old_accounts: dict) -> list[dict]:
         cookie = str(raw.get("cookie") or "").strip()
         if not cookie:
             cookie = str((old_accounts.get(name) or {}).get("cookie") or "").strip()
+        safe_code = str(raw.get("safe_code") or "").strip()
+        if not safe_code:
+            safe_code = str((old_accounts.get(name) or {}).get("safe_code") or "").strip()
         try:
             hour = int(raw.get("auto_delete_hour", 3))
             minute = int(raw.get("auto_delete_minute", 30))
@@ -95,7 +98,7 @@ def _parse_accounts_115(raw_list, old_accounts: dict) -> list[dict]:
             {
                 "name": name,
                 "cookie": cookie,
-                "safe_code": str(raw.get("safe_code") or "").strip(),
+                "safe_code": safe_code,
                 "play_copy_dir": str(raw.get("play_copy_dir") or "RediaPlay").strip().strip("/") or "RediaPlay",
                 "auto_delete": bool(raw.get("auto_delete", True)),
                 "auto_delete_hour": max(0, min(23, hour)),
@@ -161,22 +164,30 @@ def _parse_accounts_guangya(raw_list, old_accounts: dict) -> list[dict]:
 def _parse_emby_servers(raw_list) -> tuple[list[dict] | None, str | None]:
     servers = []
     seen_ports = set()
+    seen_names = set()
     for raw in raw_list or []:
         if not isinstance(raw, dict):
             continue
+        raw_port = raw.get("proxy_port")
         try:
-            port = int(raw.get("proxy_port") or 0)
+            port = int(raw_port) if raw_port not in (None, "") else 0
         except (TypeError, ValueError):
-            port = 0
+            return None, f"无效的代理端口: {raw_port}"
+        if port < 0 or port > 65535:
+            return None, f"代理端口超出有效范围（0 或 1-65535）: {port}"
         if port:
-            if port in seen_ports:
-                continue
             if port == 5001:
                 return None, "代理端口不能与 Web 端口 5001 相同"
+            if port in seen_ports:
+                return None, f"代理端口重复: {port}"
             seen_ports.add(port)
+        name = str(raw.get("name") or f"emby-{port or len(servers) + 1}").strip()
+        if name in seen_names:
+            return None, f"Emby 入口名称重复: {name}"
+        seen_names.add(name)
         servers.append(
             {
-                "name": str(raw.get("name") or f"emby-{port or len(servers) + 1}").strip(),
+                "name": name,
                 "host": str(raw.get("host") or "").strip().rstrip("/"),
                 "api_key": str(raw.get("api_key") or "").strip(),
                 "proxy_port": port,
@@ -211,6 +222,9 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         if not isinstance(payload, dict):
             return jsonify({"success": False, "message": "无效的配置数据"}), 400
 
+        config = app_mod.load_config()
+        existing = config.get("playback_proxy") if isinstance(config.get("playback_proxy"), dict) else {}
+
         block = payload.get("config") if isinstance(payload.get("config"), dict) else payload
         new_block = app_mod._default_playback_proxy_config()
         new_block["enabled"] = bool(block.get("enabled"))
@@ -232,8 +246,12 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
             new_block["guangya_speed_probe_timeout"] = max(3, int(block.get("guangya_speed_probe_timeout") or 15))
         except (TypeError, ValueError):
             new_block["guangya_speed_probe_timeout"] = 15
+        if "guangya_slow_cache_seconds" in block:
+            raw_slow_cache = block.get("guangya_slow_cache_seconds")
+        else:
+            raw_slow_cache = existing.get("guangya_slow_cache_seconds", 300)
         try:
-            new_block["guangya_slow_cache_seconds"] = max(30, int(block.get("guangya_slow_cache_seconds") or 300))
+            new_block["guangya_slow_cache_seconds"] = max(30, int(raw_slow_cache or 300))
         except (TypeError, ValueError):
             new_block["guangya_slow_cache_seconds"] = 300
         if "remote_block_primary_fallback" in block:
@@ -249,8 +267,15 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
             if _flag in block:
                 new_block[_flag] = bool(block.get(_flag))
 
-        config = app_mod.load_config()
-        existing = config.get("playback_proxy") or {}
+        allowed_log_levels = {"DEBUG", "INFO", "WARNING", "ERROR"}
+        existing_level = str(existing.get("log_level") or "INFO").strip().upper()
+        if existing_level not in allowed_log_levels:
+            existing_level = "INFO"
+        if "log_level" in block:
+            req_level = str(block.get("log_level") or "").strip().upper()
+            new_block["log_level"] = req_level if req_level in allowed_log_levels else existing_level
+        else:
+            new_block["log_level"] = existing_level
         old_115 = {str(a.get("name") or ""): a for a in (existing.get("accounts_115") or []) if isinstance(a, dict)}
         old_123 = {str(a.get("name") or ""): a for a in (existing.get("accounts_123") or []) if isinstance(a, dict)}
         old_gy = {str(a.get("name") or ""): a for a in (existing.get("accounts_guangya") or []) if isinstance(a, dict)}
@@ -335,7 +360,8 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         except (TypeError, ValueError):
             limit = 100
         manager = play_proxy.get_manager()
-        records = manager.access_log.recent(limit)
+        all_records = manager.access_log.recent(play_proxy._PLAY_ACCESS_MAX)
+        records = all_records[:max(1, limit)]
         playing_sessions = manager.playing_sessions()
         geo = play_proxy.resolve_ip_geo([r.get("ip") for r in records])
         seen_playing_keys = set()
@@ -365,7 +391,7 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
                     r["playing"] = False
             else:
                 r["playing"] = False
-        return jsonify({"success": True, "access": records, "trend": _play_access_trend(records)})
+        return jsonify({"success": True, "access": records, "trend": _play_access_trend(all_records)})
 
     @flask_app.route("/api/playback_proxy/access/clear", methods=["POST"])
     @login_required
@@ -439,6 +465,8 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         if result["type"] == "redirect":
             return redirect(result["url"], code=302)
         if result["type"] == "stream_file":
+            if not result.get("path"):
+                return Response(status=int(result.get("status") or 416), headers=result.get("headers") or [])
             return send_file(result["path"], mimetype=dict(result["headers"]).get("Content-Type"), conditional=True)
         if result["type"] == "error":
             return jsonify({"success": False, "message": result["message"]}), result["status"]

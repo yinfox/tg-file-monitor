@@ -333,10 +333,160 @@
                 const actionValue = String(
                     (submitter && submitter.value) || dramaActionHidden.value || ''
                 ).trim();
+                if (actionValue === 'update_drama_calendar_settings' || actionValue === 'run_drama_calendar') {
+                    const checkedSources = sourceInputs.filter((input) => input.checked);
+                    if (!checkedSources.length) {
+                        event.preventDefault();
+                        window.alert('请至少选择一个数据源。');
+                        return;
+                    }
+                }
                 if (actionValue === 'update_drama_calendar_settings') {
                     lockPendingButton(submitter, '保存中...');
+                } else if (actionValue === 'run_drama_calendar') {
+                    lockPendingButton(submitter, '提交中...');
                 }
             });
+        }
+
+        const statusCard = document.getElementById('dramaStatusCard');
+        if (statusCard && statusCard.dataset.statusUrl) {
+            const pillEl = statusCard.querySelector('[data-drama-status-pill]');
+            const nextEl = statusCard.querySelector('[data-drama-status-next]');
+            const modeEl = statusCard.querySelector('[data-drama-status-mode]');
+            const lastRunEl = statusCard.querySelector('[data-drama-status-last-run]');
+            const lastStatusEl = statusCard.querySelector('[data-drama-status-last-status]');
+            const summaryWrap = statusCard.querySelector('[data-drama-status-summary]');
+            const extractEl = statusCard.querySelector('[data-drama-status-extract]');
+            const removedEl = statusCard.querySelector('[data-drama-status-removed]');
+            const resultEl = statusCard.querySelector('[data-drama-status-result]');
+            const messageEl = statusCard.querySelector('[data-drama-status-message]');
+            let pollTimer = null;
+            let wasRunning = statusCard.dataset.dramaRunning === '1';
+
+            function applyStatusState(st) {
+                if (!st || typeof st !== 'object') return;
+                const running = Boolean(st.running);
+                const enabled = Boolean(st.enabled);
+                statusCard.dataset.dramaRunning = running ? '1' : '0';
+                if (pillEl) {
+                    pillEl.className = `drama-status-pill ${running ? 'running' : (enabled ? 'enabled' : 'disabled')}`;
+                    pillEl.textContent = running ? '执行中' : (enabled ? '已启用' : '未启用');
+                }
+                if (nextEl) nextEl.textContent = st.next_run_at || '未启用';
+                if (modeEl) modeEl.textContent = st.schedule_mode === 'cron' ? 'Cron' : '间隔分钟';
+                if (lastRunEl) lastRunEl.textContent = st.last_run_at || '暂无';
+                if (lastStatusEl) {
+                    const ls = st.last_status || '';
+                    lastStatusEl.className = 'drama-status-item-value ' + (
+                        ls === 'success' ? 'status-success' :
+                        ls === 'error' ? 'status-error' :
+                        ls === 'warning' ? 'status-warning' : 'status-muted'
+                    );
+                    lastStatusEl.textContent = ls === 'success' ? '成功' : (ls === 'error' ? '失败' : (ls === 'warning' ? '提示' : '暂无'));
+                }
+                const sm = st.last_summary || {};
+                const hasSummary = Boolean(sm.extract || sm.removed || sm.result);
+                if (summaryWrap) summaryWrap.classList.toggle('d-none', !hasSummary);
+                if (hasSummary) {
+                    if (extractEl) extractEl.textContent = sm.extract || '0';
+                    if (removedEl) removedEl.textContent = sm.removed || '无';
+                    if (resultEl) {
+                        const rText = sm.result || '暂无';
+                        resultEl.textContent = rText;
+                        const rClass = (rText.includes('成功') || rText.includes('已写入') || rText.includes('预览完成') || rText.includes('完成'))
+                            ? 'status-success'
+                            : (rText.includes('失败') || rText.includes('异常') || rText.toLowerCase().includes('error'))
+                                ? 'status-error'
+                                : (rText.includes('已有') || rText.includes('运行') || rText.includes('中...'))
+                                    ? 'status-warning' : 'status-muted';
+                        resultEl.className = `drama-status-summary-value accent-result ${rClass}`;
+                    }
+                }
+                if (messageEl) {
+                    const showMsg = !hasSummary && Boolean(st.last_message);
+                    messageEl.classList.toggle('d-none', !showMsg);
+                    messageEl.textContent = showMsg ? `摘要：${st.last_message}` : '';
+                }
+                if (wasRunning && !running) {
+                    stopPolling();
+                    window.dispatchEvent(new CustomEvent('drama:run-finished'));
+                }
+                wasRunning = running;
+            }
+
+            function stopPolling() {
+                if (pollTimer) {
+                    window.clearInterval(pollTimer);
+                    pollTimer = null;
+                }
+            }
+
+            function pollStatus() {
+                fetch(statusCard.dataset.statusUrl, { headers: { 'Accept': 'application/json' } })
+                    .then((resp) => (resp.ok ? resp.json() : null))
+                    .then((data) => {
+                        if (data && data.success && data.state) {
+                            applyStatusState(data.state);
+                        }
+                    })
+                    .catch(() => {});
+            }
+
+            if (wasRunning) {
+                pollTimer = window.setInterval(pollStatus, 3000);
+            }
+        }
+
+        const writePrefixInput = document.getElementById('drama_emby_path_prefixes_write');
+        if (writePrefixInput) {
+            const presetBtns = Array.from(document.querySelectorAll('[data-drama-write-prefix-preset]'));
+            const normPrefix = (raw) => String(raw || '').trim().replace(/\\/g, '/').replace(/\/+$/, '');
+            const parsePrefixes = (raw) => {
+                const seen = new Set();
+                const out = [];
+                String(raw || '').split(/[,，;\r\n]+/).forEach((part) => {
+                    const cleaned = part.trim();
+                    const norm = normPrefix(cleaned);
+                    if (!norm || seen.has(norm)) return;
+                    seen.add(norm);
+                    out.push(cleaned);
+                });
+                return out;
+            };
+            const syncWritePresetButtons = () => {
+                const currentNorms = new Set(parsePrefixes(writePrefixInput.value).map(normPrefix));
+                presetBtns.forEach((btn) => {
+                    const raw = btn.getAttribute('data-drama-write-prefix-preset') || '';
+                    const isActive = raw ? currentNorms.has(normPrefix(raw)) : currentNorms.size === 0;
+                    btn.classList.toggle('active', isActive);
+                    btn.classList.toggle('btn-primary', isActive);
+                    btn.classList.toggle('btn-outline-secondary', !isActive);
+                    btn.setAttribute('aria-pressed', String(isActive));
+                });
+            };
+            presetBtns.forEach((btn) => {
+                btn.addEventListener('click', () => {
+                    const raw = (btn.getAttribute('data-drama-write-prefix-preset') || '').trim();
+                    if (!raw) {
+                        writePrefixInput.value = '';
+                    } else {
+                        const targetNorm = normPrefix(raw);
+                        const items = parsePrefixes(writePrefixInput.value);
+                        const idx = items.findIndex((item) => normPrefix(item) === targetNorm);
+                        if (idx >= 0) {
+                            items.splice(idx, 1);
+                        } else {
+                            items.push(raw);
+                        }
+                        writePrefixInput.value = items.join(', ');
+                    }
+                    syncWritePresetButtons();
+                    writePrefixInput.focus();
+                });
+            });
+            writePrefixInput.addEventListener('input', syncWritePresetButtons);
+            syncWritePresetButtons();
         }
 
     })();
