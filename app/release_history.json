@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.60",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.60",
+    "changes": [
+      "fix(emby_gap_fill): skip pure other-disk series under path whitelist and separate same-title remakes by TMDB ID"
+    ]
+  },
+  {
     "version": "0.13.59",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.59",
