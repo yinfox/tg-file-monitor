@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.58",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.58",
+    "changes": [
+      "fix(emby): stop synchronous playback-stats title search on Emby; cache media map and enrich in background"
+    ]
+  },
+  {
     "version": "0.13.56",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.56",
