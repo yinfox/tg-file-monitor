@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.53",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.53",
+    "changes": [
+      "perf(webui): 优化页面打开与滚动性能（清理全屏模糊动画、按需加载与 Gzip 压缩）"
+    ]
+  },
+  {
     "version": "0.13.52",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.52",
