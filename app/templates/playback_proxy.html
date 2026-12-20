@@ -171,6 +171,15 @@
                         <input class="form-check-input" type="checkbox" id="ppPrewarmNextEpisode" aria-label="下一集预热" checked>
                     </div>
                 </div>
+                <div class="pp-field-row">
+                    <span class="pp-label-group">
+                        <span class="pp-field-label">多源故障自动切换</span>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="多源故障自动切换" data-bs-content="同一部影片挂载多个网盘源（如 115 + 光鸭 + 123）时，起播拿直链阶段若主源故障、缺失或风控拦截，自动尝试其他可用网盘源出 302 直链并在访问记录标注 [容灾]。注：仅覆盖起播解析阶段；直链下发后的播放中途 CDN 断流或解码错误无法由 302 代理截获。默认关闭，需点保存并重载生效。" aria-label="查看多源故障自动切换说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
+                    <div class="form-check form-switch m-0">
+                        <input class="form-check-input" type="checkbox" id="ppCrossSourceFailover" aria-label="多源故障自动切换">
+                    </div>
+                </div>
                 <div class="pp-syntax-chips">
                     <span class="pp-syntax-chip">入口 <code>/playproxy/名</code></span>
                     <span class="pp-syntax-chip"><code>=&gt;</code> 账号</span>

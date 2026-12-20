@@ -707,6 +707,8 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     # 302 起播预热开关（WebUI 可切换；未保存过时按环境变量默认值）
     "prewarm_playback_info": _PREWARM_PLAYBACK_INFO_DEFAULT,
     "prewarm_next_episode": _PREWARM_NEXT_EPISODE_DEFAULT,
+    # 跨源故障自动切换：起播阶段主源解析失败时，自动尝试同一影片其他 MediaSources
+    "cross_source_failover": False,
     # 日志级别：DEBUG/INFO/WARNING/ERROR，默认 INFO（DEBUG 太多会刷屏）
     "log_level": "INFO",
 }
@@ -1415,6 +1417,56 @@ class PlayProxyManager:
                 if inflight_map.get(flight_key) is flight:
                     inflight_map.pop(flight_key, None)
 
+    def _resolve_path_to_url(self, server_conf: dict, media_path: str, user_agent: str = "",
+                             meta: dict = None, client_ip: str = ""):
+        server_name = server_conf.get("name") or "?"
+        media_path = str(media_path or "").replace("\\", "/")
+        if not media_path:
+            return None, False
+        logger.debug("[PlayProxy] 入口「%s」尝试解析路径: %s", server_name, media_path)
+
+        # strm 内容本身就是 URL（如 AList 直链）：直接 302，无需映射
+        if media_path.lower().startswith(("http://", "https://")):
+            logger.info("[PlayProxy] 入口「%s」为 URL 型 strm，直接 302: %s", server_name, media_path)
+            if meta is not None:
+                meta["account"] = "strm直链"
+            return media_path, True
+
+        rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
+        for prefix, src_names, play_names, thresholds, http_base, relay in rules:
+            if not media_path.startswith(prefix):
+                continue
+            remainder = media_path[len(prefix):]
+            if http_base is not None:
+                if relay:
+                    continue  # relay 规则走 resolve_play_relay（服务端代拉流）
+                url = http_base + quote(remainder)
+                logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url)
+                # 服务端代拉 302：HEAD 上游拿到最终 CDN 直链再给播放器（Redia 同款，填内网地址也能外网看）
+                if meta is not None:
+                    meta["account"] = "HTTP映射"
+                return self._resolve_http_redirect(url, user_agent), True
+            if not src_names:
+                continue
+            if thresholds:
+                logger.debug("[PlayProxy] 入口「%s」命中优先级链 %s => %s，相对路径: %s",
+                             server_name, prefix,
+                             " > ".join(f"{n}@{t}" if t is not None else n for n, t in zip(src_names, thresholds)),
+                             remainder)
+            else:
+                logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
+                             server_name, prefix, ",".join(src_names),
+                             f" >> {','.join(play_names)}" if play_names else "", remainder)
+            url = self._resolve_account_url(src_names, play_names, remainder, user_agent, meta,
+                                            thresholds=thresholds, server_conf=server_conf,
+                                            client_ip=client_ip)
+            if url:
+                return url, True
+            logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败: %s", server_name, media_path)
+            return None, True
+        logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射: %s", server_name, media_path)
+        return None, False
+
     def _resolve_play_url_uncached_flight(self, server_conf: dict, item_id: str, user_agent: str = "",
                                           meta: dict = None, media_source_id: str = "", client_ip: str = ""):
         server_name = server_conf.get("name") or "?"
@@ -1433,49 +1485,62 @@ class PlayProxyManager:
         if not media_path:
             logger.info("[PlayProxy] 入口「%s」Emby 未取到 item 路径 item=%s，放弃拦截", server_name, item_id)
             return None
-        media_path = str(media_path).replace("\\", "/")
-        logger.debug("[PlayProxy] 入口「%s」item=%s 路径: %s", server_name, item_id, media_path)
 
-        # strm 内容本身就是 URL（如 AList 直链）：直接 302，无需映射
-        if media_path.lower().startswith(("http://", "https://")):
-            logger.info("[PlayProxy] 入口「%s」item=%s 为 URL 型 strm，直接 302: %s", server_name, item_id, media_path)
-            if meta is not None:
-                meta["account"] = "strm直链"
-            return media_path
+        primary_norm = str(media_path).replace("\\", "/")
+        url, _matched = self._resolve_path_to_url(
+            server_conf, primary_norm, user_agent=user_agent, meta=meta, client_ip=client_ip,
+        )
+        if url:
+            return url
 
-        rules = parse_filepath_mapping(server_conf.get("filepath_mapping") or "")
-        for prefix, src_names, play_names, thresholds, http_base, relay in rules:
-            if not media_path.startswith(prefix):
-                continue
-            remainder = media_path[len(prefix):]
-            if http_base is not None:
-                if relay:
-                    continue  # relay 规则走 resolve_play_relay（服务端代拉流）
-                url = http_base + quote(remainder)
-                logger.debug("[PlayProxy] 入口「%s」命中 HTTP 映射 %s -> %s", server_name, prefix, url)
-                # 服务端代拉 302：HEAD 上游拿到最终 CDN 直链再给播放器（Redia 同款，填内网地址也能外网看）
-                if meta is not None:
-                    meta["account"] = "HTTP映射"
-                return self._resolve_http_redirect(url, user_agent)
-            if not src_names:
-                continue
-            if thresholds:
-                logger.debug("[PlayProxy] 入口「%s」命中优先级链 %s => %s，相对路径: %s",
-                             server_name, prefix,
-                             " > ".join(f"{n}@{t}" if t is not None else n for n, t in zip(src_names, thresholds)),
-                             remainder)
-            else:
-                logger.debug("[PlayProxy] 入口「%s」命中映射 %s => %s%s，相对路径: %s",
-                             server_name, prefix, ",".join(src_names),
-                             f" >> {','.join(play_names)}" if play_names else "", remainder)
-            url = self._resolve_account_url(src_names, play_names, remainder, user_agent, meta,
-                                            thresholds=thresholds, server_conf=server_conf,
-                                            client_ip=client_ip)
-            if url:
-                return url
-            logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, media_path)
+        failover_enabled = bool((self.config or {}).get("cross_source_failover", False))
+        if not failover_enabled:
+            if _matched:
+                logger.info("[PlayProxy] 入口「%s」映射命中但解析直链失败，回退反代: %s", server_name, primary_norm)
             return None
-        logger.debug("[PlayProxy] 入口「%s」路径未命中任何映射，透传: %s", server_name, media_path)
+
+        primary_blocked = bool(meta and meta.get("remote_blocked"))
+        primary_account = str((meta or {}).get("account") or "")
+        sources_cache_key = f"item_sources:{host}:{item_id}"
+        cached_sources = self._item_path_cache.get(sources_cache_key)
+        if not isinstance(cached_sources, list) or not cached_sources:
+            cached_sources = EmbyClient(host, api_key).item_media_sources(item_id, media_source_id)
+            if cached_sources:
+                self._item_path_cache.set(sources_cache_key, cached_sources, 600)
+
+        seen_paths = {primary_norm}
+        for _alt_id, alt_path in cached_sources or []:
+            alt_norm = str(alt_path or "").replace("\\", "/")
+            if not alt_norm or alt_norm in seen_paths:
+                continue
+            seen_paths.add(alt_norm)
+            alt_meta = {"_is_prewarm": True} if (meta and meta.get("_is_prewarm")) else {}
+            alt_url, alt_matched = self._resolve_path_to_url(
+                server_conf, alt_norm, user_agent=user_agent, meta=alt_meta, client_ip=client_ip,
+            )
+            if alt_url:
+                alt_acct = str(alt_meta.get("account") or "")
+                logger.warning(
+                    "[PlayProxy] 入口「%s」主源失败，跨源容灾切换成功 item=%s: %s -> %s (account=%s)",
+                    server_name, item_id, primary_norm, alt_norm, alt_acct or "-",
+                )
+                if meta is not None:
+                    meta.pop("remote_blocked", None)
+                    for k, v in alt_meta.items():
+                        if k != "_is_prewarm":
+                            meta[k] = v
+                    meta["account"] = f"{alt_acct}[容灾]" if alt_acct else "容灾切换"
+                    meta["failover_from"] = primary_norm
+                return alt_url
+            if alt_matched:
+                logger.info("[PlayProxy] 入口「%s」备源同样解析失败 item=%s: %s", server_name, item_id, alt_norm)
+
+        # 所有备源均失败：恢复主源的风控拦截/账号信息，避免丢失 503 保护
+        if meta is not None:
+            if primary_blocked:
+                meta["remote_blocked"] = True
+            if primary_account:
+                meta["account"] = primary_account
         return None
 
     def prime_item_paths_from_playback_info(self, server_conf: dict, item_id: str,
@@ -1501,6 +1566,8 @@ class PlayProxyManager:
         pref_l = str(preferred_ms_id or "").strip().lower()
         default_pair = ("", "")
         preferred_pair = ("", "")
+        cached_pairs = []
+        seen_paths = set()
         for s in sources:
             if not isinstance(s, dict):
                 continue
@@ -1510,10 +1577,16 @@ class PlayProxyManager:
             ms_id = str(s.get("Id") or "").strip()
             if ms_id:
                 item_cache.set(f"item:{host}:{item_id}:{ms_id}", ms_path, 600)
+            norm = ms_path.replace("\\", "/")
+            if norm not in seen_paths:
+                seen_paths.add(norm)
+                cached_pairs.append((ms_id, ms_path))
             if not default_pair[1]:
                 default_pair = (ms_id, ms_path)
             if pref_l and ms_id.lower() == pref_l and not preferred_pair[1]:
                 preferred_pair = (ms_id, ms_path)
+        if cached_pairs:
+            item_cache.set(f"item_sources:{host}:{item_id}", cached_pairs, 600)
         if default_pair[1]:
             item_cache.set(f"item:{host}:{item_id}:", default_pair[1], 600)
         return preferred_pair if preferred_pair[1] else default_pair

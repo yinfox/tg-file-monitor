@@ -1515,7 +1515,8 @@ class EmbyClient:
         self.host = host.rstrip("/")
         self.api_key = api_key
 
-    def item_path(self, item_id: str, media_source_id: str = ""):
+    def item_media_sources(self, item_id: str, media_source_id: str = "") -> list[tuple[str, str]]:
+        """返回 item 的候选 (media_source_id, path) 有序列表，优先匹配指定 media_source_id。"""
         try:
             # 注意：Emby 4.10 对 GET /Items/{id} 会 404，必须用 Ids= 查询形式
             resp = _pp()._http_get(
@@ -1528,45 +1529,77 @@ class EmbyClient:
             data = items[0] if items else {}
         except Exception as exc:
             _pp().logger.warning("[PlayProxy] Emby 取 item %s 失败: %s", item_id, exc)
-            return None
+            return []
         if not data:
             _pp().logger.warning("[PlayProxy] Emby 上不存在 item %s", item_id)
-            return None
-        path = data.get("Path")
+            return []
+        path = str(data.get("Path") or "").strip()
         media_sources = data.get("MediaSources") or []
-        # 多版本：客户端在播放请求里带 MediaSourceId 指定版本，必须按 Id 取对应源的 Path，
-        # 否则永远命中第一个源（选版本失效，全部播放同一版本）
+        all_pairs: list[tuple[str, str]] = []
+        seen_paths: set[str] = set()
+
+        def _append(ms_id: str, raw_path: str, *, front: bool = False) -> None:
+            cleaned = str(raw_path or "").strip()
+            if not cleaned:
+                return
+            norm = cleaned.replace("\\", "/")
+            if norm in seen_paths:
+                return
+            seen_paths.add(norm)
+            pair = (str(ms_id or "").strip(), cleaned)
+            if front:
+                all_pairs.insert(0, pair)
+            else:
+                all_pairs.append(pair)
+
+        preferred: tuple[str, str] | None = None
+        wanted = str(media_source_id or "").strip().lower()
+        for s in media_sources:
+            if not isinstance(s, dict):
+                continue
+            ms_id = str(s.get("Id") or "").strip()
+            ms_path = str(s.get("Path") or "").strip()
+            if not ms_path:
+                continue
+            if wanted and ms_id.lower() == wanted and preferred is None:
+                preferred = (ms_id, ms_path)
+            _append(ms_id, ms_path)
+
+        if wanted and preferred is None:
+            # 分组版本：客户端把所选版本的 msid（形如 mediasource_<版本itemId>）挂在主版本 item URL 上
+            m = re.search(r"(\d+)$", str(media_source_id))
+            alt_id = m.group(1) if m else ""
+            if alt_id and alt_id != str(item_id):
+                alt_path = self.item_path(alt_id)
+                if alt_path:
+                    _pp().logger.info("[PlayProxy] item %s 按 MediaSourceId=%s 落到分组版本 item %s: %s",
+                                      item_id, media_source_id, alt_id, alt_path)
+                    _append(str(media_source_id).strip(), alt_path, front=True)
+                    preferred = (str(media_source_id).strip(), alt_path)
+
+        # 非 .strm 条目若顶层 Path 不在 MediaSources 中，补充作为末尾候选
+        if path and not path.lower().endswith(".strm"):
+            _append("", path)
+
+        if preferred is not None:
+            pref_norm = preferred[1].replace("\\", "/")
+            all_pairs.sort(key=lambda pair: 0 if pair[1].replace("\\", "/") == pref_norm else 1)
+        return all_pairs
+
+    def item_path(self, item_id: str, media_source_id: str = ""):
+        pairs = self.item_media_sources(item_id, media_source_id)
+        if not pairs:
+            return None
         if media_source_id:
             wanted = str(media_source_id).strip().lower()
-            for s in media_sources:
-                if str(s.get("Id") or "").strip().lower() == wanted:
-                    ms_path = s.get("Path")
-                    if ms_path:
-                        _pp().logger.info("[PlayProxy] item %s 按 MediaSourceId=%s 选版本: %s",
-                                    item_id, media_source_id, ms_path)
-                        return ms_path
-                    break
-            else:
-                # 分组版本：多文件夹/跨库的多版本在 Emby 里是独立 item 按 PUK 分组，
-                # 客户端把所选版本的 msid（形如 mediasource_<版本itemId>）挂在主版本 item 的
-                # 播放 URL 上，本 item 的 MediaSources 里匹配不到；从 msid 尾部提取数字
-                # 作为候选版本 item id，取回那个 item 的路径
-                m = re.search(r"(\d+)$", str(media_source_id))
-                alt_id = m.group(1) if m else ""
-                if alt_id and alt_id != str(item_id):
-                    alt_path = self.item_path(alt_id)
-                    if alt_path:
-                        _pp().logger.info("[PlayProxy] item %s 按 MediaSourceId=%s 落到分组版本 item %s: %s",
-                                    item_id, media_source_id, alt_id, alt_path)
-                        return alt_path
-                _pp().logger.info("[PlayProxy] item %s 未匹配到 MediaSourceId=%s，回退默认源",
-                            item_id, media_source_id)
-        ms_path = next((s.get("Path") for s in media_sources if s.get("Path")), None)
-        # strm 项目：Path 是本地 .strm 文件，MediaSources Path 才是 strm 内容（CD2 挂载路径/URL），映射应对齐后者
-        if ms_path and str(path or "").lower().endswith(".strm"):
-            _pp().logger.debug("[PlayProxy] item %s 为 strm，采用 MediaSources 路径: %s", item_id, ms_path)
-            return ms_path
-        return path or ms_path
+            first_id, first_path = pairs[0]
+            if first_id.lower() == wanted:
+                _pp().logger.info("[PlayProxy] item %s 按 MediaSourceId=%s 选版本: %s",
+                                  item_id, media_source_id, first_path)
+                return first_path
+            _pp().logger.info("[PlayProxy] item %s 未匹配到 MediaSourceId=%s，回退默认源",
+                              item_id, media_source_id)
+        return pairs[0][1]
 
 
 class PlayAccessLog:

@@ -869,6 +869,7 @@
                 remote_city_affinity: $('#ppRemoteCityAffinity').checked,
                 prewarm_playback_info: $('#ppPrewarmPlaybackInfo').checked,
                 prewarm_next_episode: $('#ppPrewarmNextEpisode').checked,
+                cross_source_failover: $('#ppCrossSourceFailover').checked,
                 accounts_115: $$('.account-item').map(item => ({
                     name: $('.acc-name', item).value.trim(),
                     cookie: $('.acc-cookie', item).value.trim(),
@@ -939,6 +940,7 @@
             $('#ppRemoteCityAffinity').checked = !!cfg.remote_city_affinity;
             $('#ppPrewarmPlaybackInfo').checked = cfg.prewarm_playback_info !== false;
             $('#ppPrewarmNextEpisode').checked = cfg.prewarm_next_episode !== false;
+            $('#ppCrossSourceFailover').checked = !!cfg.cross_source_failover;
             clearListsKeepEmpty('#accountsList', 'accountsEmpty');
             clearListsKeepEmpty('#accounts123List', 'accounts123Empty');
             clearListsKeepEmpty('#accountsGuangyaList', 'accountsGuangyaEmpty');

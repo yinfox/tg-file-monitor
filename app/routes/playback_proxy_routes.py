@@ -263,9 +263,11 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         new_block["remote_local_cidrs"] = str(block.get("remote_local_cidrs") or "").strip()
         if "remote_city_affinity" in block:
             new_block["remote_city_affinity"] = bool(block.get("remote_city_affinity"))
-        for _flag in ("prewarm_playback_info", "prewarm_next_episode"):
+        for _flag in ("prewarm_playback_info", "prewarm_next_episode", "cross_source_failover"):
             if _flag in block:
                 new_block[_flag] = bool(block.get(_flag))
+            elif _flag in existing:
+                new_block[_flag] = bool(existing.get(_flag))
 
         allowed_log_levels = {"DEBUG", "INFO", "WARNING", "ERROR"}
         existing_level = str(existing.get("log_level") or "INFO").strip().upper()

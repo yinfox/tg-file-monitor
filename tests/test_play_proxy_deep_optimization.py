@@ -266,6 +266,7 @@ def test_playback_proxy_template_contracts(client):
     assert 'data-bs-toggle="popover"' in html
     assert 'for="ppPrewarmPlaybackInfo"' not in html
     assert 'for="ppRemoteBlockPrimary"' not in html
+    assert 'id="ppCrossSourceFailover"' in html
 
     js_path = os.path.join(
         os.path.dirname(os.path.dirname(__file__)),
@@ -292,3 +293,114 @@ def test_playback_proxy_template_contracts(client):
         and m.group(2).strip()
     ]
     assert all("mountFlowBuilder" not in s and "loadAccess" not in s for s in inline_js)
+
+
+def test_cross_source_failover_config_roundtrip(client, monkeypatch):
+    monkeypatch.setattr(play_proxy, "get_manager", lambda: SimpleNamespace(reload=lambda: None))
+
+    resp = client.post(
+        "/api/playback_proxy/config",
+        json={"config": {"enabled": True, "cross_source_failover": True, "emby_servers": []}},
+    )
+    assert resp.status_code == 200
+    assert resp.get_json()["success"] is True
+
+    get_resp = client.get("/api/playback_proxy/config")
+    assert get_resp.status_code == 200
+    assert get_resp.get_json()["config"]["cross_source_failover"] is True
+
+    # 省略字段时保留既有值，不静默重置回 False
+    resp2 = client.post(
+        "/api/playback_proxy/config",
+        json={"config": {"enabled": True, "emby_servers": []}},
+    )
+    assert resp2.status_code == 200
+    get_resp2 = client.get("/api/playback_proxy/config")
+    assert get_resp2.get_json()["config"]["cross_source_failover"] is True
+
+
+def test_cross_source_failover_disabled_by_default_and_switches_when_enabled(monkeypatch):
+    srv = {
+        "name": "emby1",
+        "host": "http://emby:8096",
+        "api_key": "k",
+        "filepath_mapping": (
+            "/CloudNAS/115open/ => 小号\n"
+            "/CloudNAS/光鸭云盘/ => 光鸭\n"
+        ),
+    }
+    sources = [
+        ("ms-115", "/CloudNAS/115open/Movie/A.mkv"),
+        ("ms-gy", "/CloudNAS/光鸭云盘/Movie/A.mkv"),
+    ]
+    monkeypatch.setattr(
+        play_proxy_accounts.EmbyClient,
+        "item_media_sources",
+        lambda self, item_id, media_source_id="": list(sources),
+    )
+
+    mgr = play_proxy.PlayProxyManager.__new__(play_proxy.PlayProxyManager)
+    mgr.config = {"cross_source_failover": False}
+    mgr._item_path_cache = play_proxy._TTLCache()
+    mgr._inflight_lock = play_proxy.threading.Lock()
+    mgr._inflight_resolves = {}
+    mgr._item_path_cache.set("item:http://emby:8096:100:ms-115", sources[0][1], 600)
+
+    def fake_resolve_acct(src_names, play_names, remainder, ua, meta=None, **_kw):
+        if src_names == ["小号"]:
+            if meta is not None:
+                meta["remote_blocked"] = True
+                meta["account"] = "小号"
+            return None
+        if meta is not None:
+            meta["account"] = "光鸭(光鸭)"
+        return "https://gy.example/A.mkv"
+
+    mgr._resolve_account_url = fake_resolve_acct
+
+    # 关闭时：主源失败直接返回 None，保留 remote_blocked
+    meta_off = {}
+    assert mgr.resolve_play_url(srv, "100", "UA", meta=meta_off, media_source_id="ms-115") is None
+    assert meta_off.get("remote_blocked") is True
+
+    # 开启时：主源失败/拦截后自动切到光鸭并标注 [容灾]，清除 remote_blocked
+    mgr.config["cross_source_failover"] = True
+    meta_on = {}
+    url = mgr.resolve_play_url(srv, "100", "UA", meta=meta_on, media_source_id="ms-115")
+    assert url == "https://gy.example/A.mkv"
+    assert meta_on["account"] == "光鸭(光鸭)[容灾]"
+    assert not meta_on.get("remote_blocked")
+    assert meta_on["failover_from"] == "/CloudNAS/115open/Movie/A.mkv"
+
+    # 开启但全部备源也失败时：保留主源 remote_blocked 以继续触发 503 保护
+    def all_fail(src_names, play_names, remainder, ua, meta=None, **_kw):
+        if src_names == ["小号"] and meta is not None:
+            meta["remote_blocked"] = True
+            meta["account"] = "小号"
+        return None
+
+    mgr._resolve_account_url = all_fail
+    meta_all_fail = {}
+    assert mgr.resolve_play_url(srv, "100", "UA", meta=meta_all_fail, media_source_id="ms-115") is None
+    assert meta_all_fail.get("remote_blocked") is True
+
+
+def test_prime_item_paths_caches_all_media_sources():
+    mgr = play_proxy.PlayProxyManager.__new__(play_proxy.PlayProxyManager)
+    mgr.config = {}
+    mgr._item_path_cache = play_proxy._TTLCache()
+    srv = {"name": "emby1", "host": "http://emby:8096", "api_key": "k"}
+    payload = (
+        b'{"MediaSources":['
+        b'{"Id":"ms-1","Path":"/CloudNAS/115open/Show/E01.mkv"},'
+        b'{"Id":"ms-2","Path":"/CloudNAS/\\u5149\\u9e2d\\u4e91\\u76d8/Show/E01.mkv"}'
+        b']}'
+    )
+    ms_id, path = mgr.prime_item_paths_from_playback_info(srv, "77", payload, preferred_ms_id="ms-2")
+    assert ms_id == "ms-2"
+    assert path == "/CloudNAS/光鸭云盘/Show/E01.mkv"
+    cached_sources = mgr._item_path_cache.get("item_sources:http://emby:8096:77")
+    assert cached_sources == [
+        ("ms-1", "/CloudNAS/115open/Show/E01.mkv"),
+        ("ms-2", "/CloudNAS/光鸭云盘/Show/E01.mkv"),
+    ]

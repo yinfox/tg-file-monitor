@@ -414,6 +414,7 @@ def _default_playback_proxy_config() -> dict:
             os.environ.get("PLAY_PROXY_PREWARM_NEXT_EPISODE", "1").strip().lower()
             not in ("0", "false", "no", "off")
         ),
+        "cross_source_failover": False,
         "log_level": "INFO",
     }
 
