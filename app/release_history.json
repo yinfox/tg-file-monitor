@@ -1,5 +1,15 @@
 [
   {
+    "version": "0.13.59",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.59",
+    "changes": [
+      "perf(emby_gap_fill): pool HTTP sessions, persist TMDB cache, and parallelize season/page fetches",
+      "ci(release): 发版改为手动触发，push main 不再自动发版",
+      "docs(release): 补全 v0.13.56 / v0.13.58 中文更新说明"
+    ]
+  },
+  {
     "version": "0.13.58",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.58",
