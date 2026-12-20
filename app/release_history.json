@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.55",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.55",
+    "changes": [
+      "fix(drama_calendar): reopen history subs and fix Emby gap-fill for 115 path whitelist"
+    ]
+  },
+  {
     "version": "0.13.53",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.53",
