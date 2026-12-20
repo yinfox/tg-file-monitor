@@ -179,7 +179,6 @@
         background: var(--glass-bg-strong);
         border: 1px solid var(--glass-border);
         box-shadow: var(--glass-shadow);
-        backdrop-filter: blur(var(--glass-blur)) saturate(150%);
     }
 
     .card-header {
@@ -199,13 +198,11 @@
     .source-filter-block {
         background: rgba(255, 255, 255, 0.22);
         border: 1px solid rgba(148, 163, 184, 0.28);
-        backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     }
 
     .env-edit-group {
         background: rgba(255, 255, 255, 0.28);
         border: 1px solid rgba(148, 163, 184, 0.25);
-        backdrop-filter: blur(12px) saturate(130%);
     }
 
     .custom-category-card {
@@ -214,7 +211,6 @@
         border-radius: 0.65rem;
         padding: 0.75rem;
         box-shadow: 0 10px 24px rgba(15, 23, 42, 0.08);
-        backdrop-filter: blur(10px) saturate(130%);
     }
 
     .custom-category-card .form-label {
@@ -256,7 +252,6 @@
     .source-tabs .nav-link {
         background: rgba(255, 255, 255, 0.5);
         border: 1px solid rgba(148, 163, 184, 0.28);
-        backdrop-filter: blur(10px) saturate(140%);
     }
 
     .source-tabs .nav-link.active {
@@ -273,7 +268,6 @@
         border-radius: 0.95rem;
         background: rgba(15, 23, 42, 0.32);
         border: 1px solid rgba(255, 255, 255, 0.2);
-        backdrop-filter: blur(12px);
     }
 
     .drama-status-head {
@@ -525,7 +519,6 @@
         border: 1px solid rgba(148, 163, 184, 0.25);
         border-radius: 0.85rem;
         background: var(--glass-bg);
-        backdrop-filter: blur(var(--glass-blur)) saturate(150%);
         box-shadow: var(--glass-shadow);
         transition: transform 0.18s ease, box-shadow 0.18s ease, border-color 0.18s ease, background 0.18s ease;
         cursor: pointer;
@@ -575,7 +568,6 @@
         border: 1px solid rgba(148, 163, 184, 0.28);
         border-radius: 0.9rem;
         background: var(--glass-bg);
-        backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     }
 
     .source-panel[hidden] {
@@ -709,7 +701,6 @@
         border-radius: 0.8rem;
         background: rgba(255, 255, 255, 0.22);
         border: 1px solid rgba(148, 163, 184, 0.28);
-        backdrop-filter: blur(var(--glass-blur)) saturate(140%);
     }
 
     .source-filter-toggle {
@@ -782,7 +773,6 @@
         border-radius: 0.75rem;
         border: 1px solid rgba(148, 163, 184, 0.25);
         background: rgba(255, 255, 255, 0.28);
-        backdrop-filter: blur(12px) saturate(130%);
         margin-bottom: 0.6rem;
     }
 
@@ -921,7 +911,6 @@
         padding: 0.3rem 0.8rem;
         border: 1px solid rgba(148, 163, 184, 0.28);
         background: rgba(255, 255, 255, 0.5);
-        backdrop-filter: blur(10px) saturate(140%);
         color: #374151;
         font-size: 0.78rem;
         line-height: 1.25;
@@ -1328,7 +1317,7 @@
     .drama-note-card,
     .source-panel,
     .card.shadow-sm.border-primary {
-        animation: dramaFadeUp 0.56s cubic-bezier(0.22, 1, 0.36, 1) both;
+        animation: none;
     }
 
     .drama-overview-card:nth-child(2) {

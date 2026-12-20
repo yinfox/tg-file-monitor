@@ -2,11 +2,21 @@
                             var state = { category: '', source: '', status: '', q: '' };
                             var list = document.getElementById('lib_merged_list');
                             if (!list) return;
+                            var form = document.getElementById('drama_merged_form');
                             var items = Array.prototype.slice.call(list.querySelectorAll('.lib-merged-item'));
                             var countLabel = document.getElementById('lib_count_label');
                             var emptyHint = document.getElementById('lib_empty_hint');
+                            var totalHint = parseInt(list.getAttribute('data-total') || '0', 10) || items.length;
+                            var mergedListLoaded = items.length > 0 || !list.getAttribute('data-items-url');
+                            var mergedListLoading = false;
+                            var catLabels = { movie: '电影', tv: '电视剧', animation: '动漫', variety: '综艺' };
 
                             function applyFilter() {
+                                if (!mergedListLoaded) {
+                                    if (countLabel) countLabel.textContent = '共 ' + totalHint + ' 条（展开后加载）';
+                                    if (emptyHint) emptyHint.classList.add('d-none');
+                                    return;
+                                }
                                 var shown = 0;
                                 items.forEach(function (el) {
                                     var ok = true;
@@ -26,6 +36,127 @@
                                 if (emptyHint) emptyHint.classList.toggle('d-none', shown !== 0);
                             }
 
+                            function buildMergedRow(item) {
+                                var title = String((item && item.title) || '');
+                                var category = String((item && item.category) || '');
+                                var status = String((item && item.status) || '');
+                                var sources = Array.isArray(item && item.sources) ? item.sources : [];
+                                var sourceLabels = Array.isArray(item && item.source_labels) ? item.source_labels : [];
+
+                                var row = document.createElement('div');
+                                row.className = 'env-edit-item lib-merged-item';
+                                row.setAttribute('data-category', category);
+                                row.setAttribute('data-sources', sources.join(' '));
+                                row.setAttribute('data-status', status);
+                                row.setAttribute('data-title', title.toLowerCase());
+
+                                var cb = document.createElement('input');
+                                cb.className = 'form-check-input';
+                                cb.type = 'checkbox';
+                                cb.name = 'remove[]';
+                                cb.value = title;
+                                row.appendChild(cb);
+
+                                var orig = document.createElement('input');
+                                orig.type = 'hidden';
+                                orig.name = 'orig[]';
+                                orig.value = title;
+                                row.appendChild(orig);
+
+                                var input = document.createElement('input');
+                                input.type = 'text';
+                                input.className = 'form-control form-control-sm';
+                                input.name = 'title[]';
+                                input.value = title;
+                                row.appendChild(input);
+
+                                var meta = document.createElement('span');
+                                meta.className = 'env-edit-item-meta text-muted small ms-1 text-nowrap';
+                                if (category) {
+                                    var catBadge = document.createElement('span');
+                                    catBadge.className = 'badge bg-secondary lib-badge-cat';
+                                    catBadge.textContent = catLabels[category] || category;
+                                    meta.appendChild(catBadge);
+                                    meta.appendChild(document.createTextNode(' '));
+                                }
+                                sourceLabels.forEach(function (lbl) {
+                                    var srcBadge = document.createElement('span');
+                                    srcBadge.className = 'badge bg-primary lib-badge-src';
+                                    srcBadge.textContent = String(lbl || '');
+                                    meta.appendChild(srcBadge);
+                                    meta.appendChild(document.createTextNode(' '));
+                                });
+                                var suffix = item && item.tmdbid ? ('TMDB:' + item.tmdbid) : 'TMDB 待确认';
+                                if (item && item.year) suffix += ' · ' + item.year;
+                                if (status === 'finished') suffix += ' · 已完结';
+                                meta.appendChild(document.createTextNode(suffix));
+                                row.appendChild(meta);
+                                return row;
+                            }
+
+                            function ensureMergedListLoaded() {
+                                if (mergedListLoaded || mergedListLoading) return;
+                                var url = list.getAttribute('data-items-url');
+                                if (!url) {
+                                    mergedListLoaded = true;
+                                    applyFilter();
+                                    return;
+                                }
+                                mergedListLoading = true;
+                                var loadingHint = document.getElementById('lib_loading_hint');
+                                if (loadingHint) loadingHint.textContent = '正在加载大名单条目…';
+                                fetch(url, {
+                                    credentials: 'same-origin',
+                                    headers: { 'Accept': 'application/json' }
+                                })
+                                    .then(function (resp) {
+                                        if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                                        return resp.json();
+                                    })
+                                    .then(function (data) {
+                                        var rawItems = Array.isArray(data && data.items) ? data.items : [];
+                                        var frag = document.createDocumentFragment();
+                                        items = rawItems.map(function (it) {
+                                            var row = buildMergedRow(it);
+                                            frag.appendChild(row);
+                                            return row;
+                                        });
+                                        list.replaceChildren(frag);
+                                        mergedListLoaded = true;
+                                        applyFilter();
+                                    })
+                                    .catch(function () {
+                                        var hint = document.createElement('div');
+                                        hint.className = 'env-edit-empty text-danger';
+                                        hint.id = 'lib_loading_hint';
+                                        hint.textContent = '大名单加载失败，请重新打开重试。';
+                                        list.replaceChildren(hint);
+                                    })
+                                    .finally(function () {
+                                        mergedListLoading = false;
+                                    });
+                            }
+
+                            window.__ensureDramaMergedListLoaded = ensureMergedListLoaded;
+
+                            var editPanel = document.getElementById('env_edit_panel');
+                            if (editPanel) {
+                                editPanel.addEventListener('show.bs.collapse', ensureMergedListLoaded);
+                                if (editPanel.classList.contains('show')) {
+                                    ensureMergedListLoaded();
+                                }
+                            }
+
+                            if (form) {
+                                form.addEventListener('submit', function (event) {
+                                    if (!mergedListLoaded) {
+                                        event.preventDefault();
+                                        ensureMergedListLoaded();
+                                        window.alert('大名单条目仍在加载中，请稍后再保存。');
+                                    }
+                                });
+                            }
+
                             document.querySelectorAll('.lib-filter-chips').forEach(function (group) {
                                 var key = group.getAttribute('data-filter-group');
                                 group.querySelectorAll('.lib-chip').forEach(function (chip) {
@@ -33,6 +164,7 @@
                                         group.querySelectorAll('.lib-chip').forEach(function (c) { c.classList.remove('active'); });
                                         chip.classList.add('active');
                                         state[key] = chip.getAttribute('data-value') || '';
+                                        ensureMergedListLoaded();
                                         applyFilter();
                                     });
                                 });
@@ -42,6 +174,7 @@
                             if (searchInput) {
                                 searchInput.addEventListener('input', function () {
                                     state.q = (searchInput.value || '').trim().toLowerCase();
+                                    ensureMergedListLoaded();
                                     applyFilter();
                                 });
                             }
@@ -173,6 +306,9 @@
             dramaSectionModalLabel.textContent = dramaSectionModalTitles[targetSelector] || '配置';
             dramaSectionModalBody.appendChild(container);
             dramaSectionModalInstance.show();
+            if (targetSelector === '#section-whitelist' && typeof window.__ensureDramaMergedListLoaded === 'function') {
+                window.__ensureDramaMergedListLoaded();
+            }
 
             const scrollToTarget = () => {
                 if (targetSelector !== containerSelector) {
@@ -690,9 +826,21 @@
             });
         });
 
+        let navRafPending = false;
+        function scheduleUpdateDramaNav() {
+            if (navRafPending) {
+                return;
+            }
+            navRafPending = true;
+            window.requestAnimationFrame(() => {
+                navRafPending = false;
+                updateDramaNav();
+            });
+        }
+
         updateDramaNav();
-        window.addEventListener('scroll', updateDramaNav, { passive: true });
-        window.addEventListener('resize', updateDramaNav);
+        window.addEventListener('scroll', scheduleUpdateDramaNav, { passive: true });
+        window.addEventListener('resize', scheduleUpdateDramaNav, { passive: true });
 
         const initialHash = window.location.hash || '';
         if (initialHash && document.querySelector(initialHash)) {

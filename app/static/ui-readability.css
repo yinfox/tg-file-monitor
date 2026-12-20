@@ -273,8 +273,8 @@ a:not(.btn):not(.nav-link):not(.dropdown-item):hover {
 }
 
 /* 7.3 认证页 / 公共页 body 钢蓝渐变 → 紫色极光底（仅浅色模式） */
-:root:not([data-theme="dark"]) body:has(.auth-shell),
-:root:not([data-theme="dark"]) body:has(.public-shell) {
+:root:not([data-theme="dark"]) body.auth-page,
+:root:not([data-theme="dark"]) body.public-page {
     background:
         radial-gradient(38% 44% at 26% 0%, rgba(139, 92, 246, 0.16), transparent 68%),
         radial-gradient(42% 48% at 72% 0%, rgba(99, 102, 241, 0.12), transparent 68%),

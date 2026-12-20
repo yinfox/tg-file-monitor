@@ -3,7 +3,7 @@
 {% block title %}万能下载工具{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/downloader.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/downloader.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -195,5 +195,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='pages/downloader.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/downloader.js', v=version) }}"></script>
 {% endblock %}

@@ -707,6 +707,18 @@ def register_core_routes(flask_app, app_mod) -> None:
         force = str(request.args.get("force") or "").strip().lower() in {"1", "true", "yes", "on"}
         return jsonify(app_mod._get_version_check_result(force=force))
 
+    @flask_app.route("/api/release_history", methods=["GET"])
+    @app_mod.login_required
+    def api_release_history():
+        history = list(app_mod.RELEASE_HISTORY)
+        resp = jsonify({
+            "success": True,
+            "total": len(history),
+            "items": history[5:],
+        })
+        resp.headers["Cache-Control"] = "private, max-age=3600"
+        return resp
+
     @flask_app.route("/login", methods=["GET", "POST"])
     @app_mod.login_required
     async def login():

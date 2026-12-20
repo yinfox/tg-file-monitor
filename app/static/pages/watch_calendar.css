@@ -40,7 +40,6 @@
         border-radius: 1rem;
         background: var(--calendar-surface);
         box-shadow: 0 14px 35px rgba(15, 23, 42, 0.05);
-        backdrop-filter: blur(16px);
     }
 
     .watch-calendar-heading {

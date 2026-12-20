@@ -3,7 +3,7 @@
 {% block title %}文件同步配置中心{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/file_config.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/file_config.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -491,5 +491,5 @@
   "extensionConfigUrl": url_for('extension_config'),
 }|tojson }}
 </script>
-<script src="{{ url_for('static', filename='pages/file_config.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/file_config.js', v=version) }}"></script>
 {% endblock %}

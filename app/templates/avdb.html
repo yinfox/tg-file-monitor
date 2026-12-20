@@ -3,7 +3,7 @@
 {% block title %}AVdb 自动下载{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/avdb.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/avdb.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -315,5 +315,5 @@
 
 {% block scripts %}
 <script id="avdbTasksBoot" type="application/json">{{ tasks|tojson }}</script>
-<script defer src="{{ url_for('static', filename='pages/avdb.js') }}"></script>
+<script defer src="{{ url_for('static', filename='pages/avdb.js', v=version) }}"></script>
 {% endblock %}

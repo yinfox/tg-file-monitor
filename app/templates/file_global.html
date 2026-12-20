@@ -3,7 +3,7 @@
 {% block title %}文件同步全局{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/file_global.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/file_global.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -204,5 +204,5 @@
   "allowedBrowsePath": file_view.allowed_browse_path,
 }|tojson }}
 </script>
-<script src="{{ url_for('static', filename='pages/file_global.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/file_global.js', v=version) }}"></script>
 {% endblock %}

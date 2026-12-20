@@ -16,7 +16,7 @@
 {% block title %}{{ service_title }}{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/drama_calendar_log.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/drama_calendar_log.css', v=version) }}">
 {% endblock %}
 
 {% block content %}

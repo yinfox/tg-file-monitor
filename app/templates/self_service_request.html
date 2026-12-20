@@ -3,7 +3,7 @@
 {% block title %}自助观影中心{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/self_service_request.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/self_service_request.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -232,5 +232,5 @@
 
 {% block scripts %}
 <script id="selfServiceInitialResult" type="application/json">{{ request_result|tojson if request_result else 'null' }}</script>
-<script defer src="{{ url_for('static', filename='pages/self_service.js') }}"></script>
+<script defer src="{{ url_for('static', filename='pages/self_service.js', v=version) }}"></script>
 {% endblock %}

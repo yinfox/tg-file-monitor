@@ -726,6 +726,73 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertEqual(response.headers.get("X-Frame-Options"), "SAMEORIGIN")
         self.assertEqual(response.headers.get("Referrer-Policy"), "same-origin")
 
+    def test_frontend_perf_optimizations_and_lazy_endpoints(self):
+        import gzip as _gzip
+        import re as _re
+        from pathlib import Path as _Path
+
+        self._login()
+
+        # 1. 首页与追剧页 HTML 体积显著下降（不再内联全部历史版本 / 大名单条目）
+        home_resp = self.client.get("/")
+        self.assertEqual(home_resp.status_code, 200)
+        home_raw = home_resp.get_data()
+        self.assertLess(len(home_raw), 60 * 1024)
+        self.assertIn(b"releaseNotesExtraContainer", home_raw)
+
+        with patch.object(
+            app_module,
+            "_build_drama_library_merged_view",
+            return_value={"items": [{"title": "示例剧集", "category": "tv", "sources": ["calendar"], "source_labels": ["日历"], "status": "ongoing"}], "source_tags": []},
+        ):
+            drama_resp = self.client.get("/drama_calendar")
+        self.assertEqual(drama_resp.status_code, 200)
+        drama_raw = drama_resp.get_data()
+        self.assertLess(len(drama_raw), 120 * 1024)
+        self.assertIn(b"data-items-url=", drama_raw)
+        self.assertNotIn("示例剧集".encode("utf-8"), drama_raw)
+
+        # 2. 惰性加载接口返回预期结构
+        rel_resp = self.client.get("/api/release_history")
+        self.assertEqual(rel_resp.status_code, 200)
+        rel_json = rel_resp.get_json()
+        self.assertTrue(rel_json.get("success"))
+        self.assertEqual(rel_json.get("total"), len(app_module.RELEASE_HISTORY))
+        self.assertEqual(len(rel_json.get("items") or []), max(0, len(app_module.RELEASE_HISTORY) - 5))
+
+        lib_resp = self.client.get("/api/drama_calendar/library_items")
+        self.assertEqual(lib_resp.status_code, 200)
+        lib_json = lib_resp.get_json()
+        self.assertTrue(lib_json.get("success"))
+        self.assertIsInstance(lib_json.get("items"), list)
+        self.assertIsInstance(lib_json.get("source_tags"), list)
+
+        # 3. Gzip 压缩协商（带 Accept-Encoding: gzip 返回压缩体，不带返回明文）
+        gz_resp = self.client.get("/", headers={"Accept-Encoding": "gzip"})
+        self.assertEqual(gz_resp.headers.get("Content-Encoding"), "gzip")
+        self.assertIn("Accept-Encoding", gz_resp.headers.get("Vary") or "")
+        gz_body = gz_resp.get_data()
+        self.assertLess(len(gz_body), len(home_raw))
+        self.assertEqual(_gzip.decompress(gz_body), home_raw)
+        self.assertIsNone(home_resp.headers.get("Content-Encoding"))
+
+        # 4. 所有模板中的 .css / .js 静态链接均含 v= 版本指纹
+        tpl_dir = _Path(__file__).resolve().parent.parent / "app" / "templates"
+        static_re = _re.compile(r"url_for\(\s*['\"]static['\"]\s*,\s*filename=['\"][^'\"]+\.(?:css|js)['\"]([^)]*)\)")
+        for tpl_path in sorted(tpl_dir.glob("*.html")):
+            text = tpl_path.read_text(encoding="utf-8")
+            for match in static_re.finditer(text):
+                self.assertIn("v=", match.group(1), f"{tpl_path.name} missing v= in {match.group(0)}")
+
+        # 5. 主题 CSS 不再含重型全屏模糊动画与 background-attachment: fixed
+        for css_name in ("ui-theme.css", "ui-skins.css"):
+            css_text = self.client.get(f"/static/{css_name}").get_data(as_text=True)
+            self.assertNotIn("background-attachment: fixed", css_text, css_name)
+            self.assertNotIn("animation: aurora-drift", css_text, css_name)
+            self.assertNotIn("animation: aurora-glow-pulse", css_text, css_name)
+            self.assertNotIn("filter: blur(30px)", css_text, css_name)
+            self.assertNotIn("filter: blur(48px)", css_text, css_name)
+
 
 if __name__ == "__main__":
     unittest.main()

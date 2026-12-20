@@ -64,7 +64,7 @@
     const generated = new WeakSet();
 
     function normalizeText(element) {
-        const raw = element.getAttribute('data-help-content') || element.innerText || element.textContent || '';
+        const raw = element.getAttribute('data-help-content') || element.textContent || '';
         return raw
             .replace(/\r/g, '')
             .replace(/[ \t]+/g, ' ')
@@ -172,8 +172,8 @@
         return container.querySelector(TITLE_SELECTORS);
     }
 
-    function compactElement(element) {
-        const text = normalizeText(element);
+    function compactElement(element, precomputedText) {
+        const text = precomputedText !== undefined ? precomputedText : normalizeText(element);
         if (shouldSkip(element, text)) {
             return;
         }
@@ -222,30 +222,68 @@
         }
     }
 
-    function initPopovers(root = document) {
-        const triggers = root.querySelectorAll('.compact-help-trigger[data-bs-toggle="popover"]');
-        triggers.forEach((trigger) => {
-            if (trigger.dataset.helpReady === '1') {
+    let delegateBound = false;
+
+    function activatePopover(trigger) {
+        if (!trigger || trigger.dataset.helpReady === '1') {
+            return;
+        }
+        trigger.dataset.helpReady = '1';
+        if (window.bootstrap && window.bootstrap.Popover) {
+            const instance = window.bootstrap.Popover.getOrCreateInstance(trigger, {
+                container: 'body',
+                html: false,
+                trigger: 'hover focus'
+            });
+            instance.show();
+        }
+    }
+
+    function bindPopoverDelegate() {
+        if (delegateBound) {
+            return;
+        }
+        delegateBound = true;
+        const onEnterOrFocus = (event) => {
+            const target = event.target;
+            if (!target || typeof target.closest !== 'function') {
                 return;
             }
-            trigger.dataset.helpReady = '1';
-            if (window.bootstrap && window.bootstrap.Popover) {
-                window.bootstrap.Popover.getOrCreateInstance(trigger, {
-                    container: 'body',
-                    html: false,
-                    trigger: 'hover focus'
-                });
-            } else {
-                trigger.addEventListener('click', () => {
-                    window.alert(trigger.getAttribute('data-bs-content') || '');
-                });
+            const trigger = target.closest('.compact-help-trigger[data-bs-toggle="popover"]');
+            if (trigger) {
+                activatePopover(trigger);
             }
-        });
+        };
+        if ('onpointerenter' in window) {
+            document.addEventListener('pointerenter', onEnterOrFocus, true);
+        } else {
+            document.addEventListener('mouseenter', onEnterOrFocus, true);
+        }
+        document.addEventListener('focusin', onEnterOrFocus, true);
+        document.addEventListener('click', (event) => {
+            if (window.bootstrap && window.bootstrap.Popover) {
+                return;
+            }
+            const target = event.target;
+            if (!target || typeof target.closest !== 'function') {
+                return;
+            }
+            const trigger = target.closest('.compact-help-trigger[data-bs-toggle="popover"]');
+            if (trigger) {
+                window.alert(trigger.getAttribute('data-bs-content') || '');
+            }
+        }, true);
+    }
+
+    function initPopovers(root = document) {
+        bindPopoverDelegate();
+        void root;
     }
 
     function runCompactHelp(root = document) {
         const candidates = Array.from(root.querySelectorAll(CANDIDATE_SELECTORS));
-        candidates.forEach(compactElement);
+        const items = candidates.map((element) => [element, normalizeText(element)]);
+        items.forEach(([element, text]) => compactElement(element, text));
         initPopovers(root);
     }
 

@@ -3,7 +3,7 @@
 {% block title %}Emby 管理{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/emby_manage.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/emby_manage.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -2298,5 +2298,5 @@
   "moviepilotDownloadersUrl": url_for('emby_gap_fill_moviepilot_downloaders'),
 }|tojson }}
 </script>
-<script src="{{ url_for('static', filename='pages/emby_manage.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/emby_manage.js', v=version) }}"></script>
 {% endblock %}

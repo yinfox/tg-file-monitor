@@ -39,7 +39,7 @@
 .drama-subscription-tag.is-self { background: var(--ui-success-soft); color: var(--ui-success-ink); }
 .drama-subscription-tag.is-manual { background: var(--ui-neutral-soft); color: var(--ui-neutral-ink); }
 .drama-subscriptions-grid { display: grid; grid-template-columns: repeat(auto-fill, minmax(150px, 1fr)); gap: 1.2rem 1rem; }
-.drama-subscription { min-width: 0; }
+.drama-subscription { min-width: 0; content-visibility: auto; contain-intrinsic-size: auto 260px; }
 .drama-subscription-art { display: block; position: relative; aspect-ratio: 2 / 3; overflow: hidden; border-radius: .65rem; background: var(--mp-surface); box-shadow: var(--mp-shadow); text-decoration: none; }
 .drama-subscription-art img { width: 100%; height: 100%; object-fit: cover; position: absolute; inset: 0; }
 .drama-subscription-art img[hidden] { display: none; }
@@ -75,7 +75,7 @@
 }
 .drama-subscription { position: relative; }
 .drama-subscription-prune { position: absolute; top: 2.15rem; right: .5rem; padding: .12rem .4rem; border-radius: .35rem; background: rgba(251, 191, 36, .95); color: #451a03; font-size: .66rem; font-weight: 800; white-space: nowrap; box-shadow: 0 1px 4px rgba(0,0,0,.25); }
-.drama-subscription-remove { position: absolute; right: 0; bottom: 0; z-index: 2; border: none; border-radius: .5rem 0 0 0; padding: .3rem .5rem; background: rgba(220, 38, 38, .82); color: #fff; font-size: .68rem; font-weight: 700; line-height: 1; letter-spacing: .05em; cursor: pointer; backdrop-filter: blur(2px); transition: background .15s ease; }
+.drama-subscription-remove { position: absolute; right: 0; bottom: 0; z-index: 2; border: none; border-radius: .5rem 0 0 0; padding: .3rem .5rem; background: rgba(220, 38, 38, .88); color: #fff; font-size: .68rem; font-weight: 700; line-height: 1; letter-spacing: .05em; cursor: pointer; transition: background-color .15s ease; }
 .drama-subscription-remove:hover { background: #b91c1c; }
 .drama-subscription-remove:disabled { cursor: wait; opacity: .6; }
 .drama-add-candidate-adding { margin-left: auto; flex: none; font-size: .72rem; font-weight: 700; color: var(--mp-accent, #8b5cf6); }
@@ -86,7 +86,7 @@
 .drama-subscriptions-blacklist-row + .drama-subscriptions-blacklist-row { border-top: 1px solid var(--mp-border); }
 .drama-subscriptions-blacklist-title { font-weight: 700; color: var(--mp-ink); }
 .drama-subscriptions-blacklist-time { color: var(--mp-muted); font-size: .7rem; flex: 1; }
-.drama-add-modal { position: fixed; inset: 0; z-index: 1050; display: flex; align-items: flex-start; justify-content: center; padding: 10vh 1rem 1rem; background: rgba(10, 10, 20, .55); backdrop-filter: blur(3px); }
+.drama-add-modal { position: fixed; inset: 0; z-index: 1050; display: flex; align-items: flex-start; justify-content: center; padding: 10vh 1rem 1rem; background: rgba(10, 10, 20, .62); }
 .drama-add-modal[hidden] { display: none; }
 .drama-add-dialog { width: min(560px, 100%); max-height: 76vh; display: flex; flex-direction: column; background: var(--mp-surface); border: 1px solid var(--mp-border); border-radius: .8rem; box-shadow: 0 18px 50px rgba(0,0,0,.35); overflow: hidden; }
 .drama-add-head { display: flex; align-items: center; justify-content: space-between; padding: .8rem 1rem .4rem; }

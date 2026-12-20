@@ -912,6 +912,16 @@ def register_drama_routes(flask_app, app_mod) -> None:
             emby_drive_scope=emby_drive_scope,
         )
 
+    @flask_app.route("/api/drama_calendar/library_items", methods=["GET"])
+    @app_mod.login_required
+    def drama_library_items_api():
+        merged = app_mod._build_drama_library_merged_view()
+        return jsonify({
+            "success": True,
+            "items": merged.get("items") or [],
+            "source_tags": merged.get("source_tags") or [],
+        })
+
     @flask_app.route("/api/drama_calendar/subscriptions")
     @app_mod.login_required
     def drama_subscription_data():

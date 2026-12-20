@@ -1,7 +1,7 @@
 {% extends "base.html" %}
 {% block extra_head %}
 <script src="{{ url_for('static', filename='vendor/sortable/Sortable.min.js', v=version) }}" defer></script>
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/config.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/config.css', v=version) }}">
 {% endblock %}
 
 {% block title %}Telegram 配置中心{% endblock %}
@@ -539,5 +539,5 @@
   "extensionConfigUrl": url_for('extension_config'),
 }|tojson }}
 </script>
-<script src="{{ url_for('static', filename='pages/config.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/config.js', v=version) }}"></script>
 {% endblock %}

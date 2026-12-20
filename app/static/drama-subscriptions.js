@@ -300,6 +300,7 @@
             grid.append(element('p', 'drama-subscriptions-empty', items.length ? '没有符合条件的条目' : '大名单为空，可在下方添加关键词或执行来源抓取。'));
             return;
         }
+        const fragment = document.createDocumentFragment();
         visible.forEach(item => {
             const card = element('article', 'drama-subscription');
             const art = element(item.tmdb_url ? 'a' : 'div', 'drama-subscription-art');
@@ -405,8 +406,9 @@
                 });
                 card.append(tagRow);
             }
-            grid.append(card);
+            fragment.append(card);
         });
+        grid.append(fragment);
     }
 
     // 黑名单面板：列出拉黑条目，支持恢复（移出黑名单）

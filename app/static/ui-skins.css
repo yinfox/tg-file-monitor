@@ -26,7 +26,6 @@ body {
     font-family: var(--ui-font-sans) !important;
     -webkit-font-smoothing: antialiased;
     -moz-osx-font-smoothing: grayscale;
-    text-rendering: optimizeLegibility;
 }
 
 /* 统计数字、表格、版本号统一等宽对齐 */
@@ -111,7 +110,7 @@ body {
     gap: 0.3rem;
     cursor: pointer;
     white-space: nowrap;
-    transition: all 0.18s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
 .skin-pill:hover {
@@ -159,7 +158,7 @@ body {
     align-items: center;
     justify-content: center;
     cursor: pointer;
-    transition: all 0.18s ease;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease;
 }
 
 .skin-cycle-btn:hover {
@@ -206,6 +205,14 @@ body {
 .skin-toast.is-visible {
     opacity: 1;
     transform: translate(-50%, 0);
+}
+
+:root[data-skin] body::before,
+html.home-page-shell[data-skin] body::before,
+:root[data-skin] .sidebar::after {
+    display: none !important;
+    animation: none !important;
+    filter: none !important;
 }
 
 /* =========================================================================
@@ -488,16 +495,39 @@ body {
     box-shadow: none !important;
 }
 
+:root[data-skin="minimal"] .sidebar,
+:root[data-skin="minimal"] .sidebar-footer,
+:root[data-skin="minimal"] .card,
+:root[data-skin="minimal"] .card-header,
+:root[data-skin="minimal"] .settings-section,
+:root[data-skin="minimal"] .accordion-item,
+:root[data-skin="minimal"] .mobile-header,
+:root[data-skin="minimal"] .modal-content,
+:root[data-skin="minimal"] .dropdown-menu,
+:root[data-skin="minimal"] .alert,
+:root[data-skin="minimal"] .home-hero,
+:root[data-skin="minimal"] .home-panel,
+:root[data-skin="minimal"] .home-control-item,
+:root[data-skin="minimal"] .settings-topbar,
+:root[data-skin="minimal"] .file-topbar,
+:root[data-skin="minimal"] .extension-top,
+:root[data-skin="minimal"] .emby-hero,
+:root[data-skin="minimal"] .emby-tabbar,
+:root[data-skin="minimal"] .drama-hero {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
 /* =========================================================================
    方案 B：cinema — 影院毛玻璃风（Apple tvOS / Emby 沉浸媒体质感）
    ========================================================================= */
 :root[data-skin="cinema"] {
     --ui-bg: #eaf0f8;
     --ui-bg-tint: rgba(2, 132, 199, 0.09);
-    --ui-surface: rgba(255, 255, 255, 0.72);
-    --ui-surface-soft: rgba(241, 246, 252, 0.72);
-    --ui-surface-sunken: rgba(226, 235, 247, 0.65);
-    --ui-surface-raised: rgba(255, 255, 255, 0.86);
+    --ui-surface: rgba(255, 255, 255, 0.84);
+    --ui-surface-soft: rgba(241, 246, 252, 0.84);
+    --ui-surface-sunken: rgba(226, 235, 247, 0.78);
+    --ui-surface-raised: rgba(255, 255, 255, 0.92);
 
     --ui-border: rgba(255, 255, 255, 0.75);
     --ui-border-strong: rgba(14, 165, 233, 0.28);
@@ -551,10 +581,10 @@ body {
 :root[data-skin="cinema"][data-theme="dark"] {
     --ui-bg: #070b14;
     --ui-bg-tint: rgba(56, 189, 248, 0.12);
-    --ui-surface: rgba(16, 24, 41, 0.68);
-    --ui-surface-soft: rgba(23, 34, 56, 0.72);
-    --ui-surface-sunken: rgba(10, 15, 27, 0.78);
-    --ui-surface-raised: rgba(26, 38, 64, 0.80);
+    --ui-surface: rgba(16, 24, 41, 0.84);
+    --ui-surface-soft: rgba(23, 34, 56, 0.86);
+    --ui-surface-sunken: rgba(10, 15, 27, 0.88);
+    --ui-surface-raised: rgba(26, 38, 64, 0.90);
 
     --ui-border: rgba(148, 196, 255, 0.14);
     --ui-border-strong: rgba(56, 189, 248, 0.34);
@@ -591,7 +621,7 @@ body {
         radial-gradient(ellipse 65% 50% at 12% 8%, rgba(56, 189, 248, 0.22), transparent 62%),
         radial-gradient(ellipse 55% 45% at 88% 14%, rgba(99, 102, 241, 0.14), transparent 60%),
         radial-gradient(ellipse 60% 50% at 78% 92%, rgba(245, 158, 11, 0.11), transparent 65%) !important;
-    background-attachment: fixed !important;
+    background-attachment: scroll !important;
     color: var(--ui-ink) !important;
 }
 
@@ -601,14 +631,14 @@ body {
         radial-gradient(ellipse 60% 45% at 14% 6%, rgba(56, 189, 248, 0.18), transparent 60%),
         radial-gradient(ellipse 52% 42% at 88% 12%, rgba(59, 130, 246, 0.15), transparent 58%),
         radial-gradient(ellipse 55% 45% at 75% 95%, rgba(245, 158, 11, 0.10), transparent 64%) !important;
-    background-attachment: fixed !important;
+    background-attachment: scroll !important;
 }
 
 /* cinema: 磨砂毛玻璃侧边栏 */
 :root[data-skin="cinema"] .sidebar {
     background: var(--ui-surface) !important;
-    backdrop-filter: blur(22px) saturate(160%) !important;
-    -webkit-backdrop-filter: blur(22px) saturate(160%) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
     border-right: 1px solid var(--ui-border) !important;
     box-shadow: 4px 0 30px rgba(0, 0, 0, 0.08) !important;
 }
@@ -645,24 +675,25 @@ body {
 }
 
 :root[data-skin="cinema"] .sidebar-footer {
-    background: rgba(255, 255, 255, 0.35) !important;
+    background: rgba(255, 255, 255, 0.55) !important;
     border-top: 1px solid var(--ui-border-hairline) !important;
-    backdrop-filter: blur(16px) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 
 :root[data-skin="cinema"][data-theme="dark"] .sidebar-footer {
-    background: rgba(9, 14, 26, 0.62) !important;
+    background: rgba(9, 14, 26, 0.78) !important;
 }
 
-/* cinema: 毛玻璃折射高光卡片 */
+/* cinema: 通透折射高光卡片（去除滚动区重型模糊以保持流畅帧率） */
 :root[data-skin="cinema"] .card,
 :root[data-skin="cinema"] .main-content .card,
 :root[data-skin="cinema"] .pp-card,
 :root[data-skin="cinema"] .auth-card,
 :root[data-skin="cinema"] .modal-content {
     background: var(--ui-surface) !important;
-    backdrop-filter: blur(18px) saturate(155%) !important;
-    -webkit-backdrop-filter: blur(18px) saturate(155%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     border: 1px solid var(--ui-border) !important;
     border-radius: var(--ui-radius-lg) !important;
     box-shadow: var(--ui-shadow-sm) !important;
@@ -721,7 +752,8 @@ body {
 
 :root[data-skin="cinema"] .mobile-header {
     background: var(--ui-surface-raised) !important;
-    backdrop-filter: blur(18px) saturate(150%) !important;
+    backdrop-filter: blur(8px) !important;
+    -webkit-backdrop-filter: blur(8px) !important;
     border-bottom: 1px solid var(--ui-border) !important;
 }
 
@@ -825,7 +857,7 @@ body {
     background-image:
         radial-gradient(circle at 0% 0%, rgba(139, 92, 246, 0.10), transparent 42%),
         radial-gradient(circle at 100% 100%, rgba(192, 132, 252, 0.08), transparent 44%) !important;
-    background-attachment: fixed !important;
+    background-attachment: scroll !important;
     color: var(--ui-ink) !important;
 }
 
@@ -950,6 +982,29 @@ body {
     border-bottom: 1px solid var(--ui-border) !important;
 }
 
+:root[data-skin="bento"] .sidebar,
+:root[data-skin="bento"] .sidebar-footer,
+:root[data-skin="bento"] .card,
+:root[data-skin="bento"] .card-header,
+:root[data-skin="bento"] .settings-section,
+:root[data-skin="bento"] .accordion-item,
+:root[data-skin="bento"] .mobile-header,
+:root[data-skin="bento"] .modal-content,
+:root[data-skin="bento"] .dropdown-menu,
+:root[data-skin="bento"] .alert,
+:root[data-skin="bento"] .home-hero,
+:root[data-skin="bento"] .home-panel,
+:root[data-skin="bento"] .home-control-item,
+:root[data-skin="bento"] .settings-topbar,
+:root[data-skin="bento"] .file-topbar,
+:root[data-skin="bento"] .extension-top,
+:root[data-skin="bento"] .emby-hero,
+:root[data-skin="bento"] .emby-tabbar,
+:root[data-skin="bento"] .drama-hero {
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
+}
+
 /* =========================================================================
    三套皮肤统一适配：侧栏退出按钮、深色可读性、播放代理 & 登录页微调
    ========================================================================= */
@@ -988,7 +1043,8 @@ body {
 }
 
 :root[data-skin="cinema"] .pp-cmd-bar {
-    backdrop-filter: blur(18px) saturate(150%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 
 :root[data-skin] .pp-tab-btn.active {
@@ -1086,13 +1142,13 @@ body {
     background: var(--ui-surface-soft) !important;
 }
 
-/* cinema 首页：通透影院毛玻璃 + 环境折射高光 */
+/* cinema 首页：通透影院卡片 + 环境折射高光 */
 :root[data-skin="cinema"] .home-hero,
 :root[data-skin="cinema"] .home-panel,
 :root[data-skin="cinema"] .home-control-item {
     background: var(--ui-surface) !important;
-    backdrop-filter: blur(20px) saturate(155%) !important;
-    -webkit-backdrop-filter: blur(20px) saturate(155%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     border: 1px solid var(--ui-border) !important;
     border-radius: var(--ui-radius-lg) !important;
     box-shadow: var(--ui-shadow-sm) !important;
@@ -1110,7 +1166,8 @@ body {
 :root[data-skin="cinema"] .home-chip,
 :root[data-skin="cinema"] .home-icon-button {
     background: var(--ui-surface) !important;
-    backdrop-filter: blur(14px) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
     border: 1px solid var(--ui-border) !important;
     color: var(--ui-ink) !important;
 }
@@ -1178,8 +1235,8 @@ body {
 :root[data-skin="cinema"] .emby-hero,
 :root[data-skin="cinema"] .emby-tabbar,
 :root[data-skin="cinema"] .drama-hero {
-    backdrop-filter: blur(20px) saturate(155%) !important;
-    -webkit-backdrop-filter: blur(20px) saturate(155%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 
 /* 追剧日历顶部大条中和为与三皮肤统一的柔和 Hero 卡片 */
@@ -1255,7 +1312,7 @@ body {
     color: var(--ui-ink-soft) !important;
     background: transparent !important;
     border: 1px solid transparent !important;
-    transition: all 0.16s ease !important;
+    transition: background-color 0.16s ease, border-color 0.16s ease, color 0.16s ease !important;
 }
 
 :root[data-skin] .emby-tabbar .nav-link:hover,
@@ -1346,7 +1403,8 @@ body {
 :root[data-skin="cinema"] .extension-card,
 :root[data-skin="cinema"] .extension-form-card,
 :root[data-skin="cinema"] .settings-fold {
-    backdrop-filter: blur(18px) saturate(150%) !important;
+    backdrop-filter: none !important;
+    -webkit-backdrop-filter: none !important;
 }
 
 :root[data-skin] .extension-card:hover {

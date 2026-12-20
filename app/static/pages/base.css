@@ -82,11 +82,9 @@
             background:
                 radial-gradient(circle at top right, rgba(255, 255, 255, 0.12), transparent 30%),
                 linear-gradient(180deg, rgba(255, 255, 255, 0.22), rgba(255, 255, 255, 0.08));
-            backdrop-filter: blur(25px) saturate(120%);
-            -webkit-backdrop-filter: blur(25px) saturate(120%);
             border-right: 1px solid rgba(255, 255, 255, 0.25);
             box-shadow: 10px 0 30px rgba(0, 0, 0, 0.4);
-            transition: all 0.3s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: transform 0.25s cubic-bezier(0.4, 0, 0.2, 1);
             color: var(--page-ink);
             padding: 1.5rem 0 0;
             overflow-x: hidden;
@@ -119,7 +117,6 @@
             height: 180px;
             border-radius: 50%;
             background: radial-gradient(circle, rgba(56, 189, 248, 0.06), transparent 70%);
-            filter: blur(10px);
             opacity: 0.82;
         }
 
@@ -278,7 +275,7 @@
             font-weight: 600;
             border: 1px solid transparent;
             border-radius: 1.1rem;
-            transition: all 0.2s cubic-bezier(0.4, 0, 0.2, 1);
+            transition: background-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), border-color 0.2s cubic-bezier(0.4, 0, 0.2, 1), color 0.2s cubic-bezier(0.4, 0, 0.2, 1), box-shadow 0.2s cubic-bezier(0.4, 0, 0.2, 1);
             white-space: nowrap;
             text-overflow: ellipsis;
             font-size: 0.88rem;
@@ -296,7 +293,7 @@
             color: var(--icon-color);
             background: var(--ui-primary-soft, rgba(139, 92, 246, 0.10));
             opacity: 1;
-            transition: all 0.2s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
             flex: 0 0 1.75rem;
         }
 
@@ -336,7 +333,6 @@
             width: 100%;
             border-top: 1px solid rgba(255, 255, 255, 0.35);
             background: rgba(255, 255, 255, 0.18);
-            backdrop-filter: blur(10px);
         }
 
         .sidebar-footer .btn-outline-light {
@@ -357,7 +353,6 @@
         .main-content {
             margin-left: var(--sidebar-width);
             padding: 2rem 2rem 2.4rem;
-            transition: all 0.3s;
             position: relative;
             min-height: 100vh;
         }
@@ -433,8 +428,6 @@
         .card {
             background:
                 linear-gradient(180deg, var(--glass-bg-strong), var(--glass-bg));
-            backdrop-filter: blur(25px) saturate(120%);
-            -webkit-backdrop-filter: blur(25px) saturate(120%);
             border: 1px solid var(--glass-border);
             border-radius: 1.5rem;
             box-shadow: var(--panel-shadow);
@@ -508,7 +501,7 @@
             border: 1px solid rgba(15, 23, 42, 0.12);
             color: var(--page-ink);
             border-radius: 0.62rem;
-            transition: all 0.2s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
 
         .form-control::placeholder,
@@ -600,8 +593,6 @@
             border: 1px solid rgba(125, 160, 190, 0.24);
             border-radius: 0.85rem;
             box-shadow: 0 28px 70px rgba(15, 35, 55, 0.28);
-            backdrop-filter: blur(20px) saturate(130%);
-            -webkit-backdrop-filter: blur(20px) saturate(130%);
             overflow: hidden;
         }
 
@@ -852,7 +843,7 @@
             letter-spacing: 0.01em;
             color: #fff;
             box-shadow: 0 4px 14px rgba(139, 92, 246, 0.28);
-            transition: all 0.25s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn-primary:hover,
@@ -867,7 +858,7 @@
             font-weight: 700;
             letter-spacing: 0.01em;
             border-radius: 999px;
-            transition: all 0.2s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn:hover {
@@ -880,7 +871,7 @@
             font-weight: 700;
             color: #fff !important;
             box-shadow: 0 4px 14px rgba(22, 163, 74, 0.2);
-            transition: all 0.25s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn-success:hover,
@@ -896,7 +887,7 @@
             font-weight: 700;
             color: #fff !important;
             box-shadow: 0 4px 14px rgba(220, 38, 38, 0.2);
-            transition: all 0.25s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn-danger:hover,
@@ -912,7 +903,7 @@
             font-weight: 700;
             color: #1e293b !important;
             box-shadow: 0 4px 12px rgba(15, 23, 42, 0.04);
-            transition: all 0.25s ease;
+            transition: background-color 0.2s ease, border-color 0.2s ease, color 0.2s ease, box-shadow 0.2s ease;
         }
 
         .btn-light:hover,
@@ -930,8 +921,6 @@
         .btn-outline-warning,
         .btn-outline-light {
             background: rgba(255, 255, 255, 0.62);
-            backdrop-filter: blur(5px);
-            -webkit-backdrop-filter: blur(5px);
             border-width: 1.5px;
             font-weight: 750;
         }
@@ -1033,8 +1022,6 @@
             padding: 0.8rem 2.6rem 0.8rem 1rem;
             background:
                 linear-gradient(180deg, rgba(255, 255, 255, 0.82), rgba(255, 255, 255, 0.62));
-            backdrop-filter: blur(14px);
-            -webkit-backdrop-filter: blur(14px);
             box-shadow:
                 0 10px 28px rgba(15, 23, 42, 0.07),
                 inset 0 1px 0 rgba(255, 255, 255, 0.55);
@@ -1129,8 +1116,6 @@
             background:
                 radial-gradient(circle at top right, rgba(56, 189, 248, 0.08), transparent 26%),
                 rgba(15, 23, 42, 0.8);
-            backdrop-filter: blur(18px) saturate(130%);
-            -webkit-backdrop-filter: blur(18px) saturate(130%);
             padding: 0.75rem 1rem;
             color: var(--page-ink);
             position: fixed;
@@ -1195,7 +1180,6 @@
                 height: 100%;
                 background: rgba(15, 23, 42, 0.4);
                 z-index: 998;
-                backdrop-filter: blur(4px);
             }
 
             .sidebar-overlay.active {

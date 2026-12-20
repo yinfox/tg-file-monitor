@@ -3,7 +3,7 @@
 {% block title %}扩展配置{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/extension_config.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/extension_config.css', v=version) }}">
 {% endblock %}
 
 {% macro plugin_card(target, title, desc, icon, tone, status, is_on=false, category='all', href='') -%}
@@ -1319,5 +1319,5 @@
   "huangguoShortDramaStatusUrl": url_for('huangguo_short_drama_status_api'),
 }|tojson }}
 </script>
-<script src="{{ url_for('static', filename='pages/extension_config.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/extension_config.js', v=version) }}"></script>
 {% endblock %}

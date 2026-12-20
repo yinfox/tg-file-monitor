@@ -3,7 +3,7 @@
 {% block title %}追剧日历{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/watch_calendar.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/watch_calendar.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -116,5 +116,5 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='pages/watch_calendar.js') }}"></script>
+<script src="{{ url_for('static', filename='pages/watch_calendar.js', v=version) }}"></script>
 {% endblock %}

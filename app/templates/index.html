@@ -4,7 +4,7 @@
 
 {% block extra_head %}
 <script>document.documentElement.classList.add('home-page-shell');</script>
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/index.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/index.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -315,8 +315,8 @@
                     <button type="button" class="btn-close" data-bs-dismiss="modal" aria-label="关闭"></button>
                 </div>
                 <div class="modal-body px-4 py-2">
-                    {% for release in release_history %}
-                    <section class="release-notes-section{% if loop.index > 5 %} d-none release-notes-extra{% endif %}">
+                    {% for release in release_history[:5] %}
+                    <section class="release-notes-section">
                         <div class="release-notes-section-head"><span class="release-notes-version">v{{ release.version }}</span><span class="release-notes-section-date"><i class="bi bi-calendar3 me-1"></i>{{ release.date }}</span></div>
                         <ul class="release-notes-list">
                             {% for change in release.changes %}<li class="release-notes-item"><i class="bi bi-check-circle-fill" aria-hidden="true"></i><span>{{ change }}</span></li>{% endfor %}
@@ -324,6 +324,7 @@
                         <div class="pb-2 text-end"><a href="{{ release.url }}" class="release-notes-link small text-decoration-none" target="_blank" rel="noopener">GitHub Release <i class="bi bi-box-arrow-up-right ms-1"></i></a></div>
                     </section>
                     {% endfor %}
+                    <div id="releaseNotesExtraContainer" data-url="{{ url_for('api_release_history') }}"></div>
                 </div>
                 <div class="modal-footer">
                     {% if release_history|length > 5 %}
@@ -342,13 +343,71 @@
     (() => {
         const modal = document.getElementById('releaseNotesModal');
         const toggle = document.getElementById('releaseNotesToggle');
-        if (!modal || !toggle) return;
-        const extras = Array.from(modal.querySelectorAll('.release-notes-extra'));
+        const extraContainer = document.getElementById('releaseNotesExtraContainer');
+        if (!modal || !toggle || !extraContainer) return;
         const label = toggle.querySelector('span');
         const icon = toggle.querySelector('i');
         const total = toggle.dataset.total || '';
+        let loaded = false;
+        let loading = false;
+
+        const buildReleaseSection = (release) => {
+            const section = document.createElement('section');
+            section.className = 'release-notes-section release-notes-extra';
+
+            const head = document.createElement('div');
+            head.className = 'release-notes-section-head';
+            const ver = document.createElement('span');
+            ver.className = 'release-notes-version';
+            ver.textContent = `v${release.version || ''}`;
+            const dateWrap = document.createElement('span');
+            dateWrap.className = 'release-notes-section-date';
+            const cal = document.createElement('i');
+            cal.className = 'bi bi-calendar3 me-1';
+            dateWrap.appendChild(cal);
+            dateWrap.appendChild(document.createTextNode(release.date || ''));
+            head.appendChild(ver);
+            head.appendChild(dateWrap);
+            section.appendChild(head);
+
+            const ul = document.createElement('ul');
+            ul.className = 'release-notes-list';
+            (Array.isArray(release.changes) ? release.changes : []).forEach((change) => {
+                const li = document.createElement('li');
+                li.className = 'release-notes-item';
+                const check = document.createElement('i');
+                check.className = 'bi bi-check-circle-fill';
+                check.setAttribute('aria-hidden', 'true');
+                const span = document.createElement('span');
+                span.textContent = String(change || '');
+                li.appendChild(check);
+                li.appendChild(span);
+                ul.appendChild(li);
+            });
+            section.appendChild(ul);
+
+            if (release.url) {
+                const footer = document.createElement('div');
+                footer.className = 'pb-2 text-end';
+                const link = document.createElement('a');
+                link.href = release.url;
+                link.className = 'release-notes-link small text-decoration-none';
+                link.target = '_blank';
+                link.rel = 'noopener';
+                link.appendChild(document.createTextNode('GitHub Release '));
+                const ext = document.createElement('i');
+                ext.className = 'bi bi-box-arrow-up-right ms-1';
+                link.appendChild(ext);
+                footer.appendChild(link);
+                section.appendChild(footer);
+            }
+            return section;
+        };
+
         const setExpanded = (expanded) => {
-            extras.forEach((section) => section.classList.toggle('d-none', !expanded));
+            extraContainer.querySelectorAll('.release-notes-extra').forEach((section) => {
+                section.classList.toggle('d-none', !expanded);
+            });
             toggle.setAttribute('aria-expanded', expanded ? 'true' : 'false');
             if (label) label.textContent = expanded ? '收起历史版本' : `查看全部 ${total} 个版本`;
             if (icon) {
@@ -356,7 +415,45 @@
                 icon.classList.toggle('bi-chevron-down', !expanded);
             }
         };
-        toggle.addEventListener('click', () => setExpanded(toggle.getAttribute('aria-expanded') !== 'true'));
+
+        toggle.addEventListener('click', () => {
+            const shouldExpand = toggle.getAttribute('aria-expanded') !== 'true';
+            if (!shouldExpand) {
+                setExpanded(false);
+                return;
+            }
+            if (loaded) {
+                setExpanded(true);
+                return;
+            }
+            if (loading) return;
+            loading = true;
+            toggle.disabled = true;
+            if (label) label.textContent = '加载历史版本...';
+            fetch(extraContainer.dataset.url || '/api/release_history', {
+                credentials: 'same-origin',
+                headers: { 'Accept': 'application/json' }
+            })
+                .then((resp) => {
+                    if (!resp.ok) throw new Error('HTTP ' + resp.status);
+                    return resp.json();
+                })
+                .then((data) => {
+                    const items = Array.isArray(data?.items) ? data.items : [];
+                    const frag = document.createDocumentFragment();
+                    items.forEach((rel) => frag.appendChild(buildReleaseSection(rel)));
+                    extraContainer.appendChild(frag);
+                    loaded = true;
+                    setExpanded(true);
+                })
+                .catch(() => {
+                    if (label) label.textContent = '加载失败，点击重试';
+                })
+                .finally(() => {
+                    loading = false;
+                    toggle.disabled = false;
+                });
+        });
         modal.addEventListener('hidden.bs.modal', () => setExpanded(false));
     })();
 </script>

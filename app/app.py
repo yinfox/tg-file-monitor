@@ -5,6 +5,7 @@ from app.poster_guard import ACTIVE_POSTER_GUARD, PosterGuard, PosterPaused, Pos
 # app/app.py
 import os
 import json
+import gzip
 import base64
 import io
 import hashlib
@@ -288,8 +289,12 @@ app.config["SESSION_COOKIE_SECURE"] = (
     os.environ.get("SESSION_COOKIE_SECURE", "0").strip().lower()
     in {"1", "true", "yes", "on"}
 )
-app.config["TEMPLATES_AUTO_RELOAD"] = True
-app.jinja_env.auto_reload = True
+_templates_auto_reload = (
+    os.environ.get("FLASK_TEMPLATES_AUTO_RELOAD", "").strip().lower()
+    in {"1", "true", "yes", "on"}
+)
+app.config["TEMPLATES_AUTO_RELOAD"] = _templates_auto_reload
+app.jinja_env.auto_reload = _templates_auto_reload
 
 
 def _normalize_host_netloc(raw_host: str) -> tuple[str, str]:
@@ -404,9 +409,20 @@ def _enforce_same_origin_for_state_changing_requests():
     return _csrf_reject_response()
 
 
+_GZIP_COMPRESSIBLE_MIMETYPES = frozenset({
+    "text/html",
+    "text/css",
+    "application/javascript",
+    "text/javascript",
+    "application/json",
+    "image/svg+xml",
+})
+_GZIP_MIN_BYTES = 1024
+
+
 @app.after_request
 def _add_no_cache_for_html(response):
-    """HTML 页面强制不缓存（避免升级后沿用旧版页面 JS），并补充基础安全响应头。"""
+    """HTML 页面强制不缓存（避免升级后沿用旧版页面 JS），补充安全响应头与轻量 Gzip 压缩。"""
     if response.mimetype == "text/html":
         response.headers["Cache-Control"] = "no-cache, no-store, must-revalidate"
         response.headers["Pragma"] = "no-cache"
@@ -416,6 +432,21 @@ def _add_no_cache_for_html(response):
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")
+    if (
+        200 <= response.status_code < 300
+        and not response.direct_passthrough
+        and "Content-Encoding" not in response.headers
+        and response.mimetype in _GZIP_COMPRESSIBLE_MIMETYPES
+        and "gzip" in (request.headers.get("Accept-Encoding") or "").lower()
+    ):
+        body = response.get_data()
+        if len(body) >= _GZIP_MIN_BYTES:
+            compressed = gzip.compress(body, compresslevel=5)
+            if len(compressed) < len(body):
+                response.set_data(compressed)
+                response.headers["Content-Encoding"] = "gzip"
+                response.headers["Content-Length"] = str(len(compressed))
+                response.vary.add("Accept-Encoding")
     return response
 
 

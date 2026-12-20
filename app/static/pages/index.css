@@ -332,23 +332,8 @@
     }
 
     .home-hero::after {
-        content: "";
-        position: absolute;
-        z-index: -1;
-        inset: 0;
-        background: linear-gradient(105deg, transparent 32%, rgba(255, 255, 255, 0.075) 46%, transparent 60%);
-        transform: translateX(-120%);
-        animation: hero-sheen 7.5s ease-in-out infinite;
-        pointer-events: none;
-    }
-
-    @keyframes hero-sheen {
-        0%, 55% { transform: translateX(-120%); }
-        85%, 100% { transform: translateX(120%); }
-    }
-
-    @media (prefers-reduced-motion: reduce) {
-        .home-hero::after { animation: none; }
+        display: none;
+        content: none;
     }
 
     .home-hero-copy,
@@ -426,8 +411,6 @@
         border-radius: 1rem;
         background: linear-gradient(165deg, rgba(255, 255, 255, 0.11), rgba(255, 255, 255, 0.035));
         box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.16);
-        backdrop-filter: blur(6px);
-        -webkit-backdrop-filter: blur(6px);
         transition: transform 0.2s ease, border-color 0.2s ease, background 0.2s ease;
     }
 

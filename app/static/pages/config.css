@@ -188,8 +188,7 @@
     #bulkActionBar {
         display: none;
         z-index: 1050;
-        background: rgba(255, 255, 255, 0.34);
-        backdrop-filter: blur(10px);
+        background: rgba(255, 255, 255, 0.92);
         border: 1px solid #dee2e6;
         border-radius: 0.3rem;
         padding: 0.25rem 0.5rem !important;

@@ -3,8 +3,8 @@
 {% block title %}追剧配置中心{% endblock %}
 
 {% block extra_head %}
-<link rel="stylesheet" href="{{ url_for('static', filename='drama-subscriptions.css') }}">
-<link rel="stylesheet" href="{{ url_for('static', filename='pages/drama_calendar.css') }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='drama-subscriptions.css', v=version) }}">
+<link rel="stylesheet" href="{{ url_for('static', filename='pages/drama_calendar.css', v=version) }}">
 {% endblock %}
 
 {% block content %}
@@ -351,25 +351,8 @@
                                 </div>
                             </div>
 
-                            <div class="env-edit-title-list lib-merged-list" id="lib_merged_list">
-                                {% for item in drama_library_merged['items'] %}
-                                <div class="env-edit-item lib-merged-item"
-                                     data-category="{{ item.category }}"
-                                     data-sources="{{ item.sources | join(' ') }}"
-                                     data-status="{{ item.status }}"
-                                     data-title="{{ item.title | lower }}">
-                                    <input class="form-check-input" type="checkbox" name="remove[]" value="{{ item.title }}">
-                                    <input type="hidden" name="orig[]" value="{{ item.title }}">
-                                    <input type="text" class="form-control form-control-sm" name="title[]" value="{{ item.title }}">
-                                    <span class="env-edit-item-meta text-muted small ms-1 text-nowrap">
-                                        {% if item.category %}<span class="badge bg-secondary lib-badge-cat">{{ {'movie':'电影','tv':'电视剧','animation':'动漫','variety':'综艺'}.get(item.category, item.category) }}</span>{% endif %}
-                                        {% for label in item.source_labels %}<span class="badge bg-primary lib-badge-src">{{ label }}</span>{% endfor %}
-                                        {% if item.tmdbid %}TMDB:{{ item.tmdbid }}{% else %}TMDB 待确认{% endif %}
-                                        {% if item.year %} · {{ item.year }}{% endif %}
-                                        {% if item.status == 'finished' %} · 已完结{% endif %}
-                                    </span>
-                                </div>
-                                {% endfor %}
+                            <div class="env-edit-title-list lib-merged-list" id="lib_merged_list" data-items-url="{{ url_for('drama_library_items_api') }}" data-total="{{ drama_library_merged['items']|length }}">
+                                <div class="env-edit-empty" id="lib_loading_hint">打开大名单编辑时自动加载共 {{ drama_library_merged['items']|length }} 条…</div>
                             </div>
                             <div class="env-edit-empty d-none" id="lib_empty_hint">没有匹配筛选条件的条目。</div>
 
@@ -927,6 +910,6 @@
 {% endblock %}
 
 {% block scripts %}
-<script src="{{ url_for('static', filename='drama-subscriptions.js') }}" defer></script>
-<script src="{{ url_for('static', filename='pages/drama_calendar.js') }}" defer></script>
+<script src="{{ url_for('static', filename='drama-subscriptions.js', v=version) }}" defer></script>
+<script src="{{ url_for('static', filename='pages/drama_calendar.js', v=version) }}" defer></script>
 {% endblock %}

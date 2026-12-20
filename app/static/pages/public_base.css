@@ -15,7 +15,7 @@
                 radial-gradient(circle at 12% 18%, rgba(14, 165, 233, 0.14), transparent 28%),
                 radial-gradient(circle at 74% 78%, rgba(125, 211, 252, 0.16), transparent 24%),
                 linear-gradient(135deg, #f8fcff 0%, #edf5fc 100%);
-            background-attachment: fixed;
+            background-attachment: scroll;
             min-height: 100vh;
             color: #1d3650;
             font-family: 'Inter', -apple-system, sans-serif;
@@ -56,8 +56,6 @@
 
         .card {
             background: linear-gradient(180deg, var(--glass-bg-strong), var(--glass-bg));
-            backdrop-filter: blur(16px) saturate(145%);
-            -webkit-backdrop-filter: blur(16px) saturate(145%);
             border: 1px solid var(--glass-border);
             border-radius: var(--bs-border-radius);
             box-shadow:
@@ -148,8 +146,6 @@
         .btn-outline-warning,
         .btn-outline-light {
             background: rgba(255, 255, 255, 0.16);
-            backdrop-filter: blur(10px);
-            -webkit-backdrop-filter: blur(10px);
             border-width: 1.5px;
         }
 
