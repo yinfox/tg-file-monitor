@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.51",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.51",
+    "changes": [
+      "fix(drama_calendar): 同步 update_drama_calendar_env.py 的 MediaSources 多版本路径白名单校验",
+      "refactor(webui): 全面优化与精简追剧/TG/文件同步/扩展/Emby/下载/AVdb/自助观影/播放代理模块"
+    ]
+  },
+  {
     "version": "0.13.50",
     "date": "2026-12-18",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.50",
