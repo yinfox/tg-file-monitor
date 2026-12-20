@@ -1,5 +1,14 @@
 [
   {
+    "version": "0.13.52",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.52",
+    "changes": [
+      "feat(play_proxy): 新增多源故障自动切换及页面独立开关，修复预热与容灾开关保存静默重置",
+      "style(play_proxy): 全面重构播放代理视觉层次、强边界卡片、多网盘语义分色与点击提示气泡"
+    ]
+  },
+  {
     "version": "0.13.51",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.51",
