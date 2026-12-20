@@ -1094,8 +1094,8 @@ def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str):
 
 
 def _sync_emby_path_allowed(entry: Any, path_prefixes: Sequence[str]) -> bool:
-    """配置了路径白名单时只统计 Path 命中前缀的条目；Path 缺失的条目保守保留，
-    避免个别条目不带 Path 时被误判缺失而触发重复下载。
+    """配置了路径白名单时，主 Path 或任一 MediaSources[].Path 命中前缀即放行；
+    所有路径均缺失的条目保守保留，避免个别条目不带 Path 时被误判缺失而触发重复下载。
     前缀不匹配时按最后一段目录名整段匹配，兼容 Emby 容器挂载根与填写根不同；
     该兜底仅对含字母/数字的有辨识度段名启用——纯中文通用库名（电影/电视剧）
     在每个网盘下都会重复出现，整段匹配会把其它盘文件误判成已入库。
@@ -1104,20 +1104,32 @@ def _sync_emby_path_allowed(entry: Any, path_prefixes: Sequence[str]) -> bool:
         return True
     if not isinstance(entry, dict):
         return False
-    path = str(entry.get("Path") or "").strip().replace("\\", "/")
-    if not path:
+    paths: List[str] = []
+    main_path = str(entry.get("Path") or "").strip().replace("\\", "/")
+    if main_path:
+        paths.append(main_path)
+    media_sources = entry.get("MediaSources")
+    if isinstance(media_sources, list):
+        for src in media_sources:
+            if not isinstance(src, dict):
+                continue
+            src_path = str(src.get("Path") or "").strip().replace("\\", "/")
+            if src_path and src_path not in paths:
+                paths.append(src_path)
+    if not paths:
         return True
-    path_padded = f"/{path.strip('/')}/"
-    for raw in path_prefixes:
-        prefix = str(raw or "").strip().replace("\\", "/")
-        if not prefix:
-            continue
-        head = prefix if prefix.endswith("/") else prefix + "/"
-        if path == prefix.rstrip("/") or path.startswith(head):
-            return True
-        last_seg = prefix.rstrip("/").rsplit("/", 1)[-1]
-        if last_seg and re.search(r"[A-Za-z0-9]", last_seg) and f"/{last_seg}/" in path_padded:
-            return True
+    for path in paths:
+        path_padded = f"/{path.strip('/')}/"
+        for raw in path_prefixes:
+            prefix = str(raw or "").strip().replace("\\", "/")
+            if not prefix:
+                continue
+            head = prefix if prefix.endswith("/") else prefix + "/"
+            if path == prefix.rstrip("/") or path.startswith(head):
+                return True
+            last_seg = prefix.rstrip("/").rsplit("/", 1)[-1]
+            if last_seg and re.search(r"[A-Za-z0-9]", last_seg) and f"/{last_seg}/" in path_padded:
+                return True
     return False
 
 
@@ -1422,7 +1434,7 @@ def _sync_moviepilot_all_seasons(
         if media_type == "电视剧":
             for item in matches:
                 episodes = _sync_emby_items(base, emby_api_key, f"/Shows/{item['Id']}/Episodes", {
-                    "UserId": user, "Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path",
+                    "UserId": user, "Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path,MediaSources",
                 })
                 if path_prefixes:
                     # 入库比对路径白名单：Emby 合并多网盘（115/光鸭等）同一部剧时，
