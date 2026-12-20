@@ -654,7 +654,12 @@ def _fetch_and_index_emby_episodes(
         ])
         logical_series: dict = {}
         for sid, title, production_year in valid_series:
-            logical_key = app_mod._normalize_title_for_match(title) or str(title or "").strip().casefold() or sid
+            series_meta = series_item_map.get(sid) if isinstance(series_item_map.get(sid), dict) else {}
+            series_tmdb = app_mod._extract_emby_tmdb_id(series_meta)
+            if series_tmdb:
+                logical_key = f"tmdb:{series_tmdb}"
+            else:
+                logical_key = app_mod._normalize_title_for_match(title) or str(title or "").strip().casefold() or sid
             entry = logical_series.setdefault(
                 logical_key,
                 {
@@ -678,6 +683,23 @@ def _fetch_and_index_emby_episodes(
         valid_series = [(entry["sid"], entry["title"], entry["year"]) for entry in logical_series.values()]
         fetch_results = {entry["sid"]: (entry["items"], "") for entry in logical_series.values()}
         filtered_out_results = {entry["sid"]: entry["filtered_out_items"] for entry in logical_series.values()}
+        if emby_path_prefixes:
+            # 配置路径白名单时，跳过在目标网盘 0 集的纯他盘/空壳剧集，
+            # 避免把其他网盘的老剧全部误判为“整部缺集/整季缺失”。
+            before_prefix_series = len(valid_series)
+            kept_series = []
+            for sid, title, production_year in valid_series:
+                if (fetch_results.get(sid) or ([], ""))[0]:
+                    kept_series.append((sid, title, production_year))
+                else:
+                    fetch_results.pop(sid, None)
+                    filtered_out_results.pop(sid, None)
+            skipped_other_disk_series = before_prefix_series - len(kept_series)
+            valid_series = kept_series
+            if skipped_other_disk_series > 0:
+                app_mod._append_emby_gap_fill_log([
+                    f"[{now_str}] [INFO] 路径白名单已跳过非目标网盘剧集 skipped={skipped_other_disk_series} remaining={len(valid_series)}"
+                ])
         publish_running(
             f"后台执行中：Episode 索引完成，共 {indexed_episode_count} 集，合并为 {len(valid_series)} 部剧后开始汇总...",
             scanned=total_series,
@@ -1903,6 +1925,10 @@ def run_emby_gap_fill_once(
             )
         )
         analysis_total_series = len(valid_series)
+        surviving_sids = {sid for sid, _title, _year in valid_series}
+        if tmdb_id_by_series:
+            tmdb_id_by_series = {sid: tid for sid, tid in tmdb_id_by_series.items() if sid in surviving_sids}
+            tmdb_total_series = len(tmdb_id_by_series)
         season_level_probe_limit = max(24, series_workers * 4)
         season_level_probe_enabled = total_series <= season_level_probe_limit
         season_level_probe_skipped = 0
@@ -1912,11 +1938,11 @@ def run_emby_gap_fill_once(
 
         _publish_running(
             (
-                f"后台执行中：{'批量查漏' if bulk_missing_used else '查漏请求'}完成，开始逐条汇总（共 {total_series} 部"
+                f"后台执行中：{'批量查漏' if bulk_missing_used else '查漏请求'}完成，开始逐条汇总（共 {analysis_total_series} 部"
                 + (f"，TMDB 校验 {tmdb_total_series} 部" if tmdb_total_series > 0 else "")
                 + "）..."
             ),
-            scanned=total_series,
+            scanned=analysis_total_series,
             missing=0,
             pending=0,
             submitted=0,
@@ -2079,7 +2105,7 @@ def run_emby_gap_fill_once(
                 sync_preview=(scanned_count % 20 == 0),
             )
 
-        scanned_count = total_series
+        scanned_count = analysis_total_series if emby_path_prefixes else total_series
         sort_key = lambda item: (-int(item.get("missing_episodes") or 0), str(item.get("title") or ""), int(item.get("season") or 0))
         candidates.sort(key=sort_key)
         missing_items_out.sort(key=sort_key)

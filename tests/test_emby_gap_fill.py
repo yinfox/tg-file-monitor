@@ -2402,6 +2402,126 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertIs(out, sentinel)
         patched_req.assert_called_once()
 
+    def test_gap_fill_skips_pure_other_disk_series_when_path_prefixes_set(self):
+        import app.app as app_mod
+
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["tmdb_api_key"] = "tmdb-key"
+        config["drama_calendar"]["emby_gap_fill"]["path_prefixes"] = "/CloudNAS/115open/"
+        config["drama_calendar"]["emby_gap_fill"]["tmdb_validate"] = True
+        config["drama_calendar"]["emby_gap_fill"]["whole_season_detect"] = True
+        series_items = [
+            {"Id": "s-other", "Name": "Prisionera", "ProductionYear": 2004, "ProviderIds": {"Tmdb": "11111"}},
+            {"Id": "s-115", "Name": "12 12 12", "ProductionYear": 2026, "ProviderIds": {"Tmdb": "22222"}},
+        ]
+        bulk_index = {
+            "s-other": [
+                {
+                    "Id": f"o-{n}", "SeriesId": "s-other", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2004-01-01T00:00:00Z",
+                    "Path": f"/media/光鸭/电视剧/欧美剧/Prisionera/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/光鸭云盘/电视剧/欧美剧/Prisionera/S01E{n:02d}.mkv"}],
+                }
+                for n in range(1, 6)
+            ],
+            "s-115": [
+                {
+                    "Id": f"a-{n}", "SeriesId": "s-115", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                    "Path": f"/media/电视剧/欧美剧/12 12 12/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/115open/电视剧/欧美剧/12 12 12/S01E{n:02d}.mkv"}],
+                }
+                for n in (1, 2)
+            ] + [
+                {
+                    "Id": f"b-{n}", "SeriesId": "s-115", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                    "Path": f"/media/光鸭/电视剧/欧美剧/12 12 12/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/光鸭云盘/电视剧/欧美剧/12 12 12/S01E{n:02d}.mkv"}],
+                }
+                for n in (3, 4, 5)
+            ],
+        }
+        orig_cache = dict(app_mod._TMDB_TV_DETAIL_CACHE)
+        try:
+            app_mod._TMDB_TV_DETAIL_CACHE.clear()
+            tmdb_tv_ids = []
+
+            def _fake_tv(api_key, tv_id, language="zh-CN"):
+                tmdb_tv_ids.append(str(tv_id))
+                return {"id": int(tv_id), "number_of_seasons": 1,
+                        "seasons": [{"season_number": 1, "air_date": "2026-01-01", "episode_count": 5}]}
+
+            season_detail = {"id": 1, "season_number": 1, "episodes": [
+                {"episode_number": n, "air_date": "2026-01-01"} for n in range(1, 6)
+            ]}
+            with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
+                 patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+                 patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+                 patch("app.app._emby_fetch_episode_index_bulk", return_value=(bulk_index, "")), \
+                 patch("app.app._tmdb_fetch_tv_detail", side_effect=_fake_tv), \
+                 patch("app.app._tmdb_fetch_tv_season_detail", return_value=season_detail), \
+                 patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+                 patch("app.app._append_emby_gap_fill_log"):
+                result = _run_emby_gap_fill_once(config, trigger="scheduler", preview_only=True)
+
+            self.assertEqual(result.get("status"), "success")
+            self.assertEqual(result.get("summary", {}).get("scanned"), 1)
+            self.assertNotIn("11111", tmdb_tv_ids)
+            missing = result.get("missing_items") or []
+            self.assertEqual(len(missing), 1)
+            self.assertEqual(missing[0]["title"], "12 12 12")
+            self.assertEqual(missing[0]["missing_episode_numbers"], [3, 4, 5])
+        finally:
+            app_mod._TMDB_TV_DETAIL_CACHE.clear()
+            app_mod._TMDB_TV_DETAIL_CACHE.update(orig_cache)
+
+    def test_gap_fill_logical_merge_separates_different_tmdb_remakes(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["path_prefixes"] = "/CloudNAS/115open/"
+        config["drama_calendar"]["emby_gap_fill"]["tmdb_validate"] = False
+        config["drama_calendar"]["emby_gap_fill"]["whole_season_detect"] = False
+        series_items = [
+            {"Id": "s-1981", "Name": "大侠霍元甲", "ProductionYear": 1981, "ProviderIds": {"Tmdb": "1001"}},
+            {"Id": "s-2020", "Name": "大侠霍元甲", "ProductionYear": 2020, "ProviderIds": {"Tmdb": "2002"}},
+        ]
+        bulk_index = {
+            "s-1981": [
+                {
+                    "Id": f"old-{n}", "SeriesId": "s-1981", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "1981-01-01T00:00:00Z",
+                    "Path": f"/media/电视剧/港台剧/大侠霍元甲 (1981)/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/115open/电视剧/港台剧/大侠霍元甲 (1981)/S01E{n:02d}.mkv"}],
+                }
+                for n in (1, 2)
+            ],
+            "s-2020": [
+                {
+                    "Id": f"new-{n}", "SeriesId": "s-2020", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2020-01-01T00:00:00Z",
+                    "Path": f"/media/光鸭/电视剧/国产剧/大侠霍元甲 (2020)/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/光鸭云盘/电视剧/国产剧/大侠霍元甲 (2020)/S01E{n:02d}.mkv"}],
+                }
+                for n in range(1, 6)
+            ],
+        }
+        with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=(bulk_index, "")), \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._append_emby_gap_fill_log"):
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("summary", {}).get("scanned"), 1)
+        self.assertEqual(result.get("missing_items") or [], [])
+        self.assertEqual(result.get("summary", {}).get("missing_episodes"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()
