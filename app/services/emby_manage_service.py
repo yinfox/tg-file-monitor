@@ -1898,12 +1898,125 @@ def _emby_reporting_top_rows(payload, *, label_keys=("label", "name"), limit: in
     return rows
 
 
+# 播放统计媒体榜的 ItemId 补齐：Playback Reporting 的 MoviesReport/TvShowsReport
+# 不带 ItemId，旧实现每次渲染页面都用 6 并发对 Emby 做最多 20 次 SearchTerm 递归搜索；
+# 4 万+条目的库单次要 1~7 秒，会把 Emby 数据库和线程打满导致 Emby 卡死、页面 504。
+# 现在页面渲染只读本地映射缓存，未命中的条目交给单线程后台队列慢慢补，失败带冷却。
+_EMBY_REPORTING_MAP_TTL_OK = 7 * 24 * 3600
+_EMBY_REPORTING_MAP_TTL_MISSING = 24 * 3600
+_EMBY_REPORTING_MAP_TTL_ERROR = 6 * 3600
+_EMBY_REPORTING_ENRICH_INTERVAL_SECONDS = 0.8
+_EMBY_REPORTING_ENRICH_SEARCH_TIMEOUT = 8
+_EMBY_REPORTING_ENRICH_MAX_PENDING = 60
+_EMBY_REPORTING_MAP_LOCK = threading.Lock()
+_EMBY_REPORTING_ENRICH_LOCK = threading.Lock()
+_EMBY_REPORTING_ENRICH_PENDING: dict = {}
+_EMBY_REPORTING_ENRICH_THREAD = None
+# 每成功解析一条就 +1，统计缓存键带上它，后台补齐后下一次打开页面即可看到封面。
+_EMBY_REPORTING_MAP_GENERATION = 0
+
+
+def _emby_reporting_map_path() -> str:
+    return os.path.join(str(_app().CONFIG_DIR), "emby_reporting_media_map.json")
+
+
+def _emby_reporting_media_key(row: dict, kind: str = "") -> str:
+    if not isinstance(row, dict):
+        return ""
+    title = str(row.get("label") or "").strip()
+    title_key = _app()._normalize_title_for_match(title)
+    if not title_key:
+        return ""
+    kind_text = str(kind or row.get("kind") or "").strip()
+    include_type = "Movie" if kind_text == "电影" else "Series"
+    return f"{include_type}|{title_key}"
+
+
+def _emby_reporting_load_media_map() -> dict:
+    try:
+        with open(_emby_reporting_map_path(), "r", encoding="utf-8") as handle:
+            data = json.load(handle)
+    except Exception:
+        return {}
+    entries = data.get("entries") if isinstance(data, dict) else None
+    return dict(entries) if isinstance(entries, dict) else {}
+
+
+def _emby_reporting_save_media_map(entries: dict) -> None:
+    path = _emby_reporting_map_path()
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        temp_path = path + ".tmp"
+        with open(temp_path, "w", encoding="utf-8") as handle:
+            json.dump({"version": 1, "entries": entries}, handle, ensure_ascii=False, indent=2)
+        os.replace(temp_path, path)
+    except Exception:
+        pass
+
+
+def _emby_reporting_media_map_entry_fresh(entry, now: float) -> bool:
+    if not isinstance(entry, dict):
+        return False
+    age = now - float(entry.get("ts") or 0)
+    if entry.get("item_id"):
+        return age <= _EMBY_REPORTING_MAP_TTL_OK
+    if entry.get("missing"):
+        return age <= _EMBY_REPORTING_MAP_TTL_MISSING
+    if entry.get("error"):
+        return age <= _EMBY_REPORTING_MAP_TTL_ERROR
+    return False
+
+
+def _emby_reporting_media_map_update(key: str, entry: dict) -> None:
+    global _EMBY_REPORTING_MAP_GENERATION
+    if not key or not isinstance(entry, dict):
+        return
+    with _EMBY_REPORTING_MAP_LOCK:
+        entries = _emby_reporting_load_media_map()
+        entries[key] = dict(entry)
+        now = _app().time.time()
+        for old_key in list(entries.keys()):
+            item = entries.get(old_key)
+            if not isinstance(item, dict):
+                entries.pop(old_key, None)
+                continue
+            age = now - float(item.get("ts") or 0)
+            if item.get("item_id") and age > _EMBY_REPORTING_MAP_TTL_OK * 2:
+                entries.pop(old_key, None)
+            elif (item.get("missing") or item.get("error")) and age > _EMBY_REPORTING_MAP_TTL_MISSING * 2:
+                entries.pop(old_key, None)
+        _emby_reporting_save_media_map(entries)
+    if entry.get("item_id"):
+        _EMBY_REPORTING_MAP_GENERATION += 1
+
+
+def _emby_reporting_apply_media_map(rows: list, entries: Optional[dict] = None) -> None:
+    if not isinstance(rows, list):
+        return
+    mapping = entries if isinstance(entries, dict) else _emby_reporting_load_media_map()
+    if not mapping:
+        return
+    for row in rows:
+        if not isinstance(row, dict) or str(row.get("item_id") or "").strip():
+            continue
+        entry = mapping.get(_emby_reporting_media_key(row))
+        if not isinstance(entry, dict) or not entry.get("item_id"):
+            continue
+        row["item_id"] = str(entry.get("item_id") or "").strip()
+        row["image_tag"] = str(entry.get("image_tag") or "").strip()
+        if entry.get("year"):
+            row["year"] = str(entry.get("year") or "").strip()
+
+
 def _emby_reporting_enrich_media_rows(
     base_url: str,
     api_key: str,
     user_id: str,
     rows: list,
+    *,
+    outcomes: Optional[dict] = None,
 ) -> None:
+    """按标题逐条解析 ItemId；仅供后台单线程补齐调用，页面渲染路径不要直接调用。"""
     uid = str(user_id or "").strip()
     if not base_url or not api_key or not uid or not isinstance(rows, list):
         return
@@ -1913,12 +2026,12 @@ def _emby_reporting_enrich_media_rows(
         return
 
     path = f"/Users/{quote(uid, safe='')}/Items"
-
-    def resolve_row(row: dict) -> tuple:
+    for row in unresolved:
         title = str(row.get("label") or "").strip()
         title_key = _app()._normalize_title_for_match(title)
+        key = _emby_reporting_media_key(row)
         if not title or not title_key:
-            return row, None
+            continue
         include_type = "Movie" if str(row.get("kind") or "").strip() == "电影" else "Series"
         params = {
             "SearchTerm": title,
@@ -1934,11 +2047,13 @@ def _emby_reporting_enrich_media_rows(
             api_key,
             path,
             params=params,
-            timeout=12,
-            ttl_seconds=300,
+            timeout=_EMBY_REPORTING_ENRICH_SEARCH_TIMEOUT,
+            ttl_seconds=0,
         )
         if not ok or not isinstance(payload, dict):
-            return row, None
+            if outcomes is not None and key:
+                outcomes[key] = "error"
+            continue
         exact = []
         for item in payload.get("Items") or []:
             if not isinstance(item, dict) or str(item.get("Type") or "").strip() != include_type:
@@ -1951,29 +2066,109 @@ def _emby_reporting_enrich_media_rows(
                 continue
             exact.append(item)
         if not exact:
-            return row, None
+            if outcomes is not None and key:
+                outcomes[key] = "missing"
+            continue
         exact.sort(
             key=lambda item: bool(str(((item.get("ImageTags") or {}).get("Primary")) or "").strip()),
             reverse=True,
         )
-        return row, exact[0]
+        item = exact[0]
+        item_id = str(item.get("Id") or "").strip()
+        if not item_id:
+            if outcomes is not None and key:
+                outcomes[key] = "missing"
+            continue
+        image_tags = item.get("ImageTags") if isinstance(item.get("ImageTags"), dict) else {}
+        row["item_id"] = item_id
+        row["image_tag"] = str(image_tags.get("Primary") or "").strip()
+        row["year"] = str(item.get("ProductionYear") or row.get("year") or "").strip()
+        if outcomes is not None and key:
+            outcomes[key] = "ok"
 
-    with _app().ThreadPoolExecutor(max_workers=min(6, len(unresolved))) as executor:
-        future_map = [executor.submit(resolve_row, row) for row in unresolved]
-        for future in _app().as_completed(future_map):
-            try:
-                row, item = future.result()
-            except Exception:
+
+def _emby_reporting_enrich_resolve_job(key: str, job: tuple) -> dict:
+    base_url, api_key, uid, row = job
+    rows = [dict(row or {})]
+    outcomes = {}
+    try:
+        _emby_reporting_enrich_media_rows(base_url, api_key, uid, rows, outcomes=outcomes)
+    except Exception:
+        outcomes[key] = "error"
+    resolved = rows[0] if rows else {}
+    now = _app().time.time()
+    if resolved.get("item_id"):
+        entry = {
+            "item_id": str(resolved.get("item_id") or "").strip(),
+            "image_tag": str(resolved.get("image_tag") or "").strip(),
+            "year": str(resolved.get("year") or "").strip(),
+            "ts": now,
+        }
+    elif outcomes.get(key) == "error":
+        entry = {"error": True, "ts": now}
+    else:
+        entry = {"missing": True, "ts": now}
+    _emby_reporting_media_map_update(key, entry)
+    return entry
+
+
+def _emby_reporting_enrich_worker_loop() -> None:
+    global _EMBY_REPORTING_ENRICH_THREAD
+    while True:
+        with _EMBY_REPORTING_ENRICH_LOCK:
+            if not _EMBY_REPORTING_ENRICH_PENDING:
+                _EMBY_REPORTING_ENRICH_THREAD = None
+                return
+            key, job = _EMBY_REPORTING_ENRICH_PENDING.popitem()
+        try:
+            _emby_reporting_enrich_resolve_job(key, job)
+        except Exception:
+            pass
+        try:
+            _app().time.sleep(_EMBY_REPORTING_ENRICH_INTERVAL_SECONDS)
+        except Exception:
+            pass
+
+
+def _emby_reporting_schedule_media_enrich(base_url: str, api_key: str, user_id: str, rows: list) -> int:
+    """把未命中本地映射的媒体榜条目丢进后台单线程队列（不阻塞页面，也不并发打 Emby）。"""
+    global _EMBY_REPORTING_ENRICH_THREAD
+    uid = str(user_id or "").strip()
+    if not base_url or not api_key or not uid or not isinstance(rows, list):
+        return 0
+    entries = _emby_reporting_load_media_map()
+    now = _app().time.time()
+    queued = 0
+    with _EMBY_REPORTING_ENRICH_LOCK:
+        for row in rows:
+            if not isinstance(row, dict) or str(row.get("item_id") or "").strip():
                 continue
-            if not isinstance(item, dict):
+            key = _emby_reporting_media_key(row)
+            if not key or key in _EMBY_REPORTING_ENRICH_PENDING:
                 continue
-            item_id = str(item.get("Id") or "").strip()
-            if not item_id:
+            entry = entries.get(key)
+            if isinstance(entry, dict) and _emby_reporting_media_map_entry_fresh(entry, now):
                 continue
-            image_tags = item.get("ImageTags") if isinstance(item.get("ImageTags"), dict) else {}
-            row["item_id"] = item_id
-            row["image_tag"] = str(image_tags.get("Primary") or "").strip()
-            row["year"] = str(item.get("ProductionYear") or row.get("year") or "").strip()
+            if len(_EMBY_REPORTING_ENRICH_PENDING) >= _EMBY_REPORTING_ENRICH_MAX_PENDING:
+                break
+            _EMBY_REPORTING_ENRICH_PENDING[key] = (
+                str(base_url or "").strip(),
+                str(api_key or "").strip(),
+                uid,
+                dict(row),
+            )
+            queued += 1
+        if queued:
+            thread = _EMBY_REPORTING_ENRICH_THREAD
+            if thread is None or not thread.is_alive():
+                thread = threading.Thread(
+                    target=_emby_reporting_enrich_worker_loop,
+                    name="emby-reporting-enrich",
+                    daemon=True,
+                )
+                _EMBY_REPORTING_ENRICH_THREAD = thread
+                thread.start()
+    return queued
 
 
 def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, user_id: str = "") -> dict:
@@ -2002,6 +2197,7 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, 
         _app()._emby_cache_token_sig(api_key),
         str(user_id or "").strip(),
         stats["days"],
+        _EMBY_REPORTING_MAP_GENERATION,
     )
     cached_stats = _app()._emby_ttl_cache_get(cache_key, 90)
     if isinstance(cached_stats, dict):
@@ -2011,12 +2207,7 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, 
             _, t_axis = _emby_reporting_nice_axis(max([_app()._as_float(r.get("time_hours")) for r in trend_rows] or [0]), steps=5, allow_float=True)
             cached_stats.setdefault("count_axis", c_axis)
             cached_stats.setdefault("time_axis", t_axis)
-        _app()._emby_reporting_enrich_media_rows(
-            base_url,
-            api_key,
-            user_id,
-            cached_stats.get("media_top") or [],
-        )
+        # 缓存命中直接返回：页面渲染路径绝不触发任何 Emby 搜索请求。
         return cached_stats
 
     params = {"days": stats["days"], "filter": "Movie,Episode"}
@@ -2066,10 +2257,17 @@ def _build_emby_reporting_stats(base_url: str, api_key: str, *, days: int = 30, 
     movie_top = _app()._emby_reporting_top_rows(movies_payload if ok_movies else [], label_keys=("name", "label"), limit=20, kind="电影")
     tv_top = _app()._emby_reporting_top_rows(tv_payload if ok_tv else [], label_keys=("name", "label"), limit=20, kind="剧集")
     media_top = sorted(movie_top + tv_top, key=lambda item: (item.get("count") or 0, item.get("time_hours") or 0), reverse=True)[:20]
-    _app()._emby_reporting_enrich_media_rows(base_url, api_key, user_id, media_top)
+    _emby_reporting_apply_media_map(media_top)
     max_media = max([row.get("count") or 0 for row in media_top] or [1])
     for row in media_top:
         row["width"] = max(2, round(((row.get("count") or 0) / max(1, max_media)) * 100, 2)) if row.get("count") else 0
+    unresolved_media_rows = [row for row in media_top if not str(row.get("item_id") or "").strip()]
+    if unresolved_media_rows:
+        # 未命中本地映射的条目交给后台单线程慢慢补齐，页面先以纯文本展示。
+        try:
+            _emby_reporting_schedule_media_enrich(base_url, api_key, user_id, unresolved_media_rows)
+        except Exception:
+            pass
 
     trend_rows = _app()._emby_reporting_prepare_trend(count_payload, time_payload if ok_time else [], stats["days"])
     _, count_axis = _emby_reporting_nice_axis(max([_app()._as_float(r.get("value")) for r in count_series] or [0]), steps=5, allow_float=False)
