@@ -505,14 +505,15 @@ def _fetch_and_index_emby_episodes(
     series_workers: int,
     now_str: str,
     publish_running,
-) -> tuple[dict, list, bool, bool, str]:
+) -> tuple[dict, dict, list, bool, bool, str]:
     total_series = len(valid_series)
     fetch_results: dict = {}
+    filtered_out_results: dict = {}
     bulk_episode_index_used = False
     bulk_missing_used = False
     bulk_missing_error = ""
     if not valid_series:
-        return fetch_results, valid_series, bulk_episode_index_used, bulk_missing_used, bulk_missing_error
+        return fetch_results, filtered_out_results, valid_series, bulk_episode_index_used, bulk_missing_used, bulk_missing_error
 
     def _publish_bulk_missing_progress(meta: dict) -> None:
         app_mod._emby_gap_fill_pause_checkpoint("批量读取 Episode 索引")
@@ -562,13 +563,32 @@ def _fetch_and_index_emby_episodes(
         bulk_episode_index_used = True
         bulk_missing_used = True
         indexed_episode_count = 0
+        raw_actual_counts: dict = {}
         for sid, _title, _production_year in valid_series:
-            items = bulk_results.get(sid) if isinstance(bulk_results, dict) else None
-            if not isinstance(items, list):
-                items = []
-            items = app_mod._emby_filter_items_by_path_prefixes(items, emby_path_prefixes)
-            fetch_results[sid] = (items, "")
-            indexed_episode_count += len(items)
+            raw_items = bulk_results.get(sid) if isinstance(bulk_results, dict) else None
+            if not isinstance(raw_items, list):
+                raw_items = []
+            raw_actual_counts[sid] = sum(
+                1
+                for episode in raw_items
+                if isinstance(episode, dict)
+                and not bool(episode.get("IsMissing"))
+                and str(episode.get("LocationType") or "").strip().lower() != "virtual"
+            )
+            if emby_path_prefixes:
+                kept_items = []
+                dropped_items = []
+                for ep in raw_items:
+                    if app_mod._emby_episode_path_allowed(ep, emby_path_prefixes):
+                        kept_items.append(ep)
+                    else:
+                        dropped_items.append(ep)
+            else:
+                kept_items = list(raw_items)
+                dropped_items = []
+            fetch_results[sid] = (kept_items, "")
+            filtered_out_results[sid] = dropped_items
+            indexed_episode_count += len(kept_items)
 
         merged_series_repairs = []
         for sid, title, _production_year in valid_series:
@@ -577,16 +597,9 @@ def _fetch_and_index_emby_episodes(
                 expected_episode_count = max(0, int(series_meta.get("RecursiveItemCount") or 0))
             except Exception:
                 expected_episode_count = 0
-            indexed_items = fetch_results.get(sid, ([], ""))[0] or []
-            indexed_actual_count = sum(
-                1
-                for episode in indexed_items
-                if isinstance(episode, dict)
-                and not bool(episode.get("IsMissing"))
-                and str(episode.get("LocationType") or "").strip().lower() != "virtual"
-            )
-            if expected_episode_count > indexed_actual_count:
-                merged_series_repairs.append((sid, title, expected_episode_count, indexed_actual_count))
+            raw_actual_count = raw_actual_counts.get(sid, 0)
+            if expected_episode_count > raw_actual_count:
+                merged_series_repairs.append((sid, title, expected_episode_count, raw_actual_count))
 
         if merged_series_repairs:
             app_mod._append_emby_gap_fill_log([
@@ -609,10 +622,22 @@ def _fetch_and_index_emby_episodes(
                         repaired_items, repair_err = future.result()
                     except Exception as exc:
                         repaired_items, repair_err = [], f"{type(exc).__name__}: {exc}"
-                    if isinstance(repaired_items, list) and len(repaired_items) >= indexed_count:
-                        repaired_items = app_mod._emby_filter_items_by_path_prefixes(repaired_items, emby_path_prefixes)
-                        fetch_results[sid] = (repaired_items, repair_err or "")
-                        indexed_episode_count += max(0, len(repaired_items) - len(bulk_results.get(sid) or []))
+                    if isinstance(repaired_items, list) and len(repaired_items) >= raw_actual_counts.get(sid, 0):
+                        prev_kept_count = len((fetch_results.get(sid) or ([], ""))[0] or [])
+                        if emby_path_prefixes:
+                            repaired_kept = []
+                            repaired_dropped = []
+                            for ep in repaired_items:
+                                if app_mod._emby_episode_path_allowed(ep, emby_path_prefixes):
+                                    repaired_kept.append(ep)
+                                else:
+                                    repaired_dropped.append(ep)
+                        else:
+                            repaired_kept = list(repaired_items)
+                            repaired_dropped = []
+                        fetch_results[sid] = (repaired_kept, repair_err or "")
+                        filtered_out_results[sid] = repaired_dropped
+                        indexed_episode_count += len(repaired_kept) - prev_kept_count
                     if repair_err:
                         app_mod._append_emby_gap_fill_log([
                             f"[{now_str}] [WARN] 合并剧索引补全异常 title={title} expected={expected_count} indexed={indexed_count} err={repair_err}"
@@ -631,13 +656,27 @@ def _fetch_and_index_emby_episodes(
             logical_key = app_mod._normalize_title_for_match(title) or str(title or "").strip().casefold() or sid
             entry = logical_series.setdefault(
                 logical_key,
-                {"sid": sid, "title": title, "year": production_year, "items": []},
+                {
+                    "sid": sid,
+                    "title": title,
+                    "year": production_year,
+                    "items": [],
+                    "filtered_out_items": [],
+                    "best_kept_count": -1,
+                },
             )
-            entry["items"].extend(fetch_results.get(sid, ([], ""))[0] or [])
+            kept_for_sid = fetch_results.get(sid, ([], ""))[0] or []
+            dropped_for_sid = filtered_out_results.get(sid) or []
+            if len(kept_for_sid) > entry["best_kept_count"]:
+                entry["sid"] = sid
+                entry["best_kept_count"] = len(kept_for_sid)
+            entry["items"].extend(kept_for_sid)
+            entry["filtered_out_items"].extend(dropped_for_sid)
             if not entry.get("year") and production_year:
                 entry["year"] = production_year
         valid_series = [(entry["sid"], entry["title"], entry["year"]) for entry in logical_series.values()]
         fetch_results = {entry["sid"]: (entry["items"], "") for entry in logical_series.values()}
+        filtered_out_results = {entry["sid"]: entry["filtered_out_items"] for entry in logical_series.values()}
         publish_running(
             f"后台执行中：Episode 索引完成，共 {indexed_episode_count} 集，合并为 {len(valid_series)} 部剧后开始汇总...",
             scanned=total_series,
@@ -692,7 +731,7 @@ def _fetch_and_index_emby_episodes(
                         submitted=0,
                     )
 
-    return fetch_results, valid_series, bulk_episode_index_used, bulk_missing_used, bulk_missing_error
+    return fetch_results, filtered_out_results, valid_series, bulk_episode_index_used, bulk_missing_used, bulk_missing_error
 
 
 def _validate_series_gaps_with_tmdb(
@@ -1060,6 +1099,7 @@ def _detect_series_missing_seasons(
     tmdb_total_series: int,
     now_str: str,
     publish_summary_progress,
+    filtered_out_items: list | None = None,
 ) -> dict:
     inferred_delta = 0
     whole_season_delta = 0
@@ -1149,6 +1189,30 @@ def _detect_series_missing_seasons(
                         )
                     inferred_delta += sum(int(v or 0) for v in inferred.values())
                     missing_filter_ignored_delta += 1
+
+    if bulk_episode_index_used and not strict_missing_markers_only and filtered_out_items:
+        other_disk_numbers = app_mod._count_emby_present_episode_numbers_by_season(
+            filtered_out_items, only_aired=only_aired
+        )
+        kept_numbers = app_mod._count_emby_present_episode_numbers_by_season(
+            missing_items, only_aired=False
+        )
+        for season_num, ep_nums in other_disk_numbers.items():
+            other_only = sorted(set(ep_nums) - set(kept_numbers.get(season_num) or []))
+            if not other_only:
+                continue
+            existing_nums = app_mod._normalize_episode_numbers(
+                missing_episode_numbers_by_season.get(season_num) or []
+            )
+            merged_nums = app_mod._normalize_episode_numbers(existing_nums + other_only)
+            added_delta = max(0, len(merged_nums) - len(existing_nums))
+            missing_episode_numbers_by_season[season_num] = merged_nums
+            missing_seasons[season_num] = len(merged_nums)
+            tmdb_validation_candidate_counts[season_num] = max(
+                int(tmdb_validation_candidate_counts.get(season_num, 0) or 0),
+                len(merged_nums),
+            )
+            inferred_delta += added_delta
 
     if tmdb_validation_enabled and (tmdb_validation_candidate_counts or missing_seasons):
         tid = str(tmdb_id_by_series.get(sid) or "").strip()
@@ -1651,7 +1715,7 @@ def run_emby_gap_fill_once(
                 app_mod._set_emby_gap_fill_scheduler_state(last_missing_items=list(missing_items_out))
                 last_preview_sync_ts = now_progress_ts
 
-        fetch_results, valid_series, bulk_episode_index_used, bulk_missing_used, bulk_missing_error = (
+        fetch_results, filtered_out_results, valid_series, bulk_episode_index_used, bulk_missing_used, bulk_missing_error = (
             _fetch_and_index_emby_episodes(
                 app_mod,
                 base_url=base_url,
@@ -1755,6 +1819,7 @@ def run_emby_gap_fill_once(
                 tmdb_total_series=tmdb_total_series,
                 now_str=now_str,
                 publish_summary_progress=_publish_summary_progress,
+                filtered_out_items=filtered_out_results.get(sid) or [],
             )
             missing_seasons = detected["missing_seasons"]
             missing_episode_numbers_by_season = detected["missing_episode_numbers_by_season"]

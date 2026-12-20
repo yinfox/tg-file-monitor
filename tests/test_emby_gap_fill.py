@@ -2086,6 +2086,109 @@ class EmbyGapFillTestCase(unittest.TestCase):
         run_request.assert_not_called()
         save_state.assert_not_called()
 
+    def test_episode_index_bulk_requests_media_sources(self):
+        calls = []
+
+        def _fake_request(_base_url, _api_key, path, params=None, timeout=25):
+            calls.append((path, dict(params or {})))
+            return True, {"Items": [
+                {"Id": "e1", "SeriesId": "series-1", "ParentIndexNumber": 1, "IndexNumber": 1},
+            ], "TotalRecordCount": 1}, ""
+
+        with patch("app.app._emby_request_json", side_effect=_fake_request):
+            grouped, err = _emby_fetch_episode_index_bulk(
+                "http://127.0.0.1:8096", "emby-key", "user-1", []
+            )
+
+        self.assertEqual(err, "")
+        self.assertEqual(len(grouped.get("series-1") or []), 1)
+        fields = str(calls[0][1].get("Fields") or "")
+        self.assertIn("MediaSources", fields.split(","))
+
+    def test_gap_fill_preview_detects_other_disk_tail_episodes_via_media_sources(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["path_prefixes"] = "/CloudNAS/115open/"
+        config["drama_calendar"]["emby_gap_fill"]["tmdb_validate"] = False
+        config["drama_calendar"]["emby_gap_fill"]["whole_season_detect"] = False
+        series_items = [{"Id": "series-12", "Name": "12 12 12", "ProductionYear": 2026}]
+        bulk_index = {
+            "series-12": [
+                {
+                    "Id": f"ep-{n}", "SeriesId": "series-12", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                    "Path": f"/media/电视剧/欧美剧/12 12 12/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/115open/电视剧/欧美剧/12 12 12/S01E{n:02d}.mkv"}],
+                }
+                for n in (1, 2)
+            ] + [
+                {
+                    "Id": f"ep-{n}", "SeriesId": "series-12", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                    "Path": f"/media/光鸭/电视剧/欧美剧/12 12 12/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/光鸭云盘/电视剧/欧美剧/12 12 12/S01E{n:02d}.mkv"}],
+                }
+                for n in (3, 4, 5, 6, 7)
+            ]
+        }
+
+        with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=(bulk_index, "")), \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._append_emby_gap_fill_log"):
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("status"), "success")
+        missing = result.get("missing_items") or []
+        self.assertEqual(len(missing), 1)
+        self.assertEqual(missing[0]["season"], 1)
+        self.assertEqual(missing[0]["missing_episode_numbers"], [3, 4, 5, 6, 7])
+
+    def test_gap_fill_preview_merged_same_name_series_no_false_positive(self):
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["emby_gap_fill"]["path_prefixes"] = "/CloudNAS/115open/"
+        config["drama_calendar"]["emby_gap_fill"]["tmdb_validate"] = False
+        config["drama_calendar"]["emby_gap_fill"]["whole_season_detect"] = False
+        series_items = [
+            {"Id": "s-gy", "Name": "独一无二的浪漫", "ProductionYear": 2026},
+            {"Id": "s-115", "Name": "独一无二的浪漫", "ProductionYear": 2026},
+        ]
+        bulk_index = {
+            "s-gy": [
+                {
+                    "Id": f"gy-{n}", "SeriesId": "s-gy", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                    "Path": f"/media/光鸭/电视剧/韩剧/独一无二的浪漫/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/光鸭云盘/电视剧/韩剧/独一无二的浪漫/S01E{n:02d}.mkv"}],
+                }
+                for n in range(1, 11)
+            ],
+            "s-115": [
+                {
+                    "Id": f"115-{n}", "SeriesId": "s-115", "ParentIndexNumber": 1, "IndexNumber": n,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2026-01-01T00:00:00Z",
+                    "Path": f"/media/电视剧/韩剧/独一无二的浪漫/S01E{n:02d}.strm",
+                    "MediaSources": [{"Path": f"/CloudNAS/115open/电视剧/韩剧/独一无二的浪漫/S01E{n:02d}.mkv"}],
+                }
+                for n in range(1, 11)
+            ],
+        }
+
+        with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
+             patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+             patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+             patch("app.app._emby_fetch_episode_index_bulk", return_value=(bulk_index, "")), \
+             patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+             patch("app.app._append_emby_gap_fill_log"):
+            result = _run_emby_gap_fill_once(config, trigger="manual_preview", preview_only=True)
+
+        self.assertEqual(result.get("status"), "success")
+        self.assertEqual(result.get("missing_items") or [], [])
+        self.assertEqual(result.get("summary", {}).get("missing_episodes"), 0)
+
 
 if __name__ == "__main__":
     unittest.main()

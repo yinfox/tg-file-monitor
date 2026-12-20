@@ -1404,6 +1404,7 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
         f'[{ts}] [INFO] [DRAMA][MP-ADD] trigger={trigger} added_input={len(dedup_titles)} '
         f'attempted={int(result.get("attempted") or 0)} added={int(result.get("added") or 0)} '
         f'existing={int(result.get("existing") or 0)} library_complete={int(result.get("library_complete") or 0)} '
+        f'history_complete={int(result.get("history_complete") or 0)} history_reopened={int(result.get("history_reopened") or 0)} '
         f'deferred={int(result.get("deferred") or 0)} failed={int(result.get("failed") or 0)}'
     ]
     history_items = int(result.get("history_items") or 0)

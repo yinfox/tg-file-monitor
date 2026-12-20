@@ -1485,7 +1485,7 @@ def _emby_fetch_episode_index_bulk(
                 params = {
                     "Recursive": "true",
                     "IncludeItemTypes": "Episode",
-                    "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,SeriesId,Path",
+                    "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,SeriesId,Path,MediaSources",
                     "Limit": "2000",
                     "StartIndex": str(start_index),
                 }

@@ -813,6 +813,7 @@ def _sync_moviepilot_subscriptions(
     dry_run: bool = False,
     tmdbid_hints: Optional[Dict[str, Dict[str, Any]]] = None,
     emby_path_prefixes: str = "",
+    history_reopen_cooldown_hours: float = 24.0,
 ) -> Dict[str, Any]:
     result: Dict[str, Any] = {
         "enabled": bool(enabled),
@@ -858,6 +859,7 @@ def _sync_moviepilot_subscriptions(
             emby_api_key=emby_api_key, emby_user_id=emby_user_id,
             emby_library_ids=emby_library_ids, dry_run=dry_run,
             tmdbid_hints=tmdbid_hints, emby_path_prefixes=emby_path_prefixes,
+            history_reopen_cooldown_hours=history_reopen_cooldown_hours,
         )
 
     try:
@@ -1083,7 +1085,7 @@ def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str):
     series, seen = [], set()
     parents = list(dict.fromkeys(value for value in re.split(r"[,;\s]+", library_ids.strip()) if value))
     for parent in parents or [""]:
-        params = {"Recursive": "true", "IncludeItemTypes": "Series,Movie", "Fields": "ProviderIds,ProductionYear"}
+        params = {"Recursive": "true", "IncludeItemTypes": "Series,Movie", "Fields": "ProviderIds,ProductionYear,Path,MediaSources"}
         if parent:
             params["ParentId"] = parent
         for item in _sync_emby_items(base, key, f"/Users/{user}/Items", params):
@@ -1133,8 +1135,31 @@ def _sync_emby_path_allowed(entry: Any, path_prefixes: Sequence[str]) -> bool:
     return False
 
 
+HISTORY_REOPEN_COOLDOWN_HOURS = 24.0
+
+
 def _sync_parse_path_prefixes(raw: Any) -> List[str]:
     return [value for value in re.split(r"[,;\n]+", str(raw or "")) if value.strip()]
+
+
+def _sync_parse_history_timestamp(raw: Any) -> Optional[float]:
+    """Parse MoviePilot subscribe history timestamp (ISO-8601 or 'YYYY-MM-DD HH:MM:SS')."""
+    text = str(raw or "").strip()
+    if not text:
+        return None
+    normalized = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
+    try:
+        dt = datetime.datetime.fromisoformat(normalized)
+        return dt.timestamp()
+    except ValueError:
+        pass
+    for fmt in ("%Y-%m-%d %H:%M:%S", "%Y-%m-%d %H:%M", "%Y-%m-%d"):
+        try:
+            dt = datetime.datetime.strptime(text, fmt)
+            return dt.timestamp()
+        except ValueError:
+            continue
+    return None
 
 
 def _sync_emby_season_numbers(episodes: list) -> Dict[int, Set[int]]:
@@ -1166,11 +1191,18 @@ def _sync_moviepilot_all_seasons(
     emby_api_key: str, emby_user_id: str, emby_library_ids: str, dry_run: bool = False,
     tmdbid_hints: Optional[Dict[str, Dict[str, Any]]] = None,
     emby_path_prefixes: str = "",
+    history_reopen_cooldown_hours: float = HISTORY_REOPEN_COOLDOWN_HOURS,
 ) -> Dict[str, Any]:
     """Expand a whitelist into explicit seasons, comparing the same season in Emby."""
     path_prefixes = _sync_parse_path_prefixes(emby_path_prefixes)
+    now_ts = time.time()
+    try:
+        reopen_cooldown_seconds = max(0.0, float(history_reopen_cooldown_hours or 0.0)) * 3600.0
+    except (TypeError, ValueError):
+        reopen_cooldown_seconds = HISTORY_REOPEN_COOLDOWN_HOURS * 3600.0
     result = dict(enabled=True, skipped=False, message="", attempted=0, added=0, existing=0,
-                  failed=0, tmdb_enriched=0, tmdb_miss=0, library_complete=0, history_complete=0, deferred=0,
+                  failed=0, tmdb_enriched=0, tmdb_miss=0, library_complete=0, history_complete=0,
+                  history_reopened=0, deferred=0,
                   history_error="", history_unavailable=0, history_items=0, history_keyed=0,
                   movie_history_error="", movie_history_items=0, movie_history_keyed=0,
                   path_prefix_filtered=0,
@@ -1278,6 +1310,7 @@ def _sync_moviepilot_all_seasons(
             continue
         existing_by_name[name_key] = item
     history_keys = set()
+    history_latest_ts: Dict[Tuple[str, str, int], float] = {}
     history_items = 0
     history_tv_items = 0
     history_tv_keyed = 0
@@ -1294,6 +1327,10 @@ def _sync_moviepilot_all_seasons(
                 continue
             key = (str(item.get("type")), media_id, int(item.get("season") or 0))
             history_keys.add(key)
+            parsed_ts = _sync_parse_history_timestamp(item.get("date"))
+            if parsed_ts is not None:
+                prev_ts = history_latest_ts.get(key)
+                history_latest_ts[key] = parsed_ts if prev_ts is None else max(prev_ts, parsed_ts)
             if str(item.get("type") or "") == "电影":
                 movie_history_keyed += 1
             else:
@@ -1301,6 +1338,14 @@ def _sync_moviepilot_all_seasons(
                 history_tv_keyed += 1
         except (TypeError, ValueError):
             continue
+
+    def _is_history_in_reopen_cooldown(key: Tuple[str, str, int]) -> bool:
+        if reopen_cooldown_seconds <= 0:
+            return False
+        ts = history_latest_ts.get(key)
+        if ts is None:
+            return False
+        return (now_ts - ts) < reopen_cooldown_seconds
     # 历史读不到、或读到了却没有任何条目能被识别（字段结构不兼容）时，都不能
     # 当成“没有已完成订阅”，否则已完成的季会在每轮核对里被反复重建。
     history_unusable = bool(history_error) or (history_tv_items > 0 and not history_tv_keyed)
@@ -1431,6 +1476,8 @@ def _sync_moviepilot_all_seasons(
         if not matches and same_name_items and not (identity_from_hint or title_year_disambiguated):
             raise ValueError("Emby 已存在同名剧集但刮削身份不一致，已暂缓自动订阅")
         present = {}
+        other_present = {}
+        movie_matches = matches
         if media_type == "电视剧":
             for item in matches:
                 episodes = _sync_emby_items(base, emby_api_key, f"/Shows/{item['Id']}/Episodes", {
@@ -1439,15 +1486,38 @@ def _sync_moviepilot_all_seasons(
                 if path_prefixes:
                     # 入库比对路径白名单：Emby 合并多网盘（115/光鸭等）同一部剧时，
                     # 只统计白名单前缀下的集数，其它盘的文件不算已入库。
-                    kept = [ep for ep in episodes if _sync_emby_path_allowed(ep, path_prefixes)]
-                    result["path_prefix_filtered"] += len(episodes) - len(kept)
+                    kept = []
+                    dropped = []
+                    for ep in episodes:
+                        if _sync_emby_path_allowed(ep, path_prefixes):
+                            kept.append(ep)
+                        else:
+                            dropped.append(ep)
+                    result["path_prefix_filtered"] += len(dropped)
                     episodes = kept
+                    for ep in dropped:
+                        try:
+                            for season, numbers in _sync_emby_season_numbers([ep]).items():
+                                other_present.setdefault(season, set()).update(numbers)
+                        except ValueError:
+                            continue
                 for season, numbers in _sync_emby_season_numbers(episodes).items():
                     present.setdefault(season, set()).update(numbers)
+        elif path_prefixes and matches:
+            movie_matches = [m for m in matches if _sync_emby_path_allowed(m, path_prefixes)]
+            result["path_prefix_filtered"] += len(matches) - len(movie_matches)
         actions = []
         for season, count in sorted(targets.items()):
             key = (media_type, str(tmdbid), season)
-            numbers = present.get(season, set()) & set(range(1, count + 1))
+            valid_range = set(range(1, count + 1))
+            numbers = present.get(season, set()) & valid_range
+            other_only_numbers = (other_present.get(season, set()) & valid_range) - numbers
+            if media_type == "电视剧":
+                other_disk_shadow_gap = (
+                    bool(path_prefixes) and count > 0 and len(numbers) < count and bool(other_only_numbers)
+                )
+            else:
+                other_disk_shadow_gap = bool(path_prefixes) and bool(matches) and not bool(movie_matches)
             decision = dict(title=title, name=identity.get("name") or title, tmdbid=tmdbid,
                             type=media_type, season=season, total=count, in_library=len(numbers))
             subscription = existing_by_key.get(key)
@@ -1470,11 +1540,13 @@ def _sync_moviepilot_all_seasons(
                     decision["subscription_id"] = subscription.get("id")
                 else:
                     decision["action"] = "existing"
-            elif key in history_keys:
+            elif key in history_keys and not (other_disk_shadow_gap and not _is_history_in_reopen_cooldown(key)):
                 # MoviePilot removes a completed subscription from the active
                 # list and stores it in history. Treat that season as complete
                 # so a whitelist reconciliation cannot recreate the download.
                 decision["action"] = "history_complete"
+                if other_disk_shadow_gap:
+                    decision["reason"] = "history_reopen_cooldown"
             elif media_type == "电影" and movie_history_unusable and matches:
                 decision["action"] = "deferred"
                 decision["reason"] = "history_unavailable"
@@ -1486,10 +1558,12 @@ def _sync_moviepilot_all_seasons(
                 decision["reason"] = "history_unavailable"
             elif count <= 0:
                 decision["action"] = "deferred"
-            elif (media_type == "电影" and matches) or (media_type == "电视剧" and len(numbers) == count):
+            elif (media_type == "电影" and bool(movie_matches)) or (media_type == "电视剧" and len(numbers) == count):
                 decision["action"] = "library_complete"
             else:
                 decision["action"] = "add"
+                if key in history_keys and other_disk_shadow_gap:
+                    decision["reason"] = "history_reopen_path_whitelist_gap"
                 body = {"name": identity.get("name") or title, "type": media_type, "tmdbid": tmdbid}
                 if identity.get("year"):
                     body["year"] = identity["year"]
@@ -1548,6 +1622,8 @@ def _sync_moviepilot_all_seasons(
         submitted.add(key)
         result["planned"] += 1
         if dry_run:
+            if decision.get("reason") == "history_reopen_path_whitelist_gap":
+                result["history_reopened"] += 1
             continue
         result["attempted"] += 1
         label = f"{decision['title']} S{decision['season']:02d}"
@@ -1561,6 +1637,8 @@ def _sync_moviepilot_all_seasons(
                 result["existing"] += 1
             else:
                 result["added"] += 1
+                if decision.get("reason") == "history_reopen_path_whitelist_gap":
+                    result["history_reopened"] += 1
         except Exception as exc:
             result["failed"] += 1
             result["failures"].append(f"{label}: {type(exc).__name__}")
@@ -5994,6 +6072,8 @@ def _sync_moviepilot_after_write(
             f"existing={int(moviepilot_result.get('existing') or 0)} "
             f"tmdb_enriched={int(moviepilot_result.get('tmdb_enriched') or 0)} "
             f"library_complete={int(moviepilot_result.get('library_complete') or 0)} "
+            f"history_complete={int(moviepilot_result.get('history_complete') or 0)} "
+            f"history_reopened={int(moviepilot_result.get('history_reopened') or 0)} "
             f"deferred={int(moviepilot_result.get('deferred') or 0)} "
             f"failed={int(moviepilot_result.get('failed') or 0)}"
         )

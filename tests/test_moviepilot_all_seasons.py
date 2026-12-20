@@ -326,6 +326,59 @@ class AllSeasonsSyncTests(unittest.TestCase):
         self.assertEqual(result["library_complete"], 1)
         post.assert_not_called()
 
+    def test_history_reopened_when_path_whitelist_misses_episodes_on_other_disk(self):
+        """115 仅有 E09-E10、光鸭有 E01-E08 与 E11-E12，且历史超过 24h 时必须重开订阅。"""
+        import datetime
+        old_date = (datetime.datetime.now() - datetime.timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+        self.seasons = [{"season_number": 1, "episode_count": 12}]
+        self.history = [{"type": "电视剧", "media_source": "themoviedb", "media_id": "283297",
+                         "season": 1, "date": old_date}]
+        self.library([9, 10], path="/media/电视剧/韩剧/斯特林角/S01E{n}.strm")
+        self.library([1, 2, 3, 4, 5, 6, 7, 8, 11, 12],
+                     path="/media/光鸭/电视剧/韩剧/斯特林角/S01E{n}.strm")
+        result, post, _ = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(result["history_reopened"], 1)
+        self.assertEqual(result["history_complete"], 0)
+        self.assertEqual(result["decisions"][0]["reason"], "history_reopen_path_whitelist_gap")
+        post.assert_called_once()
+
+    def test_history_reopen_respects_cooldown_window(self):
+        """历史刚完成不久（24h 冷却期内）不重复建订阅，避免频繁拖包。"""
+        import datetime
+        recent_date = (datetime.datetime.now() - datetime.timedelta(hours=2)).strftime("%Y-%m-%d %H:%M:%S")
+        self.seasons = [{"season_number": 1, "episode_count": 12}]
+        self.history = [{"type": "电视剧", "media_source": "themoviedb", "media_id": "283297",
+                         "season": 1, "date": recent_date}]
+        self.library([9, 10], path="/media/电视剧/韩剧/斯特林角/S01E{n}.strm")
+        self.library([1, 2, 3, 4, 5, 6, 7, 8, 11, 12],
+                     path="/media/光鸭/电视剧/韩剧/斯特林角/S01E{n}.strm")
+        result, post, _ = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["history_reopened"], 0)
+        self.assertEqual(result["history_complete"], 1)
+        self.assertEqual(result["decisions"][0]["reason"], "history_reopen_cooldown")
+        post.assert_not_called()
+
+    def test_history_not_reopened_when_other_disk_has_same_episodes(self):
+        """115 与光鸭拥有相同集数时 other_only 为空，不误触发重订。"""
+        import datetime
+        old_date = (datetime.datetime.now() - datetime.timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+        self.seasons = [{"season_number": 1, "episode_count": 8}]
+        self.history = [{"type": "电视剧", "media_source": "themoviedb", "media_id": "283297",
+                         "season": 1, "date": old_date}]
+        self.library(range(1, 7), series_id="s-115", path="/media/电视剧/韩剧/斯特林角/S01E{n}.strm")
+        self.library(range(1, 7), series_id="s-gy", path="/media/光鸭/电视剧/韩剧/斯特林角/S01E{n}.strm")
+        self.episodes["s-115"] = [
+            {**ep, "MediaSources": [{"Path": f"/CloudNAS/115open/电视剧/韩剧/斯特林角/S01E{ep['IndexNumber']}.mkv"}]}
+            for ep in self.episodes["s-115"]
+        ]
+        result, post, _ = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["history_reopened"], 0)
+        self.assertEqual(result["history_complete"], 1)
+        post.assert_not_called()
+
 
 class PaginationTests(unittest.TestCase):
     def test_running_one_episode_wash_is_never_paused_on_repeated_sync(self):
@@ -389,7 +442,7 @@ class MovieHistoryGuardTests(unittest.TestCase):
             return response({"Items": self.series, "TotalRecordCount": len(self.series)})
         self.fail(url)
 
-    def run_sync(self, title="复仇者联盟5"):
+    def run_sync(self, title="复仇者联盟5", **extra_kwargs):
         movie_identity = {"tmdbid": 1003298, "name": title, "year": "2026"}
         with (
             patch.object(sync, "_resolve_tmdb_tv_identity_for_sync",
@@ -400,7 +453,7 @@ class MovieHistoryGuardTests(unittest.TestCase):
             patch.object(sync.requests, "post",
                          return_value=response({"success": True})) as post,
         ):
-            result = sync._sync_moviepilot_subscriptions([title], **self.kwargs)
+            result = sync._sync_moviepilot_subscriptions([title], **{**self.kwargs, **extra_kwargs})
         return result, post
 
     def test_completed_movie_in_history_not_readded(self):
@@ -453,3 +506,66 @@ class MovieHistoryGuardTests(unittest.TestCase):
         result, post = self.run_sync()
         self.assertEqual(result["added"], 1)
         self.assertEqual(post.call_count, 1)
+
+    def test_movie_history_not_reopened_when_missing_from_emby_with_path_prefixes(self):
+        """Emby 中完全不存在的电影（如未上映）即使配了路径白名单也不重开历史。"""
+        self.movie_history = [{"type": "电影", "tmdbid": 1003298, "name": "复仇者联盟5",
+                               "season": 0, "date": "2025-10-16 00:32:37"}]
+        result, post = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["added"], 0)
+        self.assertEqual(result["history_complete"], 1)
+        self.assertEqual(result["history_reopened"], 0)
+        post.assert_not_called()
+
+    def test_movie_history_reopened_when_only_on_other_disk(self):
+        """电影仅在光鸭盘且历史超 24h 时，配置 115 白名单后绕过历史重开订阅。"""
+        import datetime
+        old_date = (datetime.datetime.now() - datetime.timedelta(hours=48)).strftime("%Y-%m-%d %H:%M:%S")
+        self.movie_history = [{"type": "电影", "tmdbid": 1003298, "name": "复仇者联盟5",
+                               "season": 0, "date": old_date}]
+        self.series.append({
+            "Id": "movie-gy", "Name": "复仇者联盟5", "Type": "Movie",
+            "ProductionYear": 2026, "ProviderIds": {"Tmdb": "1003298"},
+            "Path": "/media/光鸭/电影/复仇者联盟5.strm",
+            "MediaSources": [{"Path": "/CloudNAS/光鸭云盘/电影/复仇者联盟5.mkv"}],
+        })
+        result, post = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["added"], 1)
+        self.assertEqual(result["history_reopened"], 1)
+        self.assertEqual(result["history_complete"], 0)
+        self.assertEqual(result["decisions"][0]["reason"], "history_reopen_path_whitelist_gap")
+        post.assert_called_once()
+
+    def test_movie_only_on_other_disk_without_history_still_adds(self):
+        """无历史的电影仅在光鸭盘时，配置 115 白名单不能误判 library_complete。"""
+        self.series.append({
+            "Id": "movie-gy", "Name": "复仇者联盟5", "Type": "Movie",
+            "ProductionYear": 2026, "ProviderIds": {"Tmdb": "1003298"},
+            "Path": "/media/光鸭/电影/复仇者联盟5.strm",
+            "MediaSources": [{"Path": "/CloudNAS/光鸭云盘/电影/复仇者联盟5.mkv"}],
+        })
+        result, post = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["library_complete"], 0)
+        self.assertEqual(result["added"], 1)
+        post.assert_called_once()
+
+    def test_movie_on_whitelisted_media_source_not_readded(self):
+        """主 Path 是 /media/电影/... 但 MediaSources 命中 115open 时判已入库不重订。"""
+        self.series.append({
+            "Id": "movie-115", "Name": "复仇者联盟5", "Type": "Movie",
+            "ProductionYear": 2026, "ProviderIds": {"Tmdb": "1003298"},
+            "Path": "/media/电影/欧美电影/复仇者联盟5.strm",
+            "MediaSources": [{"Path": "/CloudNAS/115open/电影/欧美电影/复仇者联盟5.mkv"}],
+        })
+        result, post = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result["library_complete"], 1)
+        self.assertEqual(result["added"], 0)
+        post.assert_not_called()
+        # 有历史记录时同样不重订
+        self.movie_history = [{"type": "电影", "tmdbid": 1003298, "name": "复仇者联盟5",
+                               "season": 0, "date": "2025-10-16 00:32:37"}]
+        result_hist, post_hist = self.run_sync(emby_path_prefixes="/CloudNAS/115open/")
+        self.assertEqual(result_hist["history_complete"], 1)
+        self.assertEqual(result_hist["history_reopened"], 0)
+        self.assertEqual(result_hist["added"], 0)
+        post_hist.assert_not_called()
