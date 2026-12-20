@@ -2189,6 +2189,219 @@ class EmbyGapFillTestCase(unittest.TestCase):
         self.assertEqual(result.get("missing_items") or [], [])
         self.assertEqual(result.get("summary", {}).get("missing_episodes"), 0)
 
+    def test_episode_index_bulk_parallel_pagination_and_error_propagation(self):
+        pages = {
+            0: (True, {"Items": [
+                {"Id": "e1", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 1},
+                {"Id": "e2", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 2},
+            ], "TotalRecordCount": 5}, ""),
+            2: (True, {"Items": [
+                {"Id": "e2", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 2},
+                {"Id": "e3", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 3},
+                {"Id": "e4", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 4},
+            ], "TotalRecordCount": 5}, ""),
+            4: (True, {"Items": [
+                {"Id": "e5", "SeriesId": "s1", "ParentIndexNumber": 1, "IndexNumber": 5},
+            ], "TotalRecordCount": 5}, ""),
+        }
+
+        def _fake_ok(_base_url, _api_key, _path, params=None, timeout=25):
+            return pages[int((params or {}).get("StartIndex") or 0)]
+
+        with patch("app.app._emby_request_json", side_effect=_fake_ok):
+            grouped, err = _emby_fetch_episode_index_bulk(
+                "http://127.0.0.1:8096", "emby-key", "user-1", []
+            )
+        self.assertEqual(err, "")
+        self.assertEqual([x["Id"] for x in grouped.get("s1") or []], ["e1", "e2", "e3", "e4", "e5"])
+
+        def _fake_fail(_base_url, _api_key, _path, params=None, timeout=25):
+            offset = int((params or {}).get("StartIndex") or 0)
+            if offset == 2:
+                return False, None, "HTTP 502"
+            return pages[offset]
+
+        with patch("app.app._emby_request_json", side_effect=_fake_fail):
+            grouped_err, err_msg = _emby_fetch_episode_index_bulk(
+                "http://127.0.0.1:8096", "emby-key", "user-1", []
+            )
+        self.assertEqual(grouped_err, {})
+        self.assertIn("HTTP 502", err_msg)
+
+    def test_tmdb_tv_detail_disk_cache_persists_across_reload(self):
+        import os
+        import tempfile
+        import app.app as app_mod
+
+        orig_cache = dict(app_mod._TMDB_TV_DETAIL_CACHE)
+        orig_file = app_mod._TMDB_TV_DETAIL_CACHE_FILE
+        orig_loaded = app_mod._TMDB_TV_DETAIL_CACHE_LOADED
+        orig_dirty = app_mod._TMDB_TV_DETAIL_CACHE_DIRTY
+        orig_last_save = app_mod._TMDB_TV_DETAIL_CACHE_LAST_SAVE
+        with tempfile.TemporaryDirectory() as tmpdir:
+            cache_path = os.path.join(tmpdir, "tmdb_tv_detail_cache.json")
+            try:
+                app_mod._TMDB_TV_DETAIL_CACHE.clear()
+                app_mod._TMDB_TV_DETAIL_CACHE_FILE = cache_path
+                app_mod._TMDB_TV_DETAIL_CACHE_LOADED = False
+                app_mod._TMDB_TV_DETAIL_CACHE_DIRTY = False
+                app_mod._TMDB_TV_DETAIL_CACHE_LAST_SAVE = 0.0
+
+                def _fake_get(url, params=None, timeout=20, proxy_scope=None):
+                    if "/season/" in url:
+                        return type("R", (), {
+                            "status_code": 200,
+                            "json": lambda self: {
+                                "id": 999,
+                                "season_number": 1,
+                                "air_date": "2025-01-01",
+                                "episodes": [{"episode_number": 1, "air_date": "2025-01-01"}],
+                            },
+                        })()
+                    return type("R", (), {
+                        "status_code": 200,
+                        "json": lambda self: {
+                            "id": 999,
+                            "name": "缓存测试剧",
+                            "number_of_seasons": 1,
+                            "seasons": [{"season_number": 1, "air_date": "2025-01-01", "episode_count": 1}],
+                        },
+                    })()
+
+                with patch("app.app._requests_get", side_effect=_fake_get) as req_get:
+                    tv = app_mod._tmdb_fetch_tv_detail("k", "999", language="zh-CN")
+                    season = app_mod._tmdb_fetch_tv_season_detail("k", "999", 1, language="zh-CN")
+                    self.assertEqual(tv["id"], 999)
+                    self.assertEqual(season["season_number"], 1)
+                    self.assertEqual(req_get.call_count, 2)
+
+                app_mod._save_tmdb_tv_detail_disk_cache(force=True)
+                self.assertTrue(os.path.exists(cache_path))
+
+                # 模拟进程重启：清空内存缓存并重置 loaded 标记
+                app_mod._TMDB_TV_DETAIL_CACHE.clear()
+                app_mod._TMDB_TV_DETAIL_CACHE_LOADED = False
+
+                with patch("app.app._requests_get", side_effect=AssertionError("should hit disk cache")):
+                    tv2 = app_mod._tmdb_fetch_tv_detail("k", "999", language="zh-CN")
+                    season2 = app_mod._tmdb_fetch_tv_season_detail("k", "999", 1, language="zh-CN")
+                    self.assertEqual(tv2["name"], "缓存测试剧")
+                    self.assertEqual(len(season2["episodes"]), 1)
+            finally:
+                app_mod._TMDB_TV_DETAIL_CACHE.clear()
+                app_mod._TMDB_TV_DETAIL_CACHE.update(orig_cache)
+                app_mod._TMDB_TV_DETAIL_CACHE_FILE = orig_file
+                app_mod._TMDB_TV_DETAIL_CACHE_LOADED = orig_loaded
+                app_mod._TMDB_TV_DETAIL_CACHE_DIRTY = orig_dirty
+                app_mod._TMDB_TV_DETAIL_CACHE_LAST_SAVE = orig_last_save
+
+    def test_gap_fill_bulk_tmdb_validation_reuses_index_and_prefetches_seasons(self):
+        import app.app as app_mod
+
+        config = self._build_base_config(max_missing_requests=1, cooldown_hours=24)
+        config["drama_calendar"]["tmdb_api_key"] = "tmdb-key"
+        config["drama_calendar"]["emby_gap_fill"]["tmdb_validate"] = True
+        config["drama_calendar"]["emby_gap_fill"]["whole_season_detect"] = True
+        config["drama_calendar"]["emby_gap_fill"]["path_prefixes"] = "/CloudNAS/115open/"
+        series_items = [{
+            "Id": "s-bulk",
+            "Name": "批量校验剧",
+            "ProductionYear": 2025,
+            "ProviderIds": {"Tmdb": "77777"},
+        }]
+        bulk_index = {
+            "s-bulk": [
+                {
+                    "Id": "ep-1", "SeriesId": "s-bulk", "ParentIndexNumber": 1, "IndexNumber": 1,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2025-01-01T00:00:00Z",
+                    "Path": "/media/电视剧/国产剧/批量校验剧/S01E01.strm",
+                    "MediaSources": [{"Path": "/CloudNAS/115open/电视剧/国产剧/批量校验剧/S01E01.mkv"}],
+                },
+                {
+                    "Id": "ep-2", "SeriesId": "s-bulk", "ParentIndexNumber": 1, "IndexNumber": 2,
+                    "IsMissing": False, "LocationType": "FileSystem",
+                    "PremiereDate": "2025-01-02T00:00:00Z",
+                    "Path": "/media/光鸭/电视剧/国产剧/批量校验剧/S01E02.strm",
+                    "MediaSources": [{"Path": "/CloudNAS/光鸭云盘/电视剧/国产剧/批量校验剧/S01E02.mkv"}],
+                },
+            ]
+        }
+        tv_detail = {
+            "id": 77777,
+            "number_of_seasons": 2,
+            "seasons": [
+                {"season_number": 1, "air_date": "2025-01-01", "episode_count": 2},
+                {"season_number": 2, "air_date": "2025-06-01", "episode_count": 1},
+            ],
+        }
+        season_details = {
+            1: {"id": 1, "season_number": 1, "episodes": [
+                {"episode_number": 1, "air_date": "2025-01-01"},
+                {"episode_number": 2, "air_date": "2025-01-02"},
+            ]},
+            2: {"id": 2, "season_number": 2, "episodes": [
+                {"episode_number": 1, "air_date": "2025-06-01"},
+            ]},
+        }
+        orig_cache = dict(app_mod._TMDB_TV_DETAIL_CACHE)
+        try:
+            app_mod._TMDB_TV_DETAIL_CACHE.clear()
+
+            def _fake_tv(api_key, tv_id, language="zh-CN"):
+                app_mod._cache_set(
+                    app_mod._TMDB_TV_DETAIL_CACHE, app_mod._TMDB_TV_DETAIL_CACHE_LOCK,
+                    ("tv", str(tv_id), language), tv_detail, max_items=8192,
+                )
+                return tv_detail
+
+            season_calls = []
+
+            def _fake_requests_get(url, params=None, timeout=20, proxy_scope=None):
+                if "/season/" in url:
+                    sn = int(url.rstrip("/").rsplit("/", 1)[-1])
+                    season_calls.append(sn)
+                    payload = season_details[sn]
+                else:
+                    payload = tv_detail
+                return type("R", (), {"status_code": 200, "json": lambda self, p=payload: p})()
+
+            with patch("app.app._get_self_service_runtime", return_value=self._runtime()), \
+                 patch("app.app._emby_resolve_user_id", return_value=("user-1", "")), \
+                 patch("app.app._emby_fetch_series_items", return_value=(series_items, "")), \
+                 patch("app.app._emby_fetch_episode_index_bulk", return_value=(bulk_index, "")), \
+                 patch("app.app._emby_fetch_episode_items", side_effect=AssertionError("should reuse bulk index")), \
+                 patch("app.app._requests_get", side_effect=_fake_requests_get), \
+                 patch("app.app._load_emby_gap_fill_state_data", return_value={"requested": {}, "last_run": {}}), \
+                 patch("app.app._append_emby_gap_fill_log"):
+                result = _run_emby_gap_fill_once(config, trigger="scheduler", preview_only=False)
+
+            self.assertEqual(result.get("status"), "success")
+            # S01 缺 E02（光鸭独有）+ S02 整季缺 E01
+            by_season = {m["season"]: m["missing_episode_numbers"] for m in result.get("missing_items") or []}
+            self.assertEqual(by_season, {1: [2], 2: [1]})
+            # 两季均在预热阶段各发 1 次网络请求，汇总循环命中缓存不再重复请求
+            self.assertEqual(sorted(season_calls), [1, 2])
+        finally:
+            app_mod._TMDB_TV_DETAIL_CACHE.clear()
+            app_mod._TMDB_TV_DETAIL_CACHE.update(orig_cache)
+
+    def test_proxy_helpers_pooled_session_disables_cookies_and_respects_patch(self):
+        from app import proxy_helpers
+
+        sess1 = proxy_helpers._get_pooled_http_session()
+        sess2 = proxy_helpers._get_pooled_http_session()
+        self.assertIs(sess1, sess2)
+        policy = sess1.cookies._policy
+        self.assertFalse(policy.set_ok(None, None))
+        self.assertFalse(policy.return_ok(None, None))
+
+        sentinel = object()
+        with patch.object(proxy_helpers.requests, "request", return_value=sentinel) as patched_req:
+            out = proxy_helpers.requests_request("GET", "https://example.invalid")
+        self.assertIs(out, sentinel)
+        patched_req.assert_called_once()
+
 
 if __name__ == "__main__":
     unittest.main()

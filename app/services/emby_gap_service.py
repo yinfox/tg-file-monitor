@@ -21,6 +21,7 @@ import threading
 import urllib
 import uuid
 from collections import Counter, defaultdict, deque
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterable, List, Optional, Sequence, Set, Tuple
 from urllib.parse import quote, unquote, urlencode, urlparse, urlsplit, urlunsplit
@@ -1476,43 +1477,23 @@ def _emby_fetch_episode_index_bulk(
         started_at = _app().time.time()
         collected = 0
         for parent_id in parent_ids:
-            start_index = 0
-            last_signature = None
-            for page_index in range(300):
-                if _app().time.time() - started_at > 300:
-                    errors.append(f"{variant_label}: Episode 索引查询超时")
-                    break
-                params = {
+            def _build_params(offset: int) -> dict:
+                p = {
                     "Recursive": "true",
                     "IncludeItemTypes": "Episode",
                     "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,SeriesId,Path,MediaSources",
                     "Limit": "2000",
-                    "StartIndex": str(start_index),
+                    "StartIndex": str(offset),
                 }
                 if include_user_id:
-                    params["UserId"] = uid
+                    p["UserId"] = uid
                 if parent_id:
-                    params["ParentId"] = parent_id
-                ok, payload, err = _app()._emby_request_json(base_url, api_key, path, params=params, timeout=25)
-                if not ok or not isinstance(payload, dict):
-                    errors.append(err or f"{variant_label}查询失败")
-                    break
-                items = payload.get("Items")
-                if not isinstance(items, list):
-                    errors.append(f"{variant_label}响应格式异常")
-                    break
-                if not items:
-                    break
-                signature = (
-                    len(items),
-                    str((items[0] or {}).get("Id") or ""),
-                    str((items[-1] or {}).get("Id") or ""),
-                )
-                if signature == last_signature:
-                    errors.append(f"{variant_label}分页结果重复")
-                    break
-                last_signature = signature
-                for item in items:
+                    p["ParentId"] = parent_id
+                return p
+
+            def _merge_items(items_page: list, page_idx: int, offset: int) -> None:
+                nonlocal collected
+                for item in items_page:
                     if not isinstance(item, dict):
                         continue
                     sid = str(item.get("SeriesId") or "").strip()
@@ -1535,18 +1516,100 @@ def _emby_fetch_episode_index_bulk(
                         progress_cb({
                             "parent_id": parent_id,
                             "parent_label": variant_label,
-                            "pages": page_index + 1,
+                            "pages": page_idx + 1,
                             "collected": collected,
-                            "start_index": start_index,
+                            "start_index": offset,
                         })
                     except Exception:
                         pass
-                start_index += len(items)
-                total = payload.get("TotalRecordCount")
-                if isinstance(total, int) and total >= 0:
-                    if start_index >= total:
+
+            def _fetch_page(offset: int):
+                if _app().time.time() - started_at > 300:
+                    return offset, False, None, f"{variant_label}: Episode 索引查询超时"
+                ok_p, payload_p, err_p = _app()._emby_request_json(
+                    base_url, api_key, path, params=_build_params(offset), timeout=25
+                )
+                return offset, ok_p, payload_p, err_p
+
+            _, ok, payload, err = _fetch_page(0)
+            if not ok or not isinstance(payload, dict):
+                errors.append(err or f"{variant_label}查询失败")
+                continue
+            first_items = payload.get("Items")
+            if not isinstance(first_items, list):
+                errors.append(f"{variant_label}响应格式异常")
+                continue
+            if not first_items:
+                continue
+            last_signature = (
+                len(first_items),
+                str((first_items[0] or {}).get("Id") or ""),
+                str((first_items[-1] or {}).get("Id") or ""),
+            )
+            _merge_items(first_items, 0, 0)
+            total = payload.get("TotalRecordCount")
+            if isinstance(total, int) and total >= 0:
+                if len(first_items) >= total:
+                    continue
+                step = len(first_items)
+                remaining_offsets = list(range(step, total, step))[:299]
+                if not remaining_offsets:
+                    continue
+                page_results = {}
+                with ThreadPoolExecutor(max_workers=min(4, len(remaining_offsets))) as executor:
+                    futures = [executor.submit(_fetch_page, off) for off in remaining_offsets]
+                    for future in as_completed(futures):
+                        off, ok_p, payload_p, err_p = future.result()
+                        page_results[off] = (ok_p, payload_p, err_p)
+                for idx, off in enumerate(remaining_offsets, start=1):
+                    ok_p, payload_p, err_p = page_results[off]
+                    if not ok_p or not isinstance(payload_p, dict):
+                        errors.append(err_p or f"{variant_label}查询失败")
                         break
-                elif len(items) < 2000:
+                    items = payload_p.get("Items")
+                    if not isinstance(items, list):
+                        errors.append(f"{variant_label}响应格式异常")
+                        break
+                    if not items:
+                        break
+                    signature = (
+                        len(items),
+                        str((items[0] or {}).get("Id") or ""),
+                        str((items[-1] or {}).get("Id") or ""),
+                    )
+                    if signature == last_signature:
+                        errors.append(f"{variant_label}分页结果重复")
+                        break
+                    last_signature = signature
+                    _merge_items(items, idx, off)
+                continue
+
+            if len(first_items) < 2000:
+                continue
+            start_index = len(first_items)
+            for page_index in range(1, 300):
+                _, ok, payload, err = _fetch_page(start_index)
+                if not ok or not isinstance(payload, dict):
+                    errors.append(err or f"{variant_label}查询失败")
+                    break
+                items = payload.get("Items")
+                if not isinstance(items, list):
+                    errors.append(f"{variant_label}响应格式异常")
+                    break
+                if not items:
+                    break
+                signature = (
+                    len(items),
+                    str((items[0] or {}).get("Id") or ""),
+                    str((items[-1] or {}).get("Id") or ""),
+                )
+                if signature == last_signature:
+                    errors.append(f"{variant_label}分页结果重复")
+                    break
+                last_signature = signature
+                _merge_items(items, page_index, start_index)
+                start_index += len(items)
+                if len(items) < 2000:
                     break
         if not errors:
             return grouped, ""

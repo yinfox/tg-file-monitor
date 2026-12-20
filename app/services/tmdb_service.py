@@ -135,6 +135,103 @@ def _compact_tmdb_tv_season_detail(data: dict) -> dict:
     return compact
 
 
+def _tmdb_disk_cache_enabled(app_mod) -> bool:
+    path = getattr(app_mod, "_TMDB_TV_DETAIL_CACHE_FILE", "")
+    if not path:
+        return False
+    if os.environ.get("PYTEST_CURRENT_TEST"):
+        default_path = os.path.join(getattr(app_mod, "CONFIG_DIR", ""), "tmdb_tv_detail_cache.json")
+        return os.path.abspath(path) != os.path.abspath(default_path)
+    return True
+
+
+def _load_tmdb_tv_detail_disk_cache() -> None:
+    """把磁盘上的 TMDB 剧集/季详情缓存并入内存（只加载一次）。"""
+    app_mod = _app()
+    if getattr(app_mod, "_TMDB_TV_DETAIL_CACHE_LOADED", False):
+        return
+    app_mod._TMDB_TV_DETAIL_CACHE_LOADED = True
+    if not _tmdb_disk_cache_enabled(app_mod):
+        return
+    try:
+        with open(app_mod._TMDB_TV_DETAIL_CACHE_FILE, "r", encoding="utf-8") as f:
+            payload = json.load(f)
+    except Exception:
+        return
+    entries = payload.get("entries") if isinstance(payload, dict) else None
+    if not isinstance(entries, dict):
+        return
+    now = app_mod.time.time()
+    ttl = int(app_mod.TMDB_TV_DETAIL_CACHE_TTL_SECONDS or 0)
+    max_items = int(app_mod._TMDB_TV_DETAIL_CACHE_MAX_ITEMS or 0)
+    rows = []
+    for key_str, entry in entries.items():
+        try:
+            ts = float((entry or {}).get("ts") or 0)
+            if ttl > 0 and now - ts > ttl:
+                continue
+            value = entry.get("value")
+            if not isinstance(value, dict):
+                continue
+            rows.append((ts, tuple(json.loads(key_str)), value))
+        except Exception:
+            continue
+    rows.sort(key=lambda r: r[0], reverse=True)
+    if max_items > 0:
+        rows = rows[:max_items]
+    with app_mod._TMDB_TV_DETAIL_CACHE_LOCK:
+        for ts, key, value in rows:
+            if key not in app_mod._TMDB_TV_DETAIL_CACHE:
+                app_mod._TMDB_TV_DETAIL_CACHE[key] = {"ts": ts, "value": value}
+
+
+def _save_tmdb_tv_detail_disk_cache(force: bool = False) -> None:
+    """把内存里的 TMDB 详情缓存落盘，30 秒防抖。"""
+    app_mod = _app()
+    if not _tmdb_disk_cache_enabled(app_mod):
+        return
+    now = app_mod.time.time()
+    dirty = bool(getattr(app_mod, "_TMDB_TV_DETAIL_CACHE_DIRTY", False))
+    last_save = float(getattr(app_mod, "_TMDB_TV_DETAIL_CACHE_LAST_SAVE", 0.0) or 0.0)
+    if not force and (not dirty or now - last_save < 30):
+        return
+    try:
+        ttl = int(app_mod.TMDB_TV_DETAIL_CACHE_TTL_SECONDS or 0)
+        max_items = int(app_mod._TMDB_TV_DETAIL_CACHE_MAX_ITEMS or 0)
+        rows = []
+        with app_mod._TMDB_TV_DETAIL_CACHE_LOCK:
+            for key, entry in app_mod._TMDB_TV_DETAIL_CACHE.items():
+                if not isinstance(entry, dict) or not isinstance(entry.get("value"), dict):
+                    continue
+                ts = float(entry.get("ts") or 0)
+                if ttl > 0 and now - ts > ttl:
+                    continue
+                rows.append((ts, key, entry.get("value")))
+        rows.sort(key=lambda r: r[0], reverse=True)
+        if max_items > 0:
+            rows = rows[:max_items]
+        entries = {
+            json.dumps(list(key), ensure_ascii=False): {"ts": ts, "value": value}
+            for ts, key, value in rows
+        }
+        path = app_mod._TMDB_TV_DETAIL_CACHE_FILE
+        os.makedirs(os.path.dirname(path) or ".", exist_ok=True)
+        tmp = f"{path}.tmp.{os.getpid()}.{threading.get_ident()}"
+        with open(tmp, "w", encoding="utf-8") as f:
+            json.dump({"version": 1, "entries": entries}, f, ensure_ascii=False)
+        os.replace(tmp, path)
+        app_mod._TMDB_TV_DETAIL_CACHE_DIRTY = False
+        app_mod._TMDB_TV_DETAIL_CACHE_LAST_SAVE = now
+    except Exception:
+        pass
+
+
+def _mark_tmdb_tv_detail_cache_dirty() -> None:
+    app_mod = _app()
+    app_mod._TMDB_TV_DETAIL_CACHE_DIRTY = True
+    _save_tmdb_tv_detail_disk_cache(force=False)
+
+
 def _tmdb_fetch_tv_detail(api_key: str, tv_id: str, language: str = "zh-CN") -> Optional[dict]:
     key = (api_key or "").strip()
     if not key:
@@ -147,6 +244,7 @@ def _tmdb_fetch_tv_detail(api_key: str, tv_id: str, language: str = "zh-CN") -> 
         return None
     lang = str(language or "zh-CN").strip() or "zh-CN"
     cache_key = ("tv", str(tv_id_int), lang)
+    _app()._load_tmdb_tv_detail_disk_cache()
     cached = _app()._cache_get(_app()._TMDB_TV_DETAIL_CACHE, _app()._TMDB_TV_DETAIL_CACHE_LOCK, cache_key, _app().TMDB_TV_DETAIL_CACHE_TTL_SECONDS)
     if isinstance(cached, dict):
         return cached
@@ -161,6 +259,7 @@ def _tmdb_fetch_tv_detail(api_key: str, tv_id: str, language: str = "zh-CN") -> 
         return None
     compact = _app()._compact_tmdb_tv_detail(data)
     _app()._cache_set(_app()._TMDB_TV_DETAIL_CACHE, _app()._TMDB_TV_DETAIL_CACHE_LOCK, cache_key, compact, max_items=_app()._TMDB_TV_DETAIL_CACHE_MAX_ITEMS)
+    _mark_tmdb_tv_detail_cache_dirty()
     return compact
 
 
@@ -177,6 +276,7 @@ def _tmdb_fetch_tv_season_detail(api_key: str, tv_id: str, season: int, language
         return None
     lang = str(language or "zh-CN").strip() or "zh-CN"
     cache_key = ("tv-season", str(tv_id_int), str(season_int), lang)
+    _app()._load_tmdb_tv_detail_disk_cache()
     cached = _app()._cache_get(_app()._TMDB_TV_DETAIL_CACHE, _app()._TMDB_TV_DETAIL_CACHE_LOCK, cache_key, _app().TMDB_TV_DETAIL_CACHE_TTL_SECONDS)
     if isinstance(cached, dict):
         return cached
@@ -191,6 +291,7 @@ def _tmdb_fetch_tv_season_detail(api_key: str, tv_id: str, season: int, language
         return None
     compact = _app()._compact_tmdb_tv_season_detail(data)
     _app()._cache_set(_app()._TMDB_TV_DETAIL_CACHE, _app()._TMDB_TV_DETAIL_CACHE_LOCK, cache_key, compact, max_items=_app()._TMDB_TV_DETAIL_CACHE_MAX_ITEMS)
+    _mark_tmdb_tv_detail_cache_dirty()
     return compact
 
 
@@ -893,6 +994,8 @@ __all__ = [
     "_drama_series_total_resolver",
     "_emby_status_prefetch_worker",
     "_invalidate_emby_library_status_cache",
+    "_load_tmdb_tv_detail_disk_cache",
+    "_save_tmdb_tv_detail_disk_cache",
     "_mark_finished_for_emby_complete",
     "_mark_finished_for_emby_movie_aged",
     "_merge_tmdb_ids",

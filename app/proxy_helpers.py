@@ -1,9 +1,38 @@
 from __future__ import annotations
 
+import threading
+from http import cookiejar
 from typing import Any, Callable, Mapping, Optional
 from urllib.parse import quote
 
 import requests
+from requests.adapters import HTTPAdapter
+
+
+_DEFAULT_REQUESTS_REQUEST = requests.request
+_THREAD_LOCAL_HTTP = threading.local()
+
+
+class _NoCookiePolicy(cookiejar.DefaultCookiePolicy):
+    """池化 Session 只用于复用 TCP/TLS 连接，禁止跨请求保存/发送 Cookie。"""
+
+    def set_ok(self, cookie, request):
+        return False
+
+    def return_ok(self, cookie, request):
+        return False
+
+
+def _get_pooled_http_session() -> requests.Session:
+    sess = getattr(_THREAD_LOCAL_HTTP, "session", None)
+    if sess is None:
+        sess = requests.Session()
+        adapter = HTTPAdapter(pool_connections=16, pool_maxsize=16)
+        sess.mount("http://", adapter)
+        sess.mount("https://", adapter)
+        sess.cookies.set_policy(_NoCookiePolicy())
+        _THREAD_LOCAL_HTTP.session = sess
+    return sess
 
 
 _DEFAULT_SCOPE_ALIASES = {
@@ -154,7 +183,14 @@ def requests_request(
             proxies = build_requests_proxies_from_scope_config(scope_cfg)
         if proxies:
             kwargs["proxies"] = proxies
-    http = session if session is not None else requests
+    if session is not None:
+        http = session
+    elif requests.request is _DEFAULT_REQUESTS_REQUEST:
+        # 线程本地 Keep-Alive 连接池：避免每次 TMDB/Emby 请求都重新握手 TLS。
+        # requests.request 被单测 patch 时仍走 patched 函数。
+        http = _get_pooled_http_session()
+    else:
+        http = requests
     return http.request(method, url, **kwargs)
 
 

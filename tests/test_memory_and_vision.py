@@ -147,7 +147,7 @@ class MemoryAndVisionTestCase(unittest.TestCase):
                 play_proxy._ip_geo_cache.update(original)
 
     def test_tmdb_cache_compaction_and_limit(self):
-        self.assertEqual(app_module._TMDB_TV_DETAIL_CACHE_MAX_ITEMS, 512)
+        self.assertEqual(app_module._TMDB_TV_DETAIL_CACHE_MAX_ITEMS, 8192)
         tv_compact = app_module._compact_tmdb_tv_detail({
             "id": 100,
             "name": "测试剧",

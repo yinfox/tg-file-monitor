@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import datetime
 import os
 import re
 import time
@@ -753,6 +754,7 @@ def _validate_series_gaps_with_tmdb(
     missing_episode_numbers_by_season: dict,
     now_str: str,
     publish_summary_progress,
+    prefetched_present_items: list | None = None,
 ) -> tuple[dict, dict, int]:
     publish_summary_progress(title, tmdb_detail=f"{tmdb_progress_prefix}，准备校验")
     tv_detail = app_mod._tmdb_fetch_tv_detail(tmdb_api_key, tmdb_id, language=tmdb_language)
@@ -762,14 +764,19 @@ def _validate_series_gaps_with_tmdb(
         ])
         return missing_seasons, missing_episode_numbers_by_season, 0
 
-    present_items, present_err = app_mod._emby_fetch_episode_items(
-        base_url=base_url,
-        api_key=api_key,
-        user_id=user_id,
-        series_id=sid,
-        is_missing=None,
-    )
-    present_items = app_mod._emby_filter_items_by_path_prefixes(present_items, emby_path_prefixes)
+    if prefetched_present_items is not None:
+        # 批量 Episode 索引路径已拿到该剧完整（已按白名单过滤）的在库分集，
+        # 不再逐剧重复请求 Emby。
+        present_items, present_err = list(prefetched_present_items), ""
+    else:
+        present_items, present_err = app_mod._emby_fetch_episode_items(
+            base_url=base_url,
+            api_key=api_key,
+            user_id=user_id,
+            series_id=sid,
+            is_missing=None,
+        )
+        present_items = app_mod._emby_filter_items_by_path_prefixes(present_items, emby_path_prefixes)
     if present_err:
         app_mod._append_emby_gap_fill_log([
             f"[{now_str}] [WARN] TMDB 校验失败 series={title}({sid}) tmdb_id={tmdb_id} err=emby_present_unavailable:{present_err}"
@@ -1028,6 +1035,16 @@ def _submit_gap_fill_candidates(
     return submitted, submit_errors
 
 
+def _tmdb_cache_has(app_mod, key) -> bool:
+    cached = app_mod._cache_get(
+        app_mod._TMDB_TV_DETAIL_CACHE,
+        app_mod._TMDB_TV_DETAIL_CACHE_LOCK,
+        key,
+        app_mod.TMDB_TV_DETAIL_CACHE_TTL_SECONDS,
+    )
+    return isinstance(cached, dict)
+
+
 def _prefetch_emby_gap_fill_tmdb_details(
     app_mod,
     *,
@@ -1040,36 +1057,191 @@ def _prefetch_emby_gap_fill_tmdb_details(
     publish_running,
 ) -> None:
     try:
-        tmdb_prefetch_workers = max(0, min(int(emby_cfg.get("tmdb_prefetch_workers", 8) or 0), 16))
+        tmdb_prefetch_workers = max(0, min(int(emby_cfg.get("tmdb_prefetch_workers", 8) or 0), 20))
     except Exception:
         tmdb_prefetch_workers = 8
     prefetch_targets = sorted({str(tid).strip() for tid in tmdb_id_by_series.values() if str(tid or "").strip()})
     if tmdb_prefetch_workers <= 0 or not prefetch_targets:
         return
+    try:
+        app_mod._load_tmdb_tv_detail_disk_cache()
+    except Exception:
+        pass
+    uncached_targets = [
+        tid for tid in prefetch_targets
+        if not _tmdb_cache_has(app_mod, ("tv", str(tid), tmdb_language))
+    ]
+    if not uncached_targets:
+        app_mod._append_emby_gap_fill_log([
+            f"[{now_str}] [INFO] TMDB 详情全部命中缓存 count={len(prefetch_targets)}"
+        ])
+        return
+    workers = min(tmdb_prefetch_workers, len(uncached_targets))
     publish_running(
-        f"后台执行中：并发预热 TMDB 详情 {len(prefetch_targets)} 部（并发 {tmdb_prefetch_workers}）...",
+        f"后台执行中：并发预热 TMDB 详情 {len(uncached_targets)} 部（命中缓存 {len(prefetch_targets) - len(uncached_targets)}，并发 {workers}）...",
         scanned=total_series,
     )
     prefetch_done = 0
 
     def _prefetch_tmdb_detail(tid: str) -> None:
+        app_mod._emby_gap_fill_pause_checkpoint("并发预热 TMDB 详情")
         app_mod._tmdb_fetch_tv_detail(tmdb_api_key, tid, language=tmdb_language)
 
-    with ThreadPoolExecutor(max_workers=min(tmdb_prefetch_workers, len(prefetch_targets))) as executor:
-        future_map = {executor.submit(_prefetch_tmdb_detail, tid): tid for tid in prefetch_targets}
-        for future in as_completed(future_map):
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            future_map = {executor.submit(_prefetch_tmdb_detail, tid): tid for tid in uncached_targets}
+            for future in as_completed(future_map):
+                try:
+                    future.result()
+                except Exception:
+                    pass
+                prefetch_done += 1
+                if prefetch_done == 1 or prefetch_done % 40 == 0 or prefetch_done == len(uncached_targets):
+                    publish_running(
+                        f"后台执行中：并发预热 TMDB 详情 {prefetch_done}/{len(uncached_targets)}（并发 {workers}）...",
+                        scanned=total_series,
+                    )
+    finally:
+        try:
+            app_mod._save_tmdb_tv_detail_disk_cache(force=True)
+        except Exception:
+            pass
+    app_mod._append_emby_gap_fill_log([
+        f"[{now_str}] [INFO] TMDB 详情并发预热完成 count={len(uncached_targets)} cached={len(prefetch_targets) - len(uncached_targets)} workers={workers}"
+    ])
+
+
+def _prefetch_emby_gap_fill_tmdb_seasons(
+    app_mod,
+    *,
+    emby_cfg: dict,
+    valid_series: list,
+    fetch_results: dict,
+    filtered_out_results: dict,
+    tmdb_id_by_series: dict,
+    tmdb_api_key: str,
+    tmdb_language: str,
+    only_aired: bool,
+    whole_season_detect_enabled: bool,
+    tmdb_validation_enabled: bool,
+    bulk_episode_index_used: bool,
+    total_series: int,
+    now_str: str,
+    publish_running,
+) -> None:
+    """在逐条汇总前并发预热将要用到的 TMDB 季详情，避免汇总循环串行打 TMDB。"""
+    try:
+        workers_cap = max(0, min(int(emby_cfg.get("tmdb_prefetch_workers", 8) or 0), 20))
+    except Exception:
+        workers_cap = 8
+    if workers_cap <= 0 or not tmdb_api_key:
+        return
+    today = datetime.datetime.now(datetime.timezone.utc).date()
+    wanted = set()
+    for sid, _title, _year in valid_series:
+        tid = str(tmdb_id_by_series.get(sid) or "").strip()
+        if not tid:
+            continue
+        tv_detail = app_mod._cache_get(
+            app_mod._TMDB_TV_DETAIL_CACHE,
+            app_mod._TMDB_TV_DETAIL_CACHE_LOCK,
+            ("tv", tid, tmdb_language),
+            app_mod.TMDB_TV_DETAIL_CACHE_TTL_SECONDS,
+        )
+        if not isinstance(tv_detail, dict):
+            continue
+        items = (fetch_results.get(sid) or ([], ""))[0] or []
+        dropped = filtered_out_results.get(sid) or []
+        try:
+            tmdb_total_seasons = int(tv_detail.get("number_of_seasons") or 0)
+        except Exception:
+            tmdb_total_seasons = 0
+        season_cap = tmdb_total_seasons if tmdb_total_seasons > 0 else 99
+        if whole_season_detect_enabled and bulk_episode_index_used:
+            present_seasons = set()
+            for item in items:
+                if not isinstance(item, dict):
+                    continue
+                sn = app_mod._coerce_season_int(item.get("ParentIndexNumber"))
+                if sn and 0 < sn <= 99:
+                    present_seasons.add(sn)
+            for season_entry in tv_detail.get("seasons") or []:
+                if not isinstance(season_entry, dict):
+                    continue
+                sn = app_mod._coerce_season_int(season_entry.get("season_number"))
+                if not sn or sn <= 0 or sn > 99 or sn in present_seasons:
+                    continue
+                try:
+                    if int(season_entry.get("episode_count") or 0) <= 0:
+                        continue
+                except Exception:
+                    continue
+                season_air = app_mod._parse_tmdb_date(season_entry.get("air_date") or "")
+                if season_air is None or season_air > today:
+                    continue
+                wanted.add((tid, sn))
+        if tmdb_validation_enabled and (items or dropped):
+            candidate_seasons = set()
             try:
-                future.result()
+                candidate_seasons.update(app_mod._extract_emby_missing_seasons(items, only_aired=False).keys())
+                if bulk_episode_index_used:
+                    candidate_seasons.update(
+                        app_mod._extract_emby_missing_episode_numbers_from_index(items, only_aired=only_aired).keys()
+                    )
+                if dropped:
+                    other = app_mod._count_emby_present_episode_numbers_by_season(dropped, only_aired=only_aired)
+                    kept = app_mod._count_emby_present_episode_numbers_by_season(items, only_aired=False)
+                    for sn, nums in other.items():
+                        if set(nums) - set(kept.get(sn) or []):
+                            candidate_seasons.add(sn)
             except Exception:
                 pass
-            prefetch_done += 1
-            if prefetch_done == 1 or prefetch_done % 40 == 0 or prefetch_done == len(prefetch_targets):
-                publish_running(
-                    f"后台执行中：并发预热 TMDB 详情 {prefetch_done}/{len(prefetch_targets)}（并发 {tmdb_prefetch_workers}）...",
-                    scanned=total_series,
-                )
+            for sn in candidate_seasons:
+                sn_int = app_mod._coerce_season_int(sn)
+                if sn_int and 0 < sn_int <= min(99, season_cap):
+                    wanted.add((tid, sn_int))
+    uncached = sorted(
+        (tid, sn) for tid, sn in wanted
+        if not _tmdb_cache_has(app_mod, ("tv-season", tid, str(sn), tmdb_language))
+    )
+    if not uncached:
+        if wanted:
+            app_mod._append_emby_gap_fill_log([
+                f"[{now_str}] [INFO] TMDB 季详情全部命中缓存 count={len(wanted)}"
+            ])
+        return
+    workers = min(workers_cap, len(uncached))
+    done = 0
+    publish_running(
+        f"后台执行中：并发预热 TMDB 季详情 0/{len(uncached)}（并发 {workers}）...",
+        scanned=total_series,
+    )
+
+    def _fetch_season(tid: str, sn: int) -> None:
+        app_mod._emby_gap_fill_pause_checkpoint("并发预热 TMDB 季详情")
+        app_mod._tmdb_fetch_tv_season_detail(tmdb_api_key, tid, sn, language=tmdb_language)
+
+    try:
+        with ThreadPoolExecutor(max_workers=workers) as executor:
+            futures = [executor.submit(_fetch_season, tid, sn) for tid, sn in uncached]
+            for future in as_completed(futures):
+                try:
+                    future.result()
+                except Exception:
+                    pass
+                done += 1
+                if done == 1 or done % 40 == 0 or done == len(uncached):
+                    publish_running(
+                        f"后台执行中：并发预热 TMDB 季详情 {done}/{len(uncached)}（并发 {workers}）...",
+                        scanned=total_series,
+                    )
+    finally:
+        try:
+            app_mod._save_tmdb_tv_detail_disk_cache(force=True)
+        except Exception:
+            pass
     app_mod._append_emby_gap_fill_log([
-        f"[{now_str}] [INFO] TMDB 详情并发预热完成 count={len(prefetch_targets)} workers={tmdb_prefetch_workers}"
+        f"[{now_str}] [INFO] TMDB 季详情并发预热完成 count={len(uncached)} cached={len(wanted) - len(uncached)} workers={workers}"
     ])
 
 
@@ -1236,6 +1408,7 @@ def _detect_series_missing_seasons(
                 missing_episode_numbers_by_season=missing_episode_numbers_by_season,
                 now_str=now_str,
                 publish_summary_progress=publish_summary_progress,
+                prefetched_present_items=missing_items if bulk_episode_index_used else None,
             )
             tmdb_conflicts_delta += conflicts
 
@@ -1752,7 +1925,10 @@ def run_emby_gap_fill_once(
         prefetch_for_whole_season = bool(whole_season_detect_enabled and bulk_episode_index_used)
         prefetch_for_validation = bool(
             tmdb_validation_enabled
-            and any(isinstance(items, list) and items for items, _err in fetch_results.values())
+            and (
+                any(isinstance(items, list) and items for items, _err in fetch_results.values())
+                or any(isinstance(items, list) and items for items in filtered_out_results.values())
+            )
         )
         if tmdb_id_by_series and tmdb_api_key and (prefetch_for_whole_season or prefetch_for_validation):
             _prefetch_emby_gap_fill_tmdb_details(
@@ -1761,6 +1937,23 @@ def run_emby_gap_fill_once(
                 tmdb_id_by_series=tmdb_id_by_series,
                 tmdb_api_key=tmdb_api_key,
                 tmdb_language=tmdb_language,
+                total_series=total_series,
+                now_str=now_str,
+                publish_running=_publish_running,
+            )
+            _prefetch_emby_gap_fill_tmdb_seasons(
+                app_mod,
+                emby_cfg=emby_cfg,
+                valid_series=valid_series,
+                fetch_results=fetch_results,
+                filtered_out_results=filtered_out_results,
+                tmdb_id_by_series=tmdb_id_by_series,
+                tmdb_api_key=tmdb_api_key,
+                tmdb_language=tmdb_language,
+                only_aired=only_aired,
+                whole_season_detect_enabled=whole_season_detect_enabled,
+                tmdb_validation_enabled=tmdb_validation_enabled,
+                bulk_episode_index_used=bulk_episode_index_used,
                 total_series=total_series,
                 now_str=now_str,
                 publish_running=_publish_running,
