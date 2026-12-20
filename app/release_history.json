@@ -4,7 +4,7 @@
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.58",
     "changes": [
-      "fix(emby): stop synchronous playback-stats title search on Emby; cache media map and enrich in background"
+      "fix(emby): 修复播放统计打不开、页面 504 并拖慢 Emby——改为本地映射缓存 + 后台单线程补齐封面，缓存命中零请求"
     ]
   },
   {
@@ -12,7 +12,7 @@
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.56",
     "changes": [
-      "fix(poster): skip video-less Emby folders and prune empty shell dirs"
+      "fix(poster): 海报调度静默跳过无视频的空壳文件夹（不再 WARN 重试），开启删除失效条目时清理空壳目录并删除空目录"
     ]
   },
   {
