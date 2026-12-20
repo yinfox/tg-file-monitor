@@ -1,8 +1,8 @@
 name: Auto Release
 
+# 发版改为手动触发：平时 push 到 main 只跑 ci.yml 测试，不自动发版。
+# 攒够改动后：GitHub Actions 页面点 Run workflow，或在 5.6 执行 gh workflow run release.yml
 on:
-  push:
-    branches: [main]
   workflow_dispatch:
     inputs:
       version:
