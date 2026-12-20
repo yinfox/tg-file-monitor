@@ -31,43 +31,46 @@
         </div>
     </div>
 
-    <!-- 顶部双栏紧凑概览：左=运行总览与实时状态条，右=近 24 小时出流趋势 -->
-    <div class="row g-2 mb-2">
-        <div class="col-lg-5">
-            <div class="pp-card h-100">
+    <!-- 顶部均衡双栏概览：左=运行总览与实时状态条，右=近 24 小时出流趋势 -->
+    <div class="row g-3 mb-3 pp-overview-row">
+        <div class="col-lg-6">
+            <div class="pp-card pp-overview-card h-100">
                 <div class="pp-card-head">
                     <span class="pp-card-title"><i class="bi bi-activity"></i>运行总览</span>
-                    <span id="statusLastUpdated" class="text-muted pp-meta-text"></span>
-                </div>
-                <div class="pp-card-body">
-                    <div class="pp-overview-grid">
-                        <div class="pp-donuts">
-                            <div class="pp-donut-box">
-                                <div id="donutAccounts"></div>
-                                <div class="pp-donut-label">账号可用</div>
-                            </div>
-                            <div class="pp-donut-box">
-                                <div id="donutServers"></div>
-                                <div class="pp-donut-label">入口运行</div>
-                            </div>
-                        </div>
-                        <div id="kpiRow"></div>
+                    <div class="d-inline-flex align-items-center gap-2">
+                        <span id="overviewHealthPill" class="pp-health-pill d-none"></span>
+                        <span id="statusLastUpdated" class="text-muted pp-meta-text"></span>
                     </div>
-                    <div id="statusStrip"></div>
+                </div>
+                <div class="pp-card-body pp-overview-body">
+                    <div id="kpiRow" class="pp-kpi-grid"></div>
+                    <div id="statusStrip" class="pp-status-strip"></div>
                 </div>
             </div>
         </div>
 
-        <div class="col-lg-7">
-            <div class="pp-card h-100">
-                <div class="pp-card-head">
-                    <span class="pp-card-title"><i class="bi bi-bar-chart-line"></i>近 24 小时出流趋势</span>
-                    <span id="trendLegend" class="d-inline-flex align-items-center flex-wrap gap-2 pp-legend-text"></span>
+        <div class="col-lg-6">
+            <div class="pp-card pp-trend-card h-100">
+                <div class="pp-card-head flex-wrap">
+                    <div class="d-inline-flex align-items-center gap-2 flex-wrap min-w-0">
+                        <span class="pp-card-title"><i class="bi bi-bar-chart-line"></i>近 24 小时出流趋势</span>
+                        <span id="trendSummary" class="pp-trend-summary text-muted"></span>
+                    </div>
+                    <span id="trendLegend" class="pp-trend-legend"></span>
                 </div>
-                <div class="pp-card-body">
-                    <div id="accessTrend" class="d-none">
-                        <div id="accessTrendBars" class="pp-trend-bars"></div>
-                        <div id="accessTrendLabels" class="pp-trend-labels"></div>
+                <div class="pp-card-body pp-trend-body">
+                    <div id="accessTrend" class="pp-trend-wrap d-none">
+                        <div class="pp-trend-plot">
+                            <div id="accessTrendYAxis" class="pp-trend-yaxis" aria-hidden="true"></div>
+                            <div class="pp-trend-canvas">
+                                <div class="pp-trend-gridlines" aria-hidden="true"><span></span><span></span><span></span></div>
+                                <div id="accessTrendBars" class="pp-trend-bars"></div>
+                            </div>
+                        </div>
+                        <div class="pp-trend-axis-row">
+                            <div class="pp-trend-axis-spacer" aria-hidden="true"></div>
+                            <div id="accessTrendLabels" class="pp-trend-labels"></div>
+                        </div>
                     </div>
                     <div id="accessTrendEmpty" class="pp-trend-empty">近 24 小时暂无播放出流数据</div>
                 </div>
@@ -76,7 +79,7 @@
     </div>
 
     <!-- 播放访问记录 -->
-    <div class="pp-card mb-2">
+    <div class="pp-card mb-3">
         <div class="pp-card-head">
             <div class="d-flex align-items-center gap-2 flex-wrap">
                 <span class="pp-card-title"><i class="bi bi-people"></i>播放访问记录</span>
@@ -125,14 +128,14 @@
         </div>
     </div>
 
-    <!-- 全局策略与风控：三列紧凑卡片网格 -->
-    <div class="row g-2 mb-2">
+    <!-- 全局策略与风控：三列语义分色卡片网格 -->
+    <div class="row g-3 mb-3 pp-policy-row">
         <!-- 卡片 1：基础缓存与路由速查 -->
         <div class="col-md-4">
-            <div class="pp-policy-card">
+            <div class="pp-policy-card is-policy-cache">
                 <div class="pp-policy-head">
-                    <span class="pp-policy-title"><i class="bi bi-lightning-charge text-primary"></i>基础缓存与路由</span>
-                    <span class="text-muted pp-tag-text">302 热路径</span>
+                    <span class="pp-policy-title"><i class="bi bi-lightning-charge-fill"></i>基础缓存与路由</span>
+                    <span class="pp-policy-tag">302 热路径</span>
                 </div>
                 <div class="pp-field-row">
                     <label class="pp-field-label" for="ppUrlCacheExpire">直链缓存时长</label>
@@ -151,21 +154,21 @@
                     </select>
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppPrewarmPlaybackInfo">
-                        起播预热
-                        <i class="bi bi-question-circle text-muted ms-1" title="播放器点播时会先请求 PlaybackInfo，开启后代理会借这个空档在后台提前定位网盘文件、秒传副本并拿直链，真正拉流时直接命中缓存，明显缩短冷启 302 等待。仅浏览详情页（IsPlayback=false）不会触发网盘接口；30 秒去重、最多 4 个并发。若担心 115 调用偏多可关闭"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <span class="pp-field-label">起播预热</span>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="起播预热" data-bs-content="播放器点播时会先请求 PlaybackInfo，开启后代理会借这个空档在后台提前定位网盘文件、秒传副本并拿直链，真正拉流时直接命中缓存，明显缩短冷启 302 等待。仅浏览详情页（IsPlayback=false）不会触发网盘接口；30 秒去重、最多 4 个并发。若担心 115 调用偏多可关闭。" aria-label="查看起播预热说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <div class="form-check form-switch m-0">
-                        <input class="form-check-input" type="checkbox" id="ppPrewarmPlaybackInfo" checked>
+                        <input class="form-check-input" type="checkbox" id="ppPrewarmPlaybackInfo" aria-label="起播预热" checked>
                     </div>
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppPrewarmNextEpisode">
-                        下一集预热
-                        <i class="bi bi-question-circle text-muted ms-1" title="当前集 302 成功后，延迟约 15 秒在后台预热同目录下一集（每账号每分钟最多 2 次，风控冷却期自动暂停），追剧切集近乎秒开"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <span class="pp-field-label">下一集预热</span>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="下一集预热" data-bs-content="当前集 302 成功后，延迟约 15 秒在后台预热同目录下一集（每账号每分钟最多 2 次，风控冷却期自动暂停），追剧切集近乎秒开。" aria-label="查看下一集预热说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <div class="form-check form-switch m-0">
-                        <input class="form-check-input" type="checkbox" id="ppPrewarmNextEpisode" checked>
+                        <input class="form-check-input" type="checkbox" id="ppPrewarmNextEpisode" aria-label="下一集预热" checked>
                     </div>
                 </div>
                 <div class="pp-syntax-chips">
@@ -179,44 +182,44 @@
 
         <!-- 卡片 2：115 异地 302 防风控 -->
         <div class="col-md-4">
-            <div class="pp-policy-card">
+            <div class="pp-policy-card is-policy-risk">
                 <div class="pp-policy-head">
-                    <span class="pp-policy-title"><i class="bi bi-shield-check text-success"></i>115 异地 302 防风控</span>
-                    <span class="text-muted pp-tag-text" title="115 直链缓存已自动按客户端 IP 隔离，多小号自动同 IP 粘性均衡">IP 隔离已启用</span>
+                    <span class="pp-policy-title"><i class="bi bi-shield-check"></i>115 异地 302 防风控</span>
+                    <span class="pp-policy-tag" title="115 直链缓存已自动按客户端 IP 隔离，多小号自动同 IP 粘性均衡">IP 隔离已启用</span>
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppRemoteBlockPrimary">
-                        异地禁止回退主号 302
-                        <i class="bi bi-question-circle text-muted ms-1" title="开启后，外网异地 IP 仅允许走播放小号；当小号满员、熔断或秒传失败时直接 503 拦截，绝不把主号 302 暴露给异地。内网与本地白名单 IP 不受影响"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <span class="pp-field-label">异地禁止回退主号 302</span>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="异地禁止回退主号 302" data-bs-content="开启后，外网异地 IP 仅允许走播放小号；当小号满员、熔断或秒传失败时直接 503 拦截，绝不把主号 302 暴露给异地。内网与本地白名单 IP 不受影响。" aria-label="查看异地禁止回退主号说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <div class="form-check form-switch m-0">
-                        <input class="form-check-input" type="checkbox" id="ppRemoteBlockPrimary" checked>
+                        <input class="form-check-input" type="checkbox" id="ppRemoteBlockPrimary" aria-label="异地禁止回退主号 302" checked>
                     </div>
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppRemoteMaxIps">
-                        单小号最大异地 IP
-                        <i class="bi bi-question-circle text-muted ms-1" title="0 表示不限制；设为 1 或 2 时，单 115 小号最多同时服务 N 个不同异地公网 IP，超出自动分流到其他小号（同 IP 多设备/连播不占新名额）"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <label class="pp-field-label" for="ppRemoteMaxIps">单小号最大异地 IP</label>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="单小号最大异地 IP" data-bs-content="0 表示不限制；设为 1 或 2 时，单 115 小号最多同时服务 N 个不同异地公网 IP，超出自动分流到其他小号（同 IP 多设备/连播不占新名额）。" aria-label="查看单小号最大异地 IP 说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <div class="input-group input-group-sm pp-input-w-128">
                         <input type="number" class="form-control" id="ppRemoteMaxIps" min="0" placeholder="0">
                         <span class="input-group-text">0=不限</span>
                     </div>
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppRemoteLocalCidrs">
-                        本地白名单
-                        <i class="bi bi-question-circle text-muted ms-1" title="局域网与回环地址默认放行；可额外填入 Tailscale/WireGuard 网段或自家固定公网 IP（逗号分隔）"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <label class="pp-field-label" for="ppRemoteLocalCidrs">本地白名单</label>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="本地白名单" data-bs-content="局域网与回环地址默认放行；可额外填入 Tailscale/WireGuard 网段或自家固定公网 IP（逗号分隔）。" aria-label="查看本地白名单说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <input type="text" class="form-control form-control-sm pp-input-w-195" id="ppRemoteLocalCidrs" placeholder="100.64.0.0/10, 1.2.3.4">
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppRemoteCityAffinity">
-                        同城亲和分流
-                        <i class="bi bi-question-circle text-muted ms-1" title="开启后，同一城市的多个异地公网 IP（如家里宽带换 IP 或同城手机流量）会优先聚到同一 115 小号，跨省/跨市用户优先分配干净小号，进一步降低 115 异地多城串号风控。仅读本地 24h 归属地缓存并后台异步预热，不拖慢起播"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <span class="pp-field-label">同城亲和分流</span>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="同城亲和分流" data-bs-content="开启后，同一城市的多个异地公网 IP（如家里宽带换 IP 或同城手机流量）会优先聚到同一 115 小号，跨省/跨市用户优先分配干净小号，进一步降低 115 异地多城串号风控。仅读本地 24h 归属地缓存并后台异步预热，不拖慢起播。" aria-label="查看同城亲和分流说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <div class="form-check form-switch m-0">
-                        <input class="form-check-input" type="checkbox" id="ppRemoteCityAffinity">
+                        <input class="form-check-input" type="checkbox" id="ppRemoteCityAffinity" aria-label="同城亲和分流">
                     </div>
                 </div>
             </div>
@@ -224,36 +227,39 @@
 
         <!-- 卡片 3：光鸭限速应对 -->
         <div class="col-md-4">
-            <div class="pp-policy-card">
+            <div class="pp-policy-card is-policy-guangya">
                 <div class="pp-policy-head">
-                    <span class="pp-policy-title"><i class="bi bi-speedometer2 text-warning"></i>光鸭限速应对</span>
+                    <span class="pp-policy-title"><i class="bi bi-speedometer2"></i>光鸭限速应对</span>
                     <div class="form-check form-switch m-0 d-inline-flex align-items-center gap-1">
                         <input class="form-check-input m-0" type="checkbox" id="ppGySpeedProbe">
                         <label class="form-check-label text-muted pp-meta-text" for="ppGySpeedProbe">限速探测</label>
                     </div>
                 </div>
                 <div class="pp-field-row">
-                    <label class="pp-field-label" for="ppGyFallback115">
-                        光鸭劫持 115
-                        <i class="bi bi-question-circle text-muted ms-1" title="限速应急：光鸭路径先用该 115 账号按集号/文件名模糊匹配出 115 直链，未命中回退光鸭"></i>
-                    </label>
+                    <span class="pp-label-group">
+                        <label class="pp-field-label" for="ppGyFallback115">光鸭劫持 115</label>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="光鸭劫持 115" data-bs-content="限速应急：光鸭路径先用该 115 账号按集号/文件名模糊匹配出 115 直链，未命中时自动回退光鸭。" aria-label="查看光鸭劫持 115 说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
                     <input type="text" class="form-control form-control-sm pp-input-w-160" id="ppGyFallback115" list="ppGyFallback115List" placeholder="留空=关闭">
                     <datalist id="ppGyFallback115List"></datalist>
                 </div>
-                <div class="row g-1 mt-1">
+                <div class="row g-2 mt-1">
                     <div class="col-4">
+                        <label class="pp-mini-label" for="ppGyProbeBytes">探测大小</label>
                         <div class="input-group input-group-sm" title="探测下载字节数 (KB)">
                             <input type="number" class="form-control px-1 text-center" id="ppGyProbeBytes" min="64">
                             <span class="input-group-text px-1 pp-unit-xs">KB</span>
                         </div>
                     </div>
                     <div class="col-4">
+                        <label class="pp-mini-label" for="ppGyProbeMinKbps">最低速度</label>
                         <div class="input-group input-group-sm" title="最低速度阈值 (KB/s)">
                             <input type="number" class="form-control px-1 text-center" id="ppGyProbeMinKbps" min="1">
                             <span class="input-group-text px-1 pp-unit-xs">KB/s</span>
                         </div>
                     </div>
                     <div class="col-4">
+                        <label class="pp-mini-label" for="ppGyProbeTimeout">探测超时</label>
                         <div class="input-group input-group-sm" title="探测总超时 (秒)">
                             <input type="number" class="form-control px-1 text-center" id="ppGyProbeTimeout" min="3">
                             <span class="input-group-text px-1 pp-unit-xs">秒</span>
@@ -302,7 +308,7 @@
             </div>
         </div>
 
-        <div class="pp-card-body tab-content">
+        <div class="pp-card-body pp-config-body tab-content">
             <!-- Emby 播放入口 -->
             <div class="tab-pane fade show active" id="paneServer" role="tabpanel">
                 <div id="serversList">
@@ -353,156 +359,186 @@
 </div>
 
 <template id="tplAccount">
-    <div class="pp-item-card account-item">
-        <div class="row g-2 align-items-end">
-            <div class="col-5 col-md-2">
-                <label class="form-label text-nowrap">账号名</label>
-                <input type="text" class="form-control form-control-sm acc-name" placeholder="如：主号 / 小号">
+    <div class="pp-item-card pp-entity-card is-cloud-115 account-item">
+        <div class="pp-entity-head">
+            <div class="pp-entity-title-wrap">
+                <span class="pp-entity-badge is-cloud-115">115</span>
+                <span class="pp-entity-title acc-title-display">未命名账号</span>
             </div>
-            <div class="col-7 col-md-4">
-                <label class="form-label text-nowrap">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
-                <input type="password" class="form-control form-control-sm acc-cookie" placeholder="留空保持不变" autocomplete="new-password">
-            </div>
-            <div class="col-5 col-md-2">
-                <label class="form-label text-nowrap">副本目录</label>
-                <input type="text" class="form-control form-control-sm acc-copydir" value="RediaPlay">
-            </div>
-            <div class="col-4 col-md-2">
-                <label class="form-label text-nowrap">清理时间</label>
-                <div class="input-group input-group-sm flex-nowrap">
-                    <input type="number" class="form-control acc-del-hour" min="0" max="23" value="3">
-                    <span class="input-group-text px-1">:</span>
-                    <input type="number" class="form-control acc-del-minute" min="0" max="59" value="30">
+            <div class="pp-entity-actions">
+                <div class="form-check form-switch mb-0 me-1 d-inline-flex align-items-center gap-1" title="定时自动清理播放副本">
+                    <input class="form-check-input ms-0 acc-autodel" type="checkbox" checked>
+                    <label class="form-check-label small text-nowrap">自动清理</label>
                 </div>
-            </div>
-            <div class="col-3 col-md-2 d-flex align-items-center justify-content-end gap-1 pb-1">
-                <div class="form-check form-switch mb-0 me-1" title="定时自动清理播放副本">
-                    <input class="form-check-input acc-autodel" type="checkbox" checked>
-                    <label class="form-check-label small text-nowrap d-none d-xl-inline">自动清理</label>
-                </div>
-                <button type="button" class="btn btn-sm btn-outline-warning acc-clean-copies" title="立即清理此账号播放副本"><i class="bi bi-eraser"></i></button>
+                <button type="button" class="btn btn-sm btn-outline-warning acc-clean-copies" title="立即清理此账号播放副本"><i class="bi bi-eraser me-1"></i><span class="d-none d-sm-inline">清理副本</span></button>
                 <button type="button" class="btn btn-sm btn-outline-danger acc-remove" title="删除账号"><i class="bi bi-trash"></i></button>
             </div>
         </div>
-        <div class="row g-2 align-items-center mt-1">
-            <div class="col-12">
-                <div class="input-group input-group-sm">
-                    <span class="input-group-text text-muted"><i class="bi bi-geo-alt me-1"></i>允许外网地区</span>
-                    <input type="text" class="form-control acc-regions" placeholder="留空不限；填省或市（逗号分隔，如：江苏 或 无锡,苏州），非白名单外网地区强制跳过此号">
+        <div class="pp-entity-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-6 col-md-2">
+                    <label class="form-label text-nowrap">账号名</label>
+                    <input type="text" class="form-control form-control-sm acc-name" placeholder="如：主号 / 小号">
+                </div>
+                <div class="col-6 col-md-4">
+                    <label class="form-label text-nowrap">115 Cookie <span class="text-muted acc-cookie-hint"></span></label>
+                    <input type="password" class="form-control form-control-sm acc-cookie" placeholder="留空保持不变" autocomplete="new-password">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label text-nowrap">副本目录</label>
+                    <input type="text" class="form-control form-control-sm acc-copydir" value="RediaPlay">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label text-nowrap">清理时间</label>
+                    <div class="input-group input-group-sm flex-nowrap">
+                        <input type="number" class="form-control acc-del-hour" min="0" max="23" value="3">
+                        <span class="input-group-text px-1">:</span>
+                        <input type="number" class="form-control acc-del-minute" min="0" max="59" value="30">
+                    </div>
+                </div>
+                <div class="col-12 col-md-2">
+                    <label class="form-label text-nowrap">允许外网地区</label>
+                    <input type="text" class="form-control form-control-sm acc-regions" placeholder="留空不限，如：江苏">
                 </div>
             </div>
+            <div class="form-text small mb-0 mt-2">外网地区支持省或市（逗号分隔，如：无锡,苏州），非白名单外网地区会强制跳过此账号。</div>
         </div>
     </div>
 </template>
 
 <template id="tplAccount123">
-    <div class="pp-item-card account123-item">
-        <div class="row g-2 align-items-end">
-            <div class="col-md-2">
-                <label class="form-label text-nowrap">账号名</label>
-                <input type="text" class="form-control form-control-sm acc123-name" placeholder="如：123">
+    <div class="pp-item-card pp-entity-card is-cloud-123 account123-item">
+        <div class="pp-entity-head">
+            <div class="pp-entity-title-wrap">
+                <span class="pp-entity-badge is-cloud-123">123</span>
+                <span class="pp-entity-title acc123-title-display">未命名账号</span>
             </div>
-            <div class="col-md-2">
-                <label class="form-label text-nowrap">登录账号</label>
-                <input type="text" class="form-control form-control-sm acc123-username" placeholder="手机号/邮箱（推荐）">
-            </div>
-            <div class="col-md-2">
-                <label class="form-label text-nowrap">登录密码 <span class="text-muted acc123-password-hint"></span></label>
-                <input type="password" class="form-control form-control-sm acc123-password" placeholder="留空保持不变" autocomplete="new-password">
-            </div>
-            <div class="col-md-2">
-                <label class="form-label text-nowrap">clientID（备用）</label>
-                <input type="text" class="form-control form-control-sm acc123-clientid" placeholder="开放平台">
-            </div>
-            <div class="col-md-3">
-                <label class="form-label text-nowrap">clientSecret（备用） <span class="text-muted acc123-secret-hint"></span></label>
-                <input type="password" class="form-control form-control-sm acc123-secret" placeholder="留空保持不变" autocomplete="new-password">
-            </div>
-            <div class="col-md-1 text-end">
-                <button type="button" class="btn btn-sm btn-outline-danger acc123-remove" title="删除账号"><i class="bi bi-trash"></i></button>
+            <div class="pp-entity-actions">
+                <button type="button" class="btn btn-sm btn-outline-danger acc123-remove" title="删除账号"><i class="bi bi-trash me-1"></i>删除</button>
             </div>
         </div>
-        <div class="form-text small mb-0 mt-1">填「登录账号+密码」走 123 网页版接口（无需开发者权益包）；只填 clientID/clientSecret 时走 OpenAPI。</div>
+        <div class="pp-entity-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-6 col-md-2">
+                    <label class="form-label text-nowrap">账号名</label>
+                    <input type="text" class="form-control form-control-sm acc123-name" placeholder="如：123">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label text-nowrap">登录账号</label>
+                    <input type="text" class="form-control form-control-sm acc123-username" placeholder="手机号/邮箱（推荐）">
+                </div>
+                <div class="col-6 col-md-2">
+                    <label class="form-label text-nowrap">登录密码 <span class="text-muted acc123-password-hint"></span></label>
+                    <input type="password" class="form-control form-control-sm acc123-password" placeholder="留空保持不变" autocomplete="new-password">
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label text-nowrap">clientID（备用）</label>
+                    <input type="text" class="form-control form-control-sm acc123-clientid" placeholder="开放平台">
+                </div>
+                <div class="col-12 col-md-3">
+                    <label class="form-label text-nowrap">clientSecret（备用） <span class="text-muted acc123-secret-hint"></span></label>
+                    <input type="password" class="form-control form-control-sm acc123-secret" placeholder="留空保持不变" autocomplete="new-password">
+                </div>
+            </div>
+            <div class="form-text small mb-0 mt-2">填「登录账号+密码」走 123 网页版接口（无需开发者权益包）；只填 clientID/clientSecret 时走 OpenAPI。</div>
+        </div>
     </div>
 </template>
 
 <template id="tplAccountGuangya">
-    <div class="pp-item-card account-guangya-item">
-        <div class="row g-2 align-items-end">
-            <div class="col-md-2">
-                <label class="form-label text-nowrap">账号名</label>
-                <input type="text" class="form-control form-control-sm accgy-name" placeholder="如：光鸭">
+    <div class="pp-item-card pp-entity-card is-cloud-guangya account-guangya-item">
+        <div class="pp-entity-head">
+            <div class="pp-entity-title-wrap">
+                <span class="pp-entity-badge is-cloud-guangya">光鸭</span>
+                <span class="pp-entity-title accgy-title-display">未命名账号</span>
             </div>
-            <div class="col-md-5">
-                <label class="form-label text-nowrap">Access Token <span class="text-muted accgy-token-hint"></span></label>
-                <input type="password" class="form-control form-control-sm accgy-token" placeholder="留空保持不变" autocomplete="new-password">
-            </div>
-            <div class="col-md-4">
-                <label class="form-label text-nowrap">Refresh Token（推荐） <span class="text-muted accgy-refresh-hint"></span></label>
-                <input type="password" class="form-control form-control-sm accgy-refresh" placeholder="留空保持不变" autocomplete="new-password">
-            </div>
-            <div class="col-md-1 text-end">
-                <button type="button" class="btn btn-sm btn-outline-danger accgy-remove" title="删除账号"><i class="bi bi-trash"></i></button>
+            <div class="pp-entity-actions">
+                <button type="button" class="btn btn-sm btn-outline-danger accgy-remove" title="删除账号"><i class="bi bi-trash me-1"></i>删除</button>
             </div>
         </div>
-        <div class="form-text small mb-0 mt-1">原生 API 直出 signedURL，不经过 AList；填写 Refresh Token 后 Access Token 失效会自动续期。</div>
+        <div class="pp-entity-body">
+            <div class="row g-2 align-items-end">
+                <div class="col-12 col-md-3">
+                    <label class="form-label text-nowrap">账号名</label>
+                    <input type="text" class="form-control form-control-sm accgy-name" placeholder="如：光鸭">
+                </div>
+                <div class="col-12 col-md-5">
+                    <label class="form-label text-nowrap">Access Token <span class="text-muted accgy-token-hint"></span></label>
+                    <input type="password" class="form-control form-control-sm accgy-token" placeholder="留空保持不变" autocomplete="new-password">
+                </div>
+                <div class="col-12 col-md-4">
+                    <label class="form-label text-nowrap">Refresh Token（推荐） <span class="text-muted accgy-refresh-hint"></span></label>
+                    <input type="password" class="form-control form-control-sm accgy-refresh" placeholder="留空保持不变" autocomplete="new-password">
+                </div>
+            </div>
+            <div class="form-text small mb-0 mt-2">原生 API 直出 signedURL，不经过 AList；填写 Refresh Token 后 Access Token 失效会自动续期。</div>
+        </div>
     </div>
 </template>
 
 <template id="tplServer">
-    <div class="pp-item-card server-item">
-        <div class="row g-2">
-            <div class="col-5 col-md-2">
+    <div class="pp-item-card pp-server-card server-item">
+        <div class="pp-srv-head">
+            <div class="pp-entity-title-wrap min-w-0">
+                <span class="pp-entity-badge is-entry"><i class="bi bi-collection-play-fill"></i></span>
+                <span class="pp-entity-title srv-title-display text-truncate">未命名入口</span>
+                <span class="pp-srv-port-badge srv-port-badge">内置路径</span>
+                <span class="pp-srv-state-pill srv-state-pill is-on">已启用</span>
+            </div>
+            <div class="pp-entity-actions">
+                <div class="form-check form-switch mb-0 me-1 d-inline-flex align-items-center gap-1">
+                    <input class="form-check-input ms-0 srv-switch" type="checkbox" checked title="启用入口">
+                    <label class="form-check-label small text-nowrap">启用</label>
+                </div>
+                <button type="button" class="btn btn-sm btn-outline-secondary srv-copy-entry" title="复制入口地址"><i class="bi bi-link-45deg me-1"></i><span class="d-none d-sm-inline">复制地址</span></button>
+                <button type="button" class="btn btn-sm btn-outline-danger srv-remove" title="删除入口"><i class="bi bi-trash"></i></button>
+            </div>
+        </div>
+        <div class="pp-srv-fields">
+            <div>
                 <label class="form-label text-nowrap">入口名</label>
                 <input type="text" class="form-control form-control-sm srv-name" placeholder="如：emby-小号">
             </div>
-            <div class="col-7 col-md-3">
+            <div>
                 <label class="form-label text-nowrap">Emby 地址</label>
                 <input type="text" class="form-control form-control-sm srv-host" placeholder="http://192.168.1.10:8096">
             </div>
-            <div class="col-12 col-md-3">
+            <div>
                 <label class="form-label text-nowrap">Emby API Key</label>
-                <input type="text" class="form-control form-control-sm srv-apikey">
+                <input type="text" class="form-control form-control-sm srv-apikey" placeholder="粘贴 API Key">
             </div>
-            <div class="col-4 col-md-1">
-                <label class="form-label text-nowrap">端口</label>
-                <input type="number" class="form-control form-control-sm srv-port" placeholder="路径" min="0" max="65535" title="代理端口（可选），留空用内置路径模式">
+            <div>
+                <label class="form-label text-nowrap">代理端口</label>
+                <input type="number" class="form-control form-control-sm srv-port" placeholder="留空=路径" min="0" max="65535" title="代理端口（可选），留空用内置路径模式">
             </div>
-            <div class="col-4 col-md-1">
-                <label class="form-label text-nowrap">Token</label>
+            <div>
+                <label class="form-label text-nowrap">访问 Token</label>
                 <input type="text" class="form-control form-control-sm srv-token" placeholder="可选" title="访问 Token（可选）">
             </div>
-            <div class="col-4 col-md-2 d-flex align-items-end justify-content-end gap-1 pb-1">
-                <div class="form-check form-switch mb-0 me-1">
-                    <input class="form-check-input srv-switch" type="checkbox" checked title="启用入口">
+        </div>
+        <div class="pp-srv-routes">
+            <div class="pp-flow-head">
+                <div class="d-flex align-items-center gap-2">
+                    <span class="pp-routes-title"><i class="bi bi-diagram-3 me-1"></i>路径路由规则</span>
+                    <span class="badge pp-routes-count srv-flow-count">0 条</span>
                 </div>
-                <button type="button" class="btn btn-sm btn-outline-secondary srv-copy-entry" title="复制入口地址"><i class="bi bi-link-45deg"></i></button>
-                <button type="button" class="btn btn-sm btn-outline-danger srv-remove" title="删除入口"><i class="bi bi-trash"></i></button>
-            </div>
-            <div class="col-12">
-                <div class="pp-flow-head">
-                    <div class="d-flex align-items-center gap-2">
-                        <label class="form-label text-nowrap mb-0"><i class="bi bi-diagram-3 text-primary me-1"></i>路径路由流程图</label>
-                        <span class="badge bg-secondary-subtle text-secondary srv-flow-count pp-flow-badge-count">0 条</span>
-                    </div>
-                    <div class="d-flex align-items-center gap-2">
-                        <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 srv-flow-add pp-btn-xs">
-                            <i class="bi bi-plus-lg me-1"></i>添加路由
+                <div class="d-flex align-items-center gap-2">
+                    <button type="button" class="btn btn-sm btn-outline-primary py-0 px-2 srv-flow-add pp-btn-xs">
+                        <i class="bi bi-plus-lg me-1"></i>添加路由
+                    </button>
+                    <div class="btn-group btn-group-sm" role="group">
+                        <button type="button" class="btn btn-outline-secondary py-0 px-2 active srv-mode-visual pp-btn-mode" title="可视化拖曳流程图">
+                            <i class="bi bi-diagram-2 me-1"></i>流程图
                         </button>
-                        <div class="btn-group btn-group-sm" role="group">
-                            <button type="button" class="btn btn-outline-secondary py-0 px-2 active srv-mode-visual pp-btn-mode" title="可视化拖曳流程图">
-                                <i class="bi bi-diagram-2 me-1"></i>流程图
-                            </button>
-                            <button type="button" class="btn btn-outline-secondary py-0 px-2 srv-mode-raw pp-btn-mode" title="查看或编辑原始映射文本">
-                                <i class="bi bi-code-slash me-1"></i>源码
-                            </button>
-                        </div>
+                        <button type="button" class="btn btn-outline-secondary py-0 px-2 srv-mode-raw pp-btn-mode" title="查看或编辑原始映射文本">
+                            <i class="bi bi-code-slash me-1"></i>源码
+                        </button>
                     </div>
                 </div>
-                <div class="pp-flow-list srv-flow-list"></div>
-                <textarea class="form-control form-control-sm font-monospace srv-mapping d-none mt-1" rows="3"
-                    placeholder="/CloudNAS/115open/ => 小号@5 > 大猫丸@5 > 主号"></textarea>
             </div>
+            <div class="pp-flow-list srv-flow-list"></div>
+            <textarea class="form-control form-control-sm font-monospace srv-mapping d-none mt-2" rows="3"
+                placeholder="/CloudNAS/115open/ => 小号@5 > 大猫丸@5 > 主号"></textarea>
         </div>
     </div>
 </template>

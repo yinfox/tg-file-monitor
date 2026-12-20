@@ -149,7 +149,13 @@
                     btn.disabled = false;
                 }
             });
+            const syncAccTitle = () => {
+                const titleEl = $('.acc-title-display', item);
+                if (titleEl) titleEl.textContent = ($('.acc-name', item)?.value || '').trim() || '未命名账号';
+            };
+            syncAccTitle();
             $('.acc-name', item).addEventListener('input', () => {
+                syncAccTitle();
                 refreshGyFallback115DatalistFromDom();
                 refreshAllFlowBuilders();
             });
@@ -173,7 +179,15 @@
                 refreshTabCounts();
                 refreshAllFlowBuilders();
             });
-            $('.acc123-name', item).addEventListener('input', refreshAllFlowBuilders);
+            const syncAcc123Title = () => {
+                const titleEl = $('.acc123-title-display', item);
+                if (titleEl) titleEl.textContent = ($('.acc123-name', item)?.value || '').trim() || '未命名账号';
+            };
+            syncAcc123Title();
+            $('.acc123-name', item).addEventListener('input', () => {
+                syncAcc123Title();
+                refreshAllFlowBuilders();
+            });
             $('#accounts123List').appendChild(node);
             refreshTabCounts();
             refreshAllFlowBuilders();
@@ -190,7 +204,15 @@
                 refreshTabCounts();
                 refreshAllFlowBuilders();
             });
-            $('.accgy-name', item).addEventListener('input', refreshAllFlowBuilders);
+            const syncAccGyTitle = () => {
+                const titleEl = $('.accgy-title-display', item);
+                if (titleEl) titleEl.textContent = ($('.accgy-name', item)?.value || '').trim() || '未命名账号';
+            };
+            syncAccGyTitle();
+            $('.accgy-name', item).addEventListener('input', () => {
+                syncAccGyTitle();
+                refreshAllFlowBuilders();
+            });
             $('#accountsGuangyaList').appendChild(node);
             refreshTabCounts();
             refreshAllFlowBuilders();
@@ -411,44 +433,46 @@
                 }
 
                 listEl.innerHTML = state.rules.map((rule, rIdx) => {
-                    const startChip = `<div class="pp-flow-start" title="${esc(rule.prefix)}"><i class="bi bi-folder2-open"></i><span class="pp-flow-start-text">${esc(rule.prefix || '路径前缀')}</span></div>`;
-                    const startArrow = '<div class="pp-flow-arrow"><span class="pp-flow-arrow-icon"><i class="bi bi-arrow-right"></i></span></div>';
+                    const stepArrow = '<div class="pp-flow-arrow"><span class="pp-flow-arrow-icon"><i class="bi bi-arrow-right"></i></span></div>';
                     let canvasHtml = '';
 
                     if (rule.mode === 'c123') {
                         canvasHtml = `
-                            ${startChip}${startArrow}
-                            <div class="pp-flow-node is-cloud">
+                            <div class="pp-flow-node is-cloud is-c123">
                                 <div class="pp-flow-node-top">
-                                    <span class="pp-flow-step is-c123"><i class="bi bi-cloud"></i></span>
+                                    <span class="pp-flow-step is-c123"><i class="bi bi-cloud-fill"></i></span>
                                     ${buildAccountSelectHtml(names123, rule.account, 'pp-flow-node-select flow-single-acct')}
                                 </div>
-                                <div class="pp-flow-node-meta"><span class="pp-flow-badge is-any">123 原生直出</span></div>
+                                <div class="pp-flow-node-meta"><span class="pp-flow-badge is-c123">123 网盘直出</span></div>
                             </div>
-                            ${startArrow}<span class="pp-flow-end-pill"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
+                            ${stepArrow}<span class="pp-flow-end-pill is-c123"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
                     } else if (rule.mode === 'guangya') {
                         canvasHtml = `
-                            ${startChip}${startArrow}
-                            <div class="pp-flow-node is-cloud">
+                            <div class="pp-flow-node is-cloud is-guangya">
                                 <div class="pp-flow-node-top">
                                     <span class="pp-flow-step is-guangya"><i class="bi bi-feather"></i></span>
                                     ${buildAccountSelectHtml(namesGy, rule.account, 'pp-flow-node-select flow-single-acct')}
                                 </div>
-                                <div class="pp-flow-node-meta"><span class="pp-flow-badge is-any">光鸭原生 API</span></div>
+                                <div class="pp-flow-node-meta"><span class="pp-flow-badge is-guangya">光鸭原生 API</span></div>
                             </div>
-                            ${startArrow}<span class="pp-flow-end-pill"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
+                            ${stepArrow}<span class="pp-flow-end-pill is-guangya"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
                     } else if (rule.mode === 'http') {
                         canvasHtml = `
-                            ${startChip}${startArrow}
-                            <div class="d-flex align-items-center gap-2 flex-wrap flex-grow-1">
-                                <input type="text" class="form-control form-control-sm flow-http-url pp-http-url-input"
-                                    value="${esc(rule.url || '')}" placeholder="http://192.168.1.10:5244/d/网盘/">
-                                <div class="form-check form-switch m-0">
-                                    <input class="form-check-input flow-http-relay" type="checkbox" ${rule.relay ? 'checked' : ''}>
-                                    <label class="form-check-label small text-nowrap">流转发 (relay)</label>
+                            <div class="pp-flow-node is-http">
+                                <div class="pp-flow-node-top">
+                                    <span class="pp-flow-step is-http"><i class="bi bi-globe2"></i></span>
+                                    <input type="text" class="form-control form-control-sm flow-http-url pp-http-url-input"
+                                        value="${esc(rule.url || '')}" placeholder="http://192.168.1.10:5244/d/网盘/">
+                                </div>
+                                <div class="pp-flow-node-meta">
+                                    <div class="form-check form-switch m-0 d-inline-flex align-items-center gap-1">
+                                        <input class="form-check-input ms-0 flow-http-relay" type="checkbox" ${rule.relay ? 'checked' : ''}>
+                                        <label class="form-check-label small text-nowrap">流转发 (relay)</label>
+                                    </div>
+                                    <span class="pp-flow-badge is-http">${rule.relay ? '代理回源' : '代拉重定向'}</span>
                                 </div>
                             </div>
-                            <span class="pp-flow-end-pill"><i class="bi bi-globe"></i>${rule.relay ? '服务端转发' : '代拉 302'}</span>`;
+                            ${stepArrow}<span class="pp-flow-end-pill is-http"><i class="bi bi-globe"></i>${rule.relay ? '服务端转发' : '代拉 302'}</span>`;
                     } else {
                         const nodes = rule.nodes || [];
                         const hasFrontline = rule.mode === 'priority' && nodes.some(n => /^\d+$/.test(String(n.threshold || '').trim()) && Number(n.threshold) > 0);
@@ -458,7 +482,7 @@
                                     <span class="pp-flow-step">源</span>
                                     ${buildAccountSelectHtml(names115, rule.source, 'pp-flow-node-select flow-copy-src')}
                                 </div>
-                                <div class="pp-flow-node-meta"><span class="pp-flow-badge is-any">定位资源</span></div>
+                                <div class="pp-flow-node-meta"><span class="pp-flow-badge is-source">115 源盘定位</span></div>
                             </div>
                             <div class="pp-flow-arrow"><span class="pp-flow-arrow-label">秒传副本</span><span class="pp-flow-arrow-icon"><i class="bi bi-arrow-right"></i></span></div>` : '';
 
@@ -507,7 +531,7 @@
                                 </span>` : '';
 
                             return `${arrowHtml}
-                            <div class="pp-flow-node ${isFallback ? 'is-fallback' : ''}" draggable="true" data-ridx="${rIdx}" data-nidx="${nIdx}">
+                            <div class="pp-flow-node is-115 ${isFallback ? 'is-fallback' : ''}" draggable="true" data-ridx="${rIdx}" data-nidx="${nIdx}">
                                 <div class="pp-flow-node-top">
                                     <span class="pp-flow-grip" title="按住拖曳调整顺序"><i class="bi bi-grip-vertical"></i></span>
                                     <span class="pp-flow-step">${nIdx + 1}</span>
@@ -526,18 +550,19 @@
 
                         const addBtnLabel = rule.mode === 'copy' ? '加目标小号' : '加账号节点';
                         canvasHtml = `
-                            ${startChip}${startArrow}${sourceHtml}${nodesHtml}
+                            ${sourceHtml}${nodesHtml}
                             <button type="button" class="btn btn-sm btn-outline-primary pp-flow-add-node flow-node-add" data-ridx="${rIdx}">
                                 <i class="bi bi-plus-circle me-1"></i>${addBtnLabel}
-                            </button>`;
+                            </button>
+                            ${stepArrow}<span class="pp-flow-end-pill is-115"><i class="bi bi-lightning-charge-fill"></i>302 直链</span>`;
                     }
 
                     return `
-                    <div class="pp-flow-rule" data-ridx="${rIdx}">
+                    <div class="pp-flow-rule" data-ridx="${rIdx}" data-mode="${esc(rule.mode)}">
                         <div class="pp-flow-rule-bar">
                             <span class="pp-flow-idx">#${rIdx + 1}</span>
                             <div class="input-group input-group-sm pp-flow-path-box">
-                                <span class="input-group-text text-muted"><i class="bi bi-folder2"></i></span>
+                                <span class="input-group-text text-muted"><i class="bi bi-folder2-open"></i></span>
                                 <input type="text" class="form-control flow-prefix" list="ppPathPresets" value="${esc(rule.prefix || '')}" placeholder="/CloudNAS/115open/">
                             </div>
                             <select class="form-select form-select-sm pp-flow-mode-select flow-mode">
@@ -553,7 +578,7 @@
                             </button>
                         </div>
                         <div class="pp-flow-canvas">${canvasHtml}</div>
-                        <div class="pp-flow-explain"><i class="bi bi-lightbulb text-warning me-1"></i>${explainFlowRule(rule, known)}</div>
+                        <div class="pp-flow-explain"><i class="bi bi-info-circle me-1"></i>${explainFlowRule(rule, known)}</div>
                     </div>`;
                 }).join('');
 
@@ -573,10 +598,8 @@
                     $('.flow-prefix', ruleEl)?.addEventListener('input', e => {
                         rule.prefix = e.target.value;
                         syncToTextarea();
-                        const chip = $('.pp-flow-start-text', ruleEl);
-                        if (chip) chip.textContent = rule.prefix || '路径前缀';
                         const exp = $('.pp-flow-explain', ruleEl);
-                        if (exp) exp.innerHTML = `<i class="bi bi-lightbulb text-warning me-1"></i>${explainFlowRule(rule, getKnownAccounts())}`;
+                        if (exp) exp.innerHTML = `<i class="bi bi-info-circle me-1"></i>${explainFlowRule(rule, getKnownAccounts())}`;
                     });
 
                     $('.flow-mode', ruleEl)?.addEventListener('change', e => {
@@ -803,7 +826,27 @@
                     .then(() => toast(`已复制入口地址：${fullUrl}`, true))
                     .catch(() => toast('复制失败，请手动复制', false));
             });
-            $('.srv-name', item).addEventListener('input', refreshTestServerOptions);
+            const syncServerHeader = () => {
+                const name = ($('.srv-name', item)?.value || '').trim();
+                const port = parseInt($('.srv-port', item)?.value, 10) || 0;
+                const enabled = $('.srv-switch', item)?.checked !== false;
+                const titleEl = $('.srv-title-display', item);
+                const portBadge = $('.srv-port-badge', item);
+                const statePill = $('.srv-state-pill', item);
+                if (titleEl) titleEl.textContent = name || '未命名入口';
+                if (portBadge) portBadge.textContent = port > 0 ? `:${port}` : '内置路径';
+                if (statePill) {
+                    statePill.textContent = enabled ? '已启用' : '已停用';
+                    statePill.className = `pp-srv-state-pill srv-state-pill ${enabled ? 'is-on' : 'is-off'}`;
+                }
+            };
+            syncServerHeader();
+            $('.srv-name', item).addEventListener('input', () => {
+                syncServerHeader();
+                refreshTestServerOptions();
+            });
+            $('.srv-port', item).addEventListener('input', syncServerHeader);
+            $('.srv-switch', item).addEventListener('change', syncServerHeader);
             $('#serversList').appendChild(node);
             mountFlowBuilder(item);
             refreshTestServerOptions();
@@ -914,17 +957,58 @@
             }
         }
 
-        function donutSVG(pct, color) {
-            const size = 56;
-            const r = 22;
-            const c = 2 * Math.PI * r;
-            const off = c * (1 - Math.max(0, Math.min(1, pct)));
-            return `<svg class="donut-svg" width="${size}" height="${size}" viewBox="0 0 ${size} ${size}" role="img">
-                <circle cx="28" cy="28" r="${r}" fill="none" stroke="var(--ui-border-strong,#dee2e6)" stroke-width="6.5"/>
-                <circle cx="28" cy="28" r="${r}" fill="none" stroke="${color}" stroke-width="6.5" stroke-linecap="round"
-                    stroke-dasharray="${c.toFixed(2)}" stroke-dashoffset="${off.toFixed(2)}" transform="rotate(-90 28 28)"/>
-                <text x="28" y="29" text-anchor="middle" dominant-baseline="central" font-size="12.5" font-weight="700" fill="currentColor">${Math.round(pct * 100)}%</text>
-            </svg>`;
+        function cloudToneClass(cloud) {
+            const raw = String(cloud || '').trim().toLowerCase();
+            if (raw === 'guangya' || raw === '光鸭') return 'chip-cloud-guangya';
+            if (raw === '123') return 'chip-cloud-123';
+            return 'chip-cloud-115';
+        }
+
+        function formatCloudLabel(cloud) {
+            const raw = String(cloud || '').trim();
+            if (!raw) return '115';
+            if (raw.toLowerCase() === 'guangya') return '光鸭';
+            return raw;
+        }
+
+        async function cleanCopiesFromOverview(accounts, btn) {
+            const targets = [...new Set((accounts || []).map(x => String(x || '').trim()).filter(Boolean))];
+            if (!targets.length) {
+                toast('当前没有可清理的播放副本', true);
+                return;
+            }
+            if (!window.confirm(`确认清理以下账号的待清理播放副本？\n${targets.join('、')}`)) return;
+            if (btn) btn.disabled = true;
+            let deleted = 0;
+            let skipped = 0;
+            const errors = [];
+            try {
+                for (const name of targets) {
+                    const resp = await fetch('/api/playback_proxy/clean_copies', {
+                        method: 'POST',
+                        headers: { 'Content-Type': 'application/json' },
+                        body: JSON.stringify({ account: name }),
+                    });
+                    const res = await resp.json().catch(() => ({}));
+                    if (!resp.ok || !res.success) {
+                        errors.push(`${name}: ${res.message || '清理失败'}`);
+                        continue;
+                    }
+                    const r = res.result || {};
+                    deleted += Number(r.deleted || 0);
+                    skipped += Number(r.skipped_recent || 0);
+                }
+                if (errors.length) {
+                    toast(`已清理 ${deleted} 个副本，部分失败：${errors.join('；')}`, false);
+                } else {
+                    toast(`已清理 ${deleted} 个副本（跳过近期保护 ${skipped} 个）`, true);
+                }
+                loadStatus();
+            } catch (err) {
+                toast(err?.message || '清理失败', false);
+            } finally {
+                if (btn) btn.disabled = false;
+            }
         }
 
         let statusTimer = null;
@@ -947,24 +1031,88 @@
 
                 const totalAcc = st.accounts.length;
                 const okAcc = st.accounts.filter(a => a.available).length;
-                const accPct = totalAcc ? okAcc / totalAcc : 0;
+                const accPct = totalAcc ? Math.round((okAcc / totalAcc) * 100) : 0;
                 const totalSrv = st.servers.length;
                 const okSrv = st.servers.filter(s => s.proxy_port ? s.running : s.switch).length;
-                const srvPct = totalSrv ? okSrv / totalSrv : 0;
-                $('#donutAccounts').innerHTML = donutSVG(accPct, okAcc === totalAcc && totalAcc ? 'var(--ui-success,#198754)' : (okAcc ? '#f59e0b' : 'var(--ui-error,#dc3545)'));
-                $('#donutServers').innerHTML = donutSVG(srvPct, okSrv === totalSrv && totalSrv ? 'var(--ui-success,#198754)' : (okSrv ? '#f59e0b' : 'var(--ui-error,#dc3545)'));
+                const srvPct = totalSrv ? Math.round((okSrv / totalSrv) * 100) : 0;
+                const cacheEntries = Number(st.url_cache.entries || 0);
+                const cacheAlive = Number(st.url_cache.alive || 0);
+                const cachePct = cacheEntries ? Math.round((cacheAlive / cacheEntries) * 100) : 0;
+                const copyCount = st.play_copies.length;
+                const copyAccounts = st.play_copies.map(r => r.account);
+                const copyTip = copyCount
+                    ? st.play_copies.slice(0, 20).map(r => `[${r.account}] ${r.name}`).join('\n')
+                    : '暂无待清理副本';
 
-                const kpi = (k, v) => `<div class="kpi"><span class="k">${k}</span><span class="v">${v}</span></div>`;
+                const healthPill = $('#overviewHealthPill');
+                if (healthPill) {
+                    if (!totalSrv && !totalAcc) {
+                        healthPill.className = 'pp-health-pill d-none';
+                        healthPill.textContent = '';
+                    } else if (okSrv === totalSrv && okAcc === totalAcc) {
+                        healthPill.className = 'pp-health-pill is-ok';
+                        healthPill.textContent = '运行正常';
+                    } else if (okSrv > 0 || okAcc > 0) {
+                        healthPill.className = 'pp-health-pill is-warn';
+                        healthPill.textContent = '部分降级';
+                    } else {
+                        healthPill.className = 'pp-health-pill is-danger';
+                        healthPill.textContent = '服务异常';
+                    }
+                }
+
+                const toneOf = (ok, total) => (!total ? 'muted' : (ok === total ? 'ok' : (ok > 0 ? 'warn' : 'danger')));
+                const srvTone = toneOf(okSrv, totalSrv);
+                const accTone = toneOf(okAcc, totalAcc);
+                const kpiTile = (label, valueHtml, badgeHtml, barPct, barTone, title = '') => `
+                    <div class="pp-kpi-tile"${title ? ` title="${esc(title)}"` : ''}>
+                        <div class="pp-kpi-top">
+                            <span class="pp-kpi-label">${label}</span>
+                            ${badgeHtml}
+                        </div>
+                        <div class="pp-kpi-value">${valueHtml}</div>
+                        <div class="pp-kpi-bar"><div class="pp-kpi-bar-fill is-${barTone}" style="width:${Math.max(0, Math.min(100, barPct))}%"></div></div>
+                    </div>`;
                 const kpis = [
-                    kpi('活跃入口', `<span class="text-primary">${okSrv}</span><span class="text-muted">/${totalSrv}</span>`),
-                    kpi('可用账号', `<span class="text-primary">${okAcc}</span><span class="text-muted">/${totalAcc}</span>`),
-                    kpi('直链缓存', `<span class="text-primary">${st.url_cache.alive}</span><span class="text-muted">/${st.url_cache.entries}</span>`),
-                    kpi('待清理副本', `<span class="${st.play_copies.length ? 'text-warning' : 'text-muted'}">${st.play_copies.length}</span>`),
+                    kpiTile(
+                        '入口运行',
+                        `<span>${okSrv}</span><span class="pp-kpi-total">/${totalSrv}</span>`,
+                        `<span class="pp-kpi-rate is-${srvTone}">${totalSrv ? srvPct + '%' : '-'}</span>`,
+                        srvPct,
+                        srvTone
+                    ),
+                    kpiTile(
+                        '可用账号',
+                        `<span>${okAcc}</span><span class="pp-kpi-total">/${totalAcc}</span>`,
+                        `<span class="pp-kpi-rate is-${accTone}">${totalAcc ? accPct + '%' : '-'}</span>`,
+                        accPct,
+                        accTone
+                    ),
+                    kpiTile(
+                        '直链缓存',
+                        `<span>${cacheAlive}</span><span class="pp-kpi-total">/${cacheEntries}</span>`,
+                        `<span class="pp-kpi-rate is-info">${cacheEntries ? cachePct + '%' : '空闲'}</span>`,
+                        cachePct,
+                        cacheEntries ? 'info' : 'muted'
+                    ),
+                    kpiTile(
+                        '待清理副本',
+                        `<span class="${copyCount ? 'text-warning' : 'text-muted'}">${copyCount}</span>`,
+                        copyCount
+                            ? '<button type="button" class="pp-kpi-clean-btn" id="btnOverviewCleanCopies" title="点击清理当前待清理副本">清理</button>'
+                            : '<span class="pp-kpi-rate is-ok">整洁</span>',
+                        copyCount ? 100 : 0,
+                        copyCount ? 'warn' : 'muted',
+                        copyTip
+                    ),
                 ];
                 $('#kpiRow').innerHTML = kpis.join('');
+                $('#btnOverviewCleanCopies')?.addEventListener('click', e => {
+                    cleanCopiesFromOverview(copyAccounts, e.currentTarget);
+                });
 
                 const dot = ok => `<span class="dot" style="background:${ok ? 'var(--ui-success,#198754)' : 'var(--ui-error,#dc3545)'}"></span>`;
-                const groups = [];
+                const rows = [];
                 if (st.servers.length) {
                     const chips = st.servers.map(s => {
                         const ok = s.proxy_port ? s.running : s.switch;
@@ -973,7 +1121,7 @@
                             : '<span class="chip-sub">路径</span>';
                         return `<span class="status-chip chip-entry" title="${esc(s.mounted_path)}">${dot(ok)}<b>${esc(s.name)}</b>${t}</span>`;
                     }).join('');
-                    groups.push(`<div class="chip-group"><span class="chip-group-label">入口</span>${chips}</div>`);
+                    rows.push(`<div class="pp-strip-row"><span class="pp-strip-label">入口</span><div class="pp-strip-chips">${chips}</div></div>`);
                 }
                 if (st.accounts.length) {
                     const sorted = [...st.accounts].sort((x, y) => (y.active_plays || 0) - (x.active_plays || 0));
@@ -984,15 +1132,17 @@
                         const cooldown = a.risk_cooldown_remaining > 0
                             ? `<span class="badge bg-warning text-dark ms-1" title="${esc(a.risk_reason || '风控冷却')}">冷却 ${Math.ceil(a.risk_cooldown_remaining)}s</span>`
                             : '';
+                        const cloudLabel = formatCloudLabel(a.cloud);
+                        const acctName = String(a.name || '').trim();
+                        const showCloud = cloudLabel && acctName.toLowerCase() !== cloudLabel.toLowerCase();
+                        const cloudHtml = showCloud ? `<span class="chip-sub">${esc(cloudLabel)}</span>` : '';
+                        const cloudTone = cloudToneClass(a.cloud);
                         const tipParts = [a.init_error, a.risk_reason ? '风控冷却: ' + a.risk_reason : '', a.active_remote_ips > 0 ? '当前活跃异地 IP: ' + a.active_remote_ips : ''].filter(Boolean);
-                        return `<span class="status-chip chip-account${a.active_plays > 0 ? ' chip-playing' : ''}" title="${esc(tipParts.join(' | '))}">${dot(a.available)}<b>${esc(a.name)}</b><span class="chip-sub">${esc(a.cloud || '115')}</span>${playing}${cooldown}</span>`;
+                        return `<span class="status-chip chip-account ${cloudTone}${a.active_plays > 0 ? ' chip-playing' : ''}" title="${esc(tipParts.join(' | '))}">${dot(a.available)}<b>${esc(a.name)}</b>${cloudHtml}${playing}${cooldown}</span>`;
                     }).join('');
-                    groups.push(`<div class="chip-group"><span class="chip-group-label">账号</span>${chips}</div>`);
+                    rows.push(`<div class="pp-strip-row"><span class="pp-strip-label">账号</span><div class="pp-strip-chips">${chips}</div></div>`);
                 }
-                if (st.play_copies.length) {
-                    groups.push(`<div class="chip-group"><span class="status-chip bg-warning-subtle" title="${esc(st.play_copies.slice(0, 20).map(r => '[' + r.account + '] ' + r.name).join('\n'))}"><i class="bi bi-trash me-1"></i>待清理 ${st.play_copies.length}</span></div>`);
-                }
-                $('#statusStrip').innerHTML = groups.join('') || '<span class="text-muted small">暂无入口 / 账号</span>';
+                $('#statusStrip').innerHTML = rows.join('') || '<span class="text-muted small">暂无入口 / 账号</span>';
                 $('#statusLastUpdated').textContent = new Date().toLocaleTimeString();
             } catch (e) {
                 $('#kpiRow').innerHTML = `<div class="text-danger small">状态加载失败: ${esc(e.message)}</div>`;
@@ -1012,6 +1162,8 @@
         function renderAccessTrend(trend) {
             const box = $('#accessTrend');
             const emptyBox = $('#accessTrendEmpty');
+            const summaryEl = $('#trendSummary');
+            const yAxisEl = $('#accessTrendYAxis');
             const buckets = (trend && trend.buckets) || [];
             const totals = (trend && trend.account_totals) || {};
             const otherTotal = (trend && trend.total_other) || 0;
@@ -1020,6 +1172,8 @@
             if (!buckets.length || !grand) {
                 box.classList.add('d-none');
                 if (emptyBox) emptyBox.classList.remove('d-none');
+                if (summaryEl) summaryEl.textContent = '';
+                if (yAxisEl) yAxisEl.innerHTML = '';
                 $('#trendLegend').innerHTML = '';
                 return;
             }
@@ -1031,6 +1185,13 @@
             const segOf = (b, name) => name === '其他' ? (b.other || 0) : ((b.accounts || {})[name] || 0);
             const bucketSum = b => series.reduce((s, n) => s + segOf(b, n), 0);
             const peak = Math.max(...buckets.map(bucketSum));
+            if (summaryEl) {
+                summaryEl.textContent = `共 ${grand} 次 · 峰值 ${peak}/h`;
+            }
+            if (yAxisEl) {
+                const mid = peak <= 1 ? '' : String(Math.round(peak / 2));
+                yAxisEl.innerHTML = `<span>${peak}</span><span>${mid}</span><span>0</span>`;
+            }
             $('#accessTrendBars').innerHTML = buckets.map(b => {
                 const sum = bucketSum(b);
                 if (!sum) return '<div class="flex-fill pp-trend-col"></div>';
@@ -1044,16 +1205,16 @@
                     const h = Math.max(3, Math.round(v / sum * hAll));
                     const isFirst = !segs;
                     const color = n === '其他' ? '#adb5bd' : colorOf[n];
-                    segs += `<div style="height:${h}%;background:${color};${isFirst ? 'border-radius:3px 3px 0 0' : ''}" title="${esc(tip)}"></div>`;
+                    segs += `<div style="height:${h}%;background:${color};${isFirst ? 'border-radius:4px 4px 0 0' : ''}" title="${esc(tip)}"></div>`;
                 });
                 return `<div class="flex-fill d-flex flex-column justify-content-end pp-trend-col">${segs}</div>`;
             }).join('');
             $('#accessTrendLabels').innerHTML = buckets.map((b, i) =>
                 `<div class="flex-fill text-center">${i % 3 === 0 ? esc(b.label) : ''}</div>`).join('');
             const legend = acctNames.map(n =>
-                `<span class="text-body"><span class="d-inline-block rounded-1 me-1 pp-swatch" style="background:${colorOf[n]}"></span>${esc(n)} <b>${totals[n]}</b></span>`);
+                `<span class="text-body d-inline-flex align-items-center"><span class="d-inline-block rounded-circle me-1 pp-swatch" style="background:${colorOf[n]}"></span>${esc(n)} <b class="ms-1">${totals[n]}</b></span>`);
             if (otherTotal) {
-                legend.push(`<span class="text-muted"><span class="d-inline-block rounded-1 me-1 pp-swatch-other"></span>其他 <b>${otherTotal}</b></span>`);
+                legend.push(`<span class="text-muted d-inline-flex align-items-center"><span class="d-inline-block rounded-circle me-1 pp-swatch-other"></span>其他 <b class="ms-1">${otherTotal}</b></span>`);
             }
             $('#trendLegend').innerHTML = legend.join('');
         }
@@ -1272,6 +1433,33 @@
             if (statusTimer) window.clearTimeout(statusTimer);
         });
 
+        function initHelpPopovers() {
+            const buttons = $$('.pp-help-btn');
+            if (!buttons.length || !window.bootstrap?.Popover) return;
+            const instances = buttons.map(btn => {
+                const pop = new window.bootstrap.Popover(btn, {
+                    trigger: 'click',
+                    container: 'body',
+                    placement: btn.dataset.bsPlacement || 'top',
+                    customClass: 'pp-help-popover',
+                    sanitize: true,
+                });
+                btn.addEventListener('click', e => {
+                    e.preventDefault();
+                    e.stopPropagation();
+                    instances.forEach((other, idx) => {
+                        if (buttons[idx] !== btn) other.hide();
+                    });
+                });
+                return pop;
+            });
+            document.addEventListener('click', e => {
+                if (e.target.closest('.pp-help-btn') || e.target.closest('.pp-help-popover')) return;
+                instances.forEach(pop => pop.hide());
+            });
+        }
+
+        initHelpPopovers();
         loadConfig();
         loadStatus();
         loadAccess();

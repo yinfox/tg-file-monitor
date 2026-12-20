@@ -245,6 +245,44 @@ def test_playback_proxy_template_contracts(client):
     assert 'id="accessSearch"' in html
     assert "acc-clean-copies" in html
     assert "srv-copy-entry" in html
+    assert "pp-overview-row" in html
+    assert "col-lg-6" in html
+    assert "pp-kpi-grid" in html
+    assert "pp-status-strip" in html
+    assert 'id="accessTrendYAxis"' in html
+    assert 'id="trendSummary"' in html
+    assert 'id="donutAccounts"' not in html
+    assert 'id="donutServers"' not in html
+    assert "pp-server-card" in html
+    assert "pp-srv-head" in html
+    assert "pp-srv-fields" in html
+    assert "pp-srv-routes" in html
+    assert "srv-title-display" in html
+    assert "pp-entity-card is-cloud-115" in html
+    assert "pp-entity-card is-cloud-123" in html
+    assert "pp-entity-card is-cloud-guangya" in html
+    assert "pp-config-body" in html
+    assert "pp-help-btn" in html
+    assert 'data-bs-toggle="popover"' in html
+    assert 'for="ppPrewarmPlaybackInfo"' not in html
+    assert 'for="ppRemoteBlockPrimary"' not in html
+
+    js_path = os.path.join(
+        os.path.dirname(os.path.dirname(__file__)),
+        "app",
+        "static",
+        "pages",
+        "playback_proxy.js",
+    )
+    with open(js_path, encoding="utf-8") as fh:
+        js = fh.read()
+    assert "function formatCloudLabel" in js
+    assert "raw.toLowerCase() === 'guangya') return '光鸭'" in js
+    assert "function cloudToneClass" in js
+    assert "data-mode=" in js
+    assert "pp-flow-start" not in js
+    assert "btnOverviewCleanCopies" in js
+    assert "待清理 ${st.play_copies.length}" not in js
 
     inline_js = [
         m.group(0)
