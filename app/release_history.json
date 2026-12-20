@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.62",
+    "date": "2026-12-20",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.62",
+    "changes": [
+      "feat(home): 新增 302 播放代理卡片并升级首页趋势图可视化"
+    ]
+  },
+  {
     "version": "0.13.61",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.61",
