@@ -87,6 +87,8 @@ class PosterGuard:
         if delay and self.stop_event.wait(delay):
             raise PosterPaused('海报补全已停止')
         self.ready()
+        if seconds <= 0 and float(self.state.get(kind, 0)) <= self.clock():
+            return
         self.state[kind] = self.clock() + seconds
         self.save()
 

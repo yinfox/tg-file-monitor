@@ -2597,7 +2597,7 @@ document.addEventListener('DOMContentLoaded', () => {
                 query.set('poster_filter', scanCriteria.posterFilter);
                 query.set('start_index', String(requestStartIndex));
                 query.set('limit', '100');
-                query.set('scan_limit', '500');
+                query.set('scan_limit', '2000');
 
                 const requestController = typeof AbortController === 'undefined'
                     ? null

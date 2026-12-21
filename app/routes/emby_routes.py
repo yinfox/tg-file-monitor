@@ -977,7 +977,7 @@ def register_emby_routes(flask_app, app_mod):
         except Exception:
             result_limit = 60
         try:
-            scan_limit = max(100, min(int(request.args.get("scan_limit") or 2000), 5000))
+            scan_limit = max(100, min(int(request.args.get("scan_limit") or 2000), 10000))
         except Exception:
             scan_limit = 2000
 
@@ -1032,6 +1032,7 @@ def register_emby_routes(flask_app, app_mod):
             target_item,
             runtime.get("emby_cfg") or {},
             image_mode,
+            allow_cloud_mounts=True,
         ):
             return jsonify({
                 "success": False,
@@ -1305,6 +1306,7 @@ def register_emby_routes(flask_app, app_mod):
             target_item,
             runtime.get("emby_cfg") or {},
             image_mode,
+            allow_cloud_mounts=True,
         ):
             return jsonify({
                 "success": False,

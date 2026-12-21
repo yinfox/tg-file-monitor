@@ -193,20 +193,28 @@ def _emby_video_orientation(item: Optional[dict]) -> str:
     return ""
 
 
-def _emby_poster_orientation(item: Optional[dict], emby_cfg: Optional[dict] = None) -> str:
+def _emby_poster_orientation(
+    item: Optional[dict],
+    emby_cfg: Optional[dict] = None,
+    *,
+    allow_cloud_mounts: bool = False,
+) -> str:
     if not isinstance(item, dict):
         return ""
     if str(item.get("Type") or "").strip() == "Folder":
         media_path = _emby_poster_storage_path(item)
         has_accessible_directory = False
-        candidates = _app()._emby_poster_sidecar_candidates(media_path, emby_cfg)
-        if _emby_poster_auto_local_only():
-            candidates = _emby_poster_auto_local_candidates(candidates)
+        candidates = _emby_poster_scan_candidates(
+            _app()._emby_poster_sidecar_candidates(media_path, emby_cfg),
+            allow_cloud_mounts=allow_cloud_mounts,
+        )
         for candidate in candidates:
             directory = str(candidate.get("path") or "").strip()
-            if os.path.isdir(directory):
-                has_accessible_directory = True
-            for filename in _emby_poster_image_spec("portrait")["alternate_filenames"]:
+            if not directory or not os.path.isdir(directory):
+                continue
+            has_accessible_directory = True
+            is_cloud = allow_cloud_mounts and _app()._emby_poster_is_cloud_mount_path(directory)
+            for filename in _emby_poster_probe_filenames("portrait", is_cloud=is_cloud):
                 image_path = os.path.join(directory, filename)
                 if not os.path.isfile(image_path):
                     continue
@@ -237,27 +245,25 @@ def _emby_folder_has_image_file(
     item: Optional[dict],
     emby_cfg: Optional[dict] = None,
     image_mode: str = "portrait",
+    *,
+    allow_cloud_mounts: bool = False,
 ) -> bool:
     if not isinstance(item, dict) or str(item.get("Type") or "").strip() != "Folder":
         return False
     media_path = _emby_poster_storage_path(item)
-    image_names = {
-        str(filename or "").strip().lower()
-        for filename in _emby_poster_image_spec(image_mode)["alternate_filenames"]
-    }
     has_accessible_directory = False
-    candidates = _app()._emby_poster_sidecar_candidates(media_path, emby_cfg)
-    if _emby_poster_auto_local_only():
-        candidates = _emby_poster_auto_local_candidates(candidates)
+    candidates = _emby_poster_scan_candidates(
+        _app()._emby_poster_sidecar_candidates(media_path, emby_cfg),
+        allow_cloud_mounts=allow_cloud_mounts,
+    )
     for candidate in candidates:
         directory = str(candidate.get("path") or "").strip()
         if not directory or not os.path.isdir(directory):
             continue
         has_accessible_directory = True
+        is_cloud = allow_cloud_mounts and _app()._emby_poster_is_cloud_mount_path(directory)
         try:
-            for filename in os.listdir(directory):
-                if str(filename or "").strip().lower() not in image_names:
-                    continue
+            for filename in _emby_poster_probe_filenames(image_mode, is_cloud=is_cloud):
                 if os.path.isfile(os.path.join(directory, filename)):
                     return True
         except Exception:
@@ -270,8 +276,18 @@ def _emby_folder_has_image_file(
     )
 
 
-def _emby_folder_has_poster_file(item: Optional[dict], emby_cfg: Optional[dict] = None) -> bool:
-    return _emby_folder_has_image_file(item, emby_cfg, "portrait")
+def _emby_folder_has_poster_file(
+    item: Optional[dict],
+    emby_cfg: Optional[dict] = None,
+    *,
+    allow_cloud_mounts: bool = False,
+) -> bool:
+    return _emby_folder_has_image_file(
+        item,
+        emby_cfg,
+        "portrait",
+        allow_cloud_mounts=allow_cloud_mounts,
+    )
 
 
 def _emby_fetch_poster_candidates(
@@ -329,9 +345,10 @@ def _emby_fetch_poster_candidates(
     total_count = 0
     exhausted = False
     stopped_on_result_limit = False
+    page_size = max(1, int(getattr(_app(), "EMBY_POSTER_SCAN_PAGE_SIZE", 1000) or 1000))
 
     while len(found) < wanted and scanned_count < max_scanned:
-        page_limit = min(200, max_scanned - scanned_count)
+        page_limit = min(page_size, max_scanned - scanned_count)
         params = {
             "Recursive": "true",
             "IncludeItemTypes": include_types,
@@ -348,7 +365,7 @@ def _emby_fetch_poster_candidates(
         if keyword:
             params["SearchTerm"] = keyword
 
-        ok, payload, err = _app()._emby_request_json(base_url, api_key, path, params=params, timeout=25)
+        ok, payload, err = _app()._emby_request_json(base_url, api_key, path, params=params, timeout=30)
         if not ok or not isinstance(payload, dict):
             return {}, err or "缺海报媒体查询失败"
         page_items = payload.get("Items")
@@ -387,10 +404,11 @@ def _emby_fetch_poster_candidates(
             missing_image_modes = []
             for image_spec in image_specs:
                 if raw_type == "Folder":
-                    image_exists = _emby_folder_has_image_file(
+                    image_exists = _app()._emby_folder_has_image_file(
                         raw_item,
                         emby_cfg,
                         image_spec["mode"],
+                        allow_cloud_mounts=False,
                     )
                 else:
                     image_exists = _app()._emby_item_has_image_type(
@@ -400,14 +418,16 @@ def _emby_fetch_poster_candidates(
                 if not image_exists:
                     missing_image_modes.append(image_spec["mode"])
             has_poster = not missing_image_modes
-            orientation = _emby_poster_orientation(raw_item, emby_cfg) if has_poster else ""
             if normalized_filter == "missing" and has_poster:
                 continue
-            if normalized_filter == "all" and not has_poster:
+            if normalized_filter in ("all", "portrait", "landscape") and not has_poster:
                 continue
-            if normalized_filter in ("portrait", "landscape") and (
-                not has_poster or orientation != normalized_filter
-            ):
+            orientation = (
+                _app()._emby_poster_orientation(raw_item, emby_cfg, allow_cloud_mounts=False)
+                if has_poster
+                else ""
+            )
+            if normalized_filter in ("portrait", "landscape") and orientation != normalized_filter:
                 continue
             summary = _emby_poster_item_summary(raw_item)
             summary["id"] = item_id
@@ -939,6 +959,86 @@ def _emby_poster_sidecar_candidates(media_path: str, emby_cfg: Optional[dict]) -
     return candidates
 
 
+_POSTER_MOUNTINFO_PATH = "/proc/self/mountinfo"
+_POSTER_MOUNTINFO_TTL_SECONDS = 30.0
+_POSTER_CLOUD_FS_TYPES = frozenset({
+    "cifs", "smb3", "smbfs", "nfs", "nfs4", "davfs", "webdav", "sshfs", "rclone", "9p",
+})
+_POSTER_MOUNTINFO_CACHE = {"ts": 0.0, "entries": []}
+
+
+def _decode_poster_mountinfo_field(value: str) -> str:
+    """Decode octal escapes used for paths in ``/proc/*/mountinfo``."""
+    raw = str(value or "")
+    output = bytearray()
+    index = 0
+    while index < len(raw):
+        if (
+            raw[index] == "\\"
+            and index + 3 < len(raw)
+            and re.fullmatch(r"[0-7]{3}", raw[index + 1:index + 4])
+        ):
+            output.append(int(raw[index + 1:index + 4], 8))
+            index += 4
+            continue
+        output.extend(raw[index].encode("utf-8", "surrogateescape"))
+        index += 1
+    return output.decode("utf-8", "surrogateescape")
+
+
+def _emby_poster_read_mountinfo() -> list:
+    now = time.monotonic()
+    cached_ts = float(_POSTER_MOUNTINFO_CACHE.get("ts") or 0.0)
+    if cached_ts > 0.0 and (now - cached_ts) < _POSTER_MOUNTINFO_TTL_SECONDS:
+        return list(_POSTER_MOUNTINFO_CACHE.get("entries") or [])
+    entries = []
+    try:
+        with open(_POSTER_MOUNTINFO_PATH, "r", encoding="utf-8", errors="surrogateescape") as handle:
+            for line in handle:
+                left_right = line.rstrip("\n").split(" - ", 1)
+                if len(left_right) != 2:
+                    continue
+                left_fields = left_right[0].split()
+                right_fields = left_right[1].split()
+                if len(left_fields) < 5 or not right_fields:
+                    continue
+                mountpoint = _decode_poster_mountinfo_field(left_fields[4])
+                fstype = _decode_poster_mountinfo_field(right_fields[0])
+                entries.append((os.path.normpath(mountpoint), fstype))
+    except (OSError, UnicodeError):
+        entries = []
+    _POSTER_MOUNTINFO_CACHE["ts"] = now
+    _POSTER_MOUNTINFO_CACHE["entries"] = entries
+    return list(entries)
+
+
+def _emby_poster_is_cloud_mount_path(path: str) -> bool:
+    raw = str(path or "").strip()
+    if not raw:
+        return False
+    normalized = os.path.normpath(os.path.abspath(raw))
+    parts = [part for part in normalized.replace("\\", "/").split("/") if part]
+    if parts and parts[0].lower() == "cloudnas":
+        return True
+    best_mount = ""
+    best_fstype = ""
+    for mountpoint, fstype in _app()._emby_poster_read_mountinfo():
+        mp = os.path.normpath(str(mountpoint or "").strip())
+        if not mp:
+            continue
+        matched = (
+            normalized == mp
+            or mp == os.sep
+            or normalized.startswith(mp.rstrip(os.sep) + os.sep)
+        )
+        if matched and len(mp) >= len(best_mount):
+            best_mount = mp
+            best_fstype = str(fstype or "").strip().casefold()
+    if not best_fstype:
+        return False
+    return best_fstype.startswith("fuse") or best_fstype in _POSTER_CLOUD_FS_TYPES
+
+
 def _emby_poster_auto_local_only() -> bool:
     guard = _app().ACTIVE_POSTER_GUARD.get()
     return guard is not None and getattr(guard, "mode", "auto") == "auto"
@@ -955,6 +1055,30 @@ def _emby_poster_auto_local_candidates(candidates: list) -> list:
         except (ValueError, OSError):
             continue
     return local
+
+
+def _emby_poster_scan_candidates(candidates: list, *, allow_cloud_mounts: bool = False) -> list:
+    filtered = list(candidates or [])
+    if _emby_poster_auto_local_only():
+        filtered = _emby_poster_auto_local_candidates(filtered)
+    if not allow_cloud_mounts:
+        filtered = [
+            candidate for candidate in filtered
+            if not _app()._emby_poster_is_cloud_mount_path((candidate or {}).get("path") or "")
+        ]
+    return filtered
+
+
+def _emby_poster_probe_filenames(image_mode: str = "portrait", *, is_cloud: bool = False) -> tuple:
+    base_names = _emby_poster_image_spec(image_mode)["alternate_filenames"]
+    names = list(dict.fromkeys(base_names))
+    if is_cloud:
+        return tuple(names)
+    for name in base_names:
+        for variant in (name.capitalize(), name.upper()):
+            if variant not in names:
+                names.append(variant)
+    return tuple(names)
 
 
 def _resolve_emby_poster_sidecar_directory(

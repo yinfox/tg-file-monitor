@@ -488,6 +488,7 @@ EMBY_POSTER_LANDSCAPE_WIDTH = 1920
 EMBY_POSTER_LANDSCAPE_HEIGHT = 1080
 EMBY_POSTER_SMART_CANDIDATE_COUNT = 4
 EMBY_POSTER_PREVIEW_MAX_SECONDS = 30
+EMBY_POSTER_SCAN_PAGE_SIZE = 1000
 _POSTER_VISION_SCRIPT = os.path.join(os.path.dirname(os.path.abspath(__file__)), "poster_vision.py")
 HDHIVE_OPEN_API_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_openapi_relay_state.json')
 HDHIVE_SYMEDIA_BRIDGE_RELAY_STATE_FILE = os.path.join(CONFIG_DIR, 'hdhive_symedia_relay_state.json')
@@ -2843,6 +2844,9 @@ from app.services.emby_poster_service import (
     _emby_poster_sidecar_candidates,
     _emby_poster_auto_local_only,
     _emby_poster_auto_local_candidates,
+    _emby_poster_read_mountinfo,
+    _emby_poster_is_cloud_mount_path,
+    _emby_poster_scan_candidates,
     _resolve_emby_poster_sidecar_directory,
     _emby_file_sha256,
     _find_emby_poster_sidecar,

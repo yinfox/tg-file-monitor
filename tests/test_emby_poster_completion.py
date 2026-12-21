@@ -1430,7 +1430,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertIn("切换页面后保留本次扫描和预览", body)
         self.assertIn("继续扫描剩余媒体", body)
         self.assertIn("activePosterListController.abort()", js_body)
-        self.assertIn("query.set('scan_limit', '500')", js_body)
+        self.assertIn("query.set('scan_limit', '2000')", js_body)
         self.assertIn("扫描已暂停，可先补全已找到的", js_body)
         self.assertIn("暂停生成", js_body)
         self.assertIn("继续生成预览", js_body)
