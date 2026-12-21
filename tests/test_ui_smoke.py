@@ -709,7 +709,13 @@ class UISmokeTestCase(unittest.TestCase):
             }
         ]
         fake_cfg["file_monitoring_tasks"] = [
-            {"source_dir": "/src/Don't", "target_dir": "/dst/a", "enabled": True}
+            {
+                "source_dir": "/src/Don't",
+                "destination_dir": '/dst/"a"',
+                "target_dir": "/dst/a",
+                "action": "copy",
+                "enabled": True,
+            }
         ]
         with patch("app.app.load_config", return_value=fake_cfg):
             cfg_html = self.client.get("/config").get_data(as_text=True)
@@ -719,6 +725,34 @@ class UISmokeTestCase(unittest.TestCase):
         self.assertNotIn("Don't Break <script>", cfg_html)
         self.assertIn('data-task="', fc_html)
         self.assertNotIn("data-task='", fc_html)
+
+        import json as _json
+        from html.parser import HTMLParser as _HTMLParser
+
+        class _AttrExtractor(_HTMLParser):
+            def __init__(self, attr_name):
+                super().__init__()
+                self.attr_name = attr_name
+                self.values = []
+
+            def handle_starttag(self, tag, attrs):
+                for key, value in attrs:
+                    if key == self.attr_name:
+                        self.values.append(value)
+
+        entry_parser = _AttrExtractor("data-entry")
+        entry_parser.feed(cfg_html)
+        self.assertEqual(len(entry_parser.values), 1)
+        parsed_entry = _json.loads(entry_parser.values[0])
+        self.assertEqual(parsed_entry["channel_name"], "Don't Break <script>")
+
+        task_parser = _AttrExtractor("data-task")
+        task_parser.feed(fc_html)
+        self.assertEqual(len(task_parser.values), 1)
+        parsed_task = _json.loads(task_parser.values[0])
+        self.assertEqual(parsed_task["source_dir"], "/src/Don't")
+        self.assertEqual(parsed_task["destination_dir"], '/dst/"a"')
+        self.assertEqual(parsed_task["action"], "copy")
 
     def test_responses_include_baseline_security_headers(self):
         response = self.client.get("/web-login")
