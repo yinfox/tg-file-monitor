@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.66",
+    "date": "2026-12-22",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.66",
+    "changes": [
+      "perf(file-monitor): 深度优化文件同步模块（修复黑名单/暂存泄漏/SQLite连接、scandir提速与抽离定时维护服务）"
+    ]
+  },
+  {
     "version": "0.13.65",
     "date": "2026-12-21",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.65",
