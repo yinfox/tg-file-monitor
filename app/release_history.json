@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.63",
+    "date": "2026-12-21",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.63",
+    "changes": [
+      "perf(emby): 优化海报扫描速度（跳过缺海报读图、避免网盘穿透并增大分页步长）"
+    ]
+  },
+  {
     "version": "0.13.62",
     "date": "2026-12-20",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.62",
