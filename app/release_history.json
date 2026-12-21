@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.65",
+    "date": "2026-12-21",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.65",
+    "changes": [
+      "fix(webui): 修复文件同步与 Telegram 配置中心点击编辑报错（tojson 属性双引号转义）"
+    ]
+  },
+  {
     "version": "0.13.63",
     "date": "2026-12-21",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.63",
