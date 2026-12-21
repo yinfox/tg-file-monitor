@@ -6,16 +6,9 @@ re-exports in ``file_monitor.py``.
 
 from __future__ import annotations
 
-import errno
-import hashlib
-import json
 import os
 import re
-import shutil
-import stat as _stat_mod
 import sys
-import threading
-import uuid
 
 
 def _fm():
@@ -124,29 +117,28 @@ def _organize_directory_filenames(directory_path, sync_rename_rules, handle_dupl
     renamed = {}
     if not os.path.isdir(directory_path):
         return renamed
-    task = {"sync_rename_rules": sync_rename_rules}
+    rules = list(sync_rename_rules or [])
+    task = {"sync_rename_rules": rules}
+    uses_sequence = any(
+        "{n}" in (str(rule.get("replacement", "")) if isinstance(rule, dict) else str(rule))
+        for rule in rules
+    )
+    sequence_patterns = []
+    if uses_sequence:
+        for rule in rules:
+            raw_pattern = rule.get("pattern", "") if isinstance(rule, dict) else str(rule).split("=>", 1)[0]
+            try:
+                sequence_patterns.append(re.compile(str(raw_pattern)))
+            except re.error:
+                continue
     for root, _dirs, files in os.walk(directory_path):
         ordered_files = sorted(files, key=lambda value: value.casefold())
         sequence = 0
         for current_name in ordered_files:
             source_path = os.path.join(root, current_name)
             original_name = (original_names or {}).get(source_path, current_name)
-            uses_sequence = any(
-                "{n}" in (str(rule.get("replacement", "")) if isinstance(rule, dict) else str(rule))
-                for rule in (sync_rename_rules or [])
-            )
-            if uses_sequence:
-                matched = False
-                for rule in sync_rename_rules or []:
-                    pattern = rule.get("pattern", "") if isinstance(rule, dict) else str(rule).split("=>", 1)[0]
-                    try:
-                        if re.search(str(pattern), original_name):
-                            matched = True
-                            break
-                    except re.error:
-                        continue
-                if matched:
-                    sequence += 1
+            if uses_sequence and any(pattern.search(original_name) for pattern in sequence_patterns):
+                sequence += 1
             organized_name = _fm()._organized_filename(
                 original_name, task, sequence_number=sequence if sequence else None
             )
@@ -180,6 +172,297 @@ def _file_meets_sync_size(filepath, task):
         return minimum <= 0 or os.path.getsize(filepath) >= minimum
     except (OSError, TypeError, ValueError):
         return True
+
+
+def _cleanup_remote_source_folder_if_empty(
+    source_client_115,
+    source_folder_id,
+    task,
+    *,
+    retries=1,
+    retry_delay=2,
+):
+    """Delete a remote 115 source folder once no task-eligible entries remain."""
+    extensions = _fm()._normalize_extension_whitelist(
+        task.get("extension_whitelist", task.get("allowed_extensions", []))
+    )
+    filter_mode = task.get("extension_filter_mode", "whitelist")
+    suffixes, is_blacklist = _fm()._compile_extension_filter(extensions, filter_mode)
+    try:
+        min_size = int(task.get("sync_min_file_size_bytes") or 0)
+    except (TypeError, ValueError):
+        min_size = 0
+    attempts = max(1, int(retries or 1))
+    for attempt in range(attempts):
+        listed = source_client_115.list_folder_items(source_folder_id, limit=1150)
+        pending_items = []
+        for item in listed.get("items") or []:
+            if item.get("is_dir"):
+                pending_items.append(item)
+                continue
+            item_name = str(item.get("name") or "")
+            if _fm()._is_incomplete_download_name(item_name):
+                continue
+            if suffixes and not _fm()._name_passes_compiled_filter(item_name, suffixes, is_blacklist):
+                continue
+            try:
+                if int(item.get("size") or 0) < min_size:
+                    continue
+            except (TypeError, ValueError):
+                pass
+            pending_items.append(item)
+        if listed.get("success") and not pending_items:
+            folder_result = source_client_115.delete_items([source_folder_id])
+            if folder_result.get("success"):
+                return True
+        if attempt < attempts - 1:
+            _fm().time.sleep(retry_delay)
+    return False
+
+
+def _collect_cross_account_source_metadata(source_client_115, source_cid, filepath, filename):
+    """Walk a cross-account 115 source folder and index entries by path and name.
+
+    Returns ``(stale_remote, meta_by_path, meta_by_name)``.
+    """
+    meta_by_path = {}
+    meta_by_name = {}
+    source_root = source_client_115.list_folder_items(source_cid, limit=1150)
+    source_folder = next(
+        (
+            item for item in source_root.get("items") or []
+            if item.get("is_dir")
+            and _fm()._remote_name_key(item.get("name")) == _fm()._remote_name_key(os.path.basename(filepath))
+        ),
+        None,
+    )
+
+    def collect_source_metadata(folder_id, prefix=""):
+        listed = source_client_115.list_folder_items(folder_id, limit=1150)
+        if not listed.get("success"):
+            return False
+        for item in listed.get("items") or []:
+            item_name = str(item.get("name") or "")
+            rel_item = os.path.join(prefix, item_name) if prefix else item_name
+            if item.get("is_dir"):
+                if not collect_source_metadata(item.get("id"), rel_item):
+                    return False
+            else:
+                norm_rel = os.path.normpath(rel_item)
+                meta_by_path[norm_rel] = item
+                meta_by_path[_fm()._remote_name_key(norm_rel)] = item
+                name_key = _fm()._remote_name_key(item_name)
+                meta_by_name.setdefault(name_key, []).append(item)
+                # CloudFS appends "(1)", "(2)", ... to duplicate names;
+                # the 115 API returns the original duplicate name. Keep a
+                # second key so size can disambiguate those entries.
+                deduped_name = re.sub(r"\(\d+\)(?=\.[^.]+$)", "", item_name)
+                deduped_key = _fm()._remote_name_key(deduped_name)
+                if deduped_key != name_key:
+                    meta_by_name.setdefault(deduped_key, []).append(item)
+        return True
+
+    if not source_folder:
+        if _fm()._remote_missing_result(source_root):
+            _fm().log_message(f"ℹ️ 源账号已不存在该目录，停止监控本地残留: {filename}")
+            return True, meta_by_path, meta_by_name
+        _fm().log_message(
+            f"⚠️ 源账号 API 未能读取目录树，改用挂载文件本地校验: {filename}",
+            level="WARNING",
+        )
+    elif not collect_source_metadata(source_folder.get("id")):
+        _fm().log_message(
+            f"⚠️ 源账号 API 未能读取完整目录树，改用挂载文件本地校验: {filename}",
+            level="WARNING",
+        )
+    return False, meta_by_path, meta_by_name
+
+
+def _resolve_cross_account_file_meta(source_file, rel_path, meta_by_path, meta_by_name):
+    norm_rel = os.path.normpath(rel_path)
+    source_meta = meta_by_path.get(norm_rel) or meta_by_path.get(_fm()._remote_name_key(norm_rel))
+    local_size = os.path.getsize(source_file)
+    local_basename = os.path.basename(source_file)
+    name_key = _fm()._remote_name_key(local_basename)
+    candidates = meta_by_name.get(name_key) or []
+    if not candidates:
+        deduped_local = re.sub(r"\(\d+\)(?=\.[^.]+$)", "", local_basename)
+        candidates = meta_by_name.get(_fm()._remote_name_key(deduped_local)) or []
+    # Prefer the metadata whose remote size matches the mounted file.
+    # This resolves duplicate API names such as G1103.mp4 / G1103(1).mp4 deterministically.
+    size_match = next(
+        (item for item in candidates if str(item.get("size") or "") == str(local_size)),
+        None,
+    )
+    return size_match or source_meta
+
+
+def _process_single_file_directory_second_transfer(
+    filepath,
+    filename,
+    only_file,
+    destination_dir,
+    action_type,
+    handle_duplicate,
+    task,
+    client_115,
+    target_cid,
+    extension_whitelist,
+    source_client_115,
+    source_cid,
+):
+    flat_name = _fm()._single_file_flatten_name(filepath, only_file, task)
+    _fm().log_message(f"📁 单文件目录扁平化: {os.path.basename(only_file)} -> {flat_name}")
+    delete_source = action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False)
+    if source_client_115 and source_cid:
+        source_root = source_client_115.list_folder_items(source_cid, limit=1150)
+        source_folder = next(
+            (
+                item for item in source_root.get("items") or []
+                if item.get("is_dir")
+                and _fm()._remote_name_key(item.get("name")) == _fm()._remote_name_key(os.path.basename(filepath))
+            ),
+            None,
+        )
+        if not source_folder and _fm()._remote_missing_result(source_root):
+            _fm().log_message(f"ℹ️ 源账号已不存在该目录，停止监控本地残留: {filename}")
+            return {"success": True, "stale_remote": True, "failed": 0}
+        source_items = (
+            source_client_115.list_folder_items(source_folder["id"], limit=1150)
+            if source_folder
+            else {"items": []}
+        )
+        source_meta = next(
+            (
+                item for item in source_items.get("items") or []
+                if not item.get("is_dir")
+                and _fm()._remote_name_key(item.get("name")) == _fm()._remote_name_key(os.path.basename(only_file))
+            ),
+            None,
+        )
+        if not source_meta or not source_meta.get("sha1") or not source_meta.get("size"):
+            _fm().log_message(
+                f"⚠️ 源账号 API 未找到完整文件元数据，改用挂载文件本地校验: {filename}",
+                level="WARNING",
+            )
+            fallback_sha1 = _fm().compute_sha1(only_file)
+            if not fallback_sha1:
+                _fm().log_message(
+                    f"⏳ 源文件暂不可读（SHA1 计算失败），保留源文件等待重试: {filename}",
+                    level="WARNING",
+                )
+                return {"success": False, "failed": 1, "retry_after": _fm().time.monotonic() + 60}
+            check = client_115.check_file_exists(
+                fallback_sha1, os.path.getsize(only_file), flat_name,
+                target=f"U_1_{target_cid}", file_path=only_file,
+            )
+            if _fm()._complete_second_transfer_hit(
+                check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}",
+                notify_path=os.path.join(destination_dir, flat_name),
+            ):
+                if delete_source:
+                    os.remove(only_file)
+                _fm()._cleanup_completed_source_subdir(filepath, task, True)
+                return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
+            _fm().log_message(f"⚠️ 挂载文件本地校验未命中，保留源文件: {filename}", level="ERROR")
+            return {"success": False, "failed": 1, "retry_after": _fm().time.monotonic() + 60}
+        check = client_115.check_file_exists(
+            source_meta["sha1"], int(source_meta["size"]), flat_name,
+            target=f"U_1_{target_cid}", file_path=None,
+            range_reader=(
+                (lambda sign_check, pc=source_meta.get("pickcode"): source_client_115.read_remote_range(pc, sign_check))
+                if source_meta.get("pickcode") else None
+            ),
+        )
+        if _fm()._complete_second_transfer_hit(
+            check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}",
+            notify_path=os.path.join(destination_dir, flat_name),
+        ):
+            if delete_source:
+                deleted = source_client_115.delete_items([source_meta["id"]])
+                if deleted.get("success"):
+                    folder_deleted = _cleanup_remote_source_folder_if_empty(
+                        source_client_115,
+                        source_folder["id"],
+                        task,
+                        retries=5,
+                        retry_delay=2,
+                    )
+                    if folder_deleted:
+                        _fm().log_message(f"🗑️ 跨账号秒传完成，已删除源账号空目录: {filename}")
+                    else:
+                        _fm().log_message(f"⚠️ 源文件已删除，但源账号目录暂未清空，将由后续扫描重试: {filename}")
+                    if os.path.isdir(filepath):
+                        try:
+                            os.rmdir(filepath)
+                        except OSError:
+                            pass
+            return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
+        _fm().log_message(f"⚠️ 跨账号 API 秒传未命中，保留源文件且不回退下载: {flat_name}", level="ERROR")
+        return {"success": False, "failed": 1, "second_transfer_missed": True}
+
+    # Reuse these on the local fallback below instead of hashing the file
+    # twice; a multi-gigabyte episode would otherwise pay for it again.
+    flat_sha1 = None
+    flat_size = 0
+    try:
+        flat_sha1 = _fm().compute_sha1(only_file)
+        if not flat_sha1:
+            _fm().log_message(
+                f"⏳ 源文件暂不可读（SHA1 计算失败），保留源文件等待重试: {flat_name}",
+                level="WARNING",
+            )
+            return {"success": False, "failed": 1, "retry_after": _fm().time.monotonic() + 60}
+        flat_size = os.path.getsize(only_file)
+        check = client_115.check_file_exists(
+            flat_sha1,
+            flat_size,
+            flat_name,
+            target=f"U_1_{target_cid}",
+            file_path=only_file,
+        )
+    except Exception as exc:
+        check = {"success": False, "message": str(exc)}
+    if _fm()._complete_second_transfer_hit(
+        check,
+        only_file,
+        flat_name,
+        action_type,
+        task.get("delete_source_after_transfer", False),
+        client_115,
+        f"U_1_{target_cid}",
+        notify_path=os.path.join(destination_dir, flat_name),
+    ):
+        if os.path.isdir(filepath):
+            _fm()._remove_empty_directory_tree(filepath)
+        return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
+    if not check.get("need_upload"):
+        _fm().log_message(
+            f"⚠️ 115 秒传失败，保留源文件: {flat_name}; {_fm()._format_second_transfer_failure(check)}",
+            level="ERROR",
+        )
+        return {"success": False, "failed": 1, "retry_after": _fm().time.monotonic() + 60}
+    _fm().log_message(f"⚠️ 单文件目录秒传未命中，回退本地 {action_type}: {flat_name}")
+    flattened = _fm().perform_local_action(
+        only_file, flat_name, destination_dir, action_type, handle_duplicate,
+        # The fallback still publishes through the same 115 backend.
+        client_115=client_115,
+        file_sha1=flat_sha1,
+        file_size=flat_size,
+        target=f"U_1_{target_cid}",
+        extension_whitelist=extension_whitelist,
+        extension_filter_mode=task.get("extension_filter_mode", "whitelist"),
+        delete_source_after_transfer=task.get("delete_source_after_transfer", False),
+        sync_rename_rules=task.get("sync_rename_rules"),
+        sync_min_file_size_bytes=task.get("sync_min_file_size_bytes", 0),
+        sync_delete_small_files=bool(task.get("sync_delete_small_files", False)),
+        sync_inherit_parent_name_for_alnum_single_file=bool(
+            task.get("sync_inherit_parent_name_for_alnum_single_file", False)
+        ),
+    )
+    if flattened and os.path.isdir(filepath):
+        _fm()._remove_empty_directory_tree(filepath)
+    return {"success": bool(flattened), "local_synced": 1 if flattened else 0, "failed": 0 if flattened else 1}
 
 
 def _process_directory_with_second_transfer(
@@ -218,137 +501,20 @@ def _process_directory_with_second_transfer(
         return {"success": True, "filtered": True, "failed": 0}
     if len(files) == 1 and not (action_type == "copy" and not task.get("delete_source_after_transfer", False)):
         only_file, _rel_path = files[0]
-        flat_name = _fm()._single_file_flatten_name(filepath, only_file, task)
-        _fm().log_message(f"📁 单文件目录扁平化: {os.path.basename(only_file)} -> {flat_name}")
-        if source_client_115 and source_cid:
-            source_root = source_client_115.list_folder_items(source_cid, limit=1150)
-            source_folder = next((item for item in source_root.get("items") or [] if item.get("is_dir") and _fm()._remote_name_key(item.get("name")) == _fm()._remote_name_key(os.path.basename(filepath))), None)
-            if not source_folder and _fm()._remote_missing_result(source_root):
-                _fm().log_message(f"ℹ️ 源账号已不存在该目录，停止监控本地残留: {filename}")
-                return {"success": True, "stale_remote": True, "failed": 0}
-            source_items = source_client_115.list_folder_items(source_folder["id"], limit=1150) if source_folder else {"items": []}
-            source_meta = next((item for item in source_items.get("items") or [] if not item.get("is_dir") and _fm()._remote_name_key(item.get("name")) == _fm()._remote_name_key(os.path.basename(only_file))), None)
-            if not source_meta or not source_meta.get("sha1") or not source_meta.get("size"):
-                _fm().log_message(
-                    f"⚠️ 源账号 API 未找到完整文件元数据，改用挂载文件本地校验: {filename}",
-                    level="WARNING",
-                )
-                check = client_115.check_file_exists(
-                    _fm().compute_sha1(only_file), os.path.getsize(only_file), flat_name,
-                    target=f"U_1_{target_cid}", file_path=only_file,
-                )
-                if _fm()._complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}", notify_path=os.path.join(destination_dir, flat_name)):
-                    if action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False):
-                        os.remove(only_file)
-                    _fm()._cleanup_completed_source_subdir(filepath, task, True)
-                    return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
-                _fm().log_message(f"⚠️ 挂载文件本地校验未命中，保留源文件: {filename}", level="ERROR")
-                return {"success": False, "failed": 1, "retry_after": _fm().time.monotonic() + 60}
-            check = client_115.check_file_exists(
-                source_meta["sha1"], int(source_meta["size"]), flat_name,
-                target=f"U_1_{target_cid}", file_path=None,
-                range_reader=(
-                    (lambda sign_check, pc=source_meta.get("pickcode"): source_client_115.read_remote_range(pc, sign_check))
-                    if source_meta.get("pickcode") else None
-                ),
-            )
-            if _fm()._complete_second_transfer_hit(check, only_file, flat_name, "copy", False, client_115, f"U_1_{target_cid}", notify_path=os.path.join(destination_dir, flat_name)):
-                if action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False):
-                    deleted = source_client_115.delete_items([source_meta["id"]])
-                    if deleted.get("success"):
-                        folder_deleted = False
-                        for attempt in range(5):
-                            listed = source_client_115.list_folder_items(source_folder["id"], limit=1150)
-                            remaining_items = listed.get("items") or []
-                            extensions = _fm()._normalize_extension_whitelist(
-                                task.get("extension_whitelist", task.get("allowed_extensions", []))
-                            )
-                            filter_mode = task.get("extension_filter_mode", "whitelist")
-                            pending_items = []
-                            for item in remaining_items:
-                                if item.get("is_dir"):
-                                    pending_items.append(item)
-                                    continue
-                                item_name = str(item.get("name") or "")
-                                if _fm()._is_incomplete_download_name(item_name):
-                                    continue
-                                if extensions and not _fm()._filename_passes_extension_filter(item_name, extensions, filter_mode):
-                                    continue
-                                try:
-                                    if int(item.get("size") or 0) < int(task.get("sync_min_file_size_bytes") or 0):
-                                        continue
-                                except (TypeError, ValueError):
-                                    pass
-                                pending_items.append(item)
-                            if listed.get("success") and not pending_items:
-                                folder_result = source_client_115.delete_items([source_folder["id"]])
-                                if folder_result.get("success"):
-                                    folder_deleted = True
-                                    break
-                            if attempt < 4:
-                                _fm().time.sleep(2)
-                        if folder_deleted:
-                            _fm().log_message(f"🗑️ 跨账号秒传完成，已删除源账号空目录: {filename}")
-                        else:
-                            _fm().log_message(f"⚠️ 源文件已删除，但源账号目录暂未清空，将由后续扫描重试: {filename}")
-                        if os.path.isdir(filepath):
-                            try:
-                                os.rmdir(filepath)
-                            except OSError:
-                                pass
-                return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
-            _fm().log_message(f"⚠️ 跨账号 API 秒传未命中，保留源文件且不回退下载: {flat_name}", level="ERROR")
-            return {"success": False, "failed": 1, "second_transfer_missed": True}
-        # Reuse these on the local fallback below instead of hashing the file
-        # twice; a multi-gigabyte episode would otherwise pay for it again.
-        flat_sha1 = None
-        flat_size = 0
-        try:
-            flat_sha1 = _fm().compute_sha1(only_file)
-            flat_size = os.path.getsize(only_file)
-            check = client_115.check_file_exists(
-                flat_sha1,
-                flat_size,
-                flat_name,
-                target=f"U_1_{target_cid}",
-                file_path=only_file,
-            )
-        except Exception as exc:
-            check = {"success": False, "message": str(exc)}
-        if _fm()._complete_second_transfer_hit(
-            check,
+        return _process_single_file_directory_second_transfer(
+            filepath,
+            filename,
             only_file,
-            flat_name,
+            destination_dir,
             action_type,
-            task.get("delete_source_after_transfer", False),
+            handle_duplicate,
+            task,
             client_115,
-            f"U_1_{target_cid}",
-            notify_path=os.path.join(destination_dir, flat_name),
-        ):
-            if os.path.isdir(filepath):
-                _fm()._remove_empty_directory_tree(filepath)
-            return {"success": True, "second_transferred": 1, "local_synced": 0, "failed": 0}
-        if not check.get("need_upload"):
-            _fm().log_message(f"⚠️ 115 秒传失败，保留源文件: {flat_name}; {_fm()._format_second_transfer_failure(check)}", level="ERROR")
-            return {"success": False, "failed": 1, "retry_after": _fm().time.monotonic() + 60}
-        _fm().log_message(f"⚠️ 单文件目录秒传未命中，回退本地 {action_type}: {flat_name}")
-        flattened = _fm().perform_local_action(
-            only_file, flat_name, destination_dir, action_type, handle_duplicate,
-            # The fallback still publishes through the same 115 backend.  It
-            # used to omit the client, so CloudFS targets died with a misleading
-            # "115 client not configured" error and the item failed every round
-            # (same SHA1 keep failing with "目标路径: 未定义").
-            client_115=client_115,
-            file_sha1=flat_sha1,
-            file_size=flat_size,
-            target=f"U_1_{target_cid}",
-            extension_whitelist=extension_whitelist,
-            delete_source_after_transfer=task.get("delete_source_after_transfer", False),
-            sync_rename_rules=task.get("sync_rename_rules"),
+            target_cid,
+            extension_whitelist,
+            source_client_115,
+            source_cid,
         )
-        if flattened and os.path.isdir(filepath):
-            _fm()._remove_empty_directory_tree(filepath)
-        return {"success": bool(flattened), "local_synced": 1 if flattened else 0, "failed": 0 if flattened else 1}
 
     ensure_folder = getattr(client_115, "ensure_folder_path", None)
     if not callable(ensure_folder):
@@ -365,58 +531,20 @@ def _process_directory_with_second_transfer(
         return {"success": False, "failed": len(files), "retry_after": _fm().time.monotonic() + 60}
 
     source_meta_by_path = {}
+    source_meta_by_name = {}
     cross_account = bool(source_client_115 and source_cid) and (
         task.get("source_115_account", "primary") != task.get("target_115_account", "primary")
     )
     if cross_account:
-        source_root = source_client_115.list_folder_items(source_cid, limit=1150)
-        source_folder = next(
-            (
-                item for item in source_root.get("items") or []
-                if item.get("is_dir")
-                and _fm()._remote_name_key(item.get("name")) == _fm()._remote_name_key(os.path.basename(filepath))
-            ),
-            None,
+        stale_remote, source_meta_by_path, source_meta_by_name = _collect_cross_account_source_metadata(
+            source_client_115,
+            source_cid,
+            filepath,
+            filename,
         )
-        source_meta_by_name = {}
+        if stale_remote:
+            return {"success": True, "stale_remote": True, "failed": 0}
 
-        def collect_source_metadata(folder_id, prefix=""):
-            listed = source_client_115.list_folder_items(folder_id, limit=1150)
-            if not listed.get("success"):
-                return False
-            for item in listed.get("items") or []:
-                item_name = str(item.get("name") or "")
-                rel_item = os.path.join(prefix, item_name) if prefix else item_name
-                if item.get("is_dir"):
-                    if not collect_source_metadata(item.get("id"), rel_item):
-                        return False
-                else:
-                    source_meta_by_path[os.path.normpath(rel_item)] = item
-                    source_meta_by_path[_fm()._remote_name_key(os.path.normpath(rel_item))] = item
-                    name_key = _fm()._remote_name_key(item_name)
-                    source_meta_by_name.setdefault(name_key, []).append(item)
-                    # CloudFS appends "(1)", "(2)", ... to duplicate names;
-                    # the 115 API returns the original duplicate name. Keep a
-                    # second key so size can disambiguate those entries.
-                    deduped_name = re.sub(r"\(\d+\)(?=\.[^.]+$)", "", item_name)
-                    deduped_key = _fm()._remote_name_key(deduped_name)
-                    if deduped_key != name_key:
-                        source_meta_by_name.setdefault(deduped_key, []).append(item)
-            return True
-
-        if not source_folder:
-            if _fm()._remote_missing_result(source_root):
-                _fm().log_message(f"ℹ️ 源账号已不存在该目录，停止监控本地残留: {filename}")
-                return {"success": True, "stale_remote": True, "failed": 0}
-            _fm().log_message(
-                f"⚠️ 源账号 API 未能读取目录树，改用挂载文件本地校验: {filename}",
-                level="WARNING",
-            )
-        elif not collect_source_metadata(source_folder.get("id")):
-            _fm().log_message(
-                f"⚠️ 源账号 API 未能读取完整目录树，改用挂载文件本地校验: {filename}",
-                level="WARNING",
-            )
     local_root = os.path.join(destination_dir, filename)
     transferred = 0
     local_synced = 0
@@ -454,47 +582,40 @@ def _process_directory_with_second_transfer(
         folder_result = ensure_folder(str(target_cid), parent_parts)
         if not folder_result.get("success") or not folder_result.get("cid"):
             failed += 1
-            _fm().log_message(f"⚠️ 115 子目录不可用，保留源文件并等待重试: {rel_path}; "
-                        f"{folder_result.get('message') or folder_result.get('error')}", level="ERROR")
+            _fm().log_message(
+                f"⚠️ 115 子目录不可用，保留源文件并等待重试: {rel_path}; "
+                f"{folder_result.get('message') or folder_result.get('error')}",
+                level="ERROR",
+            )
             continue
         remote_cid = str(folder_result["cid"])
 
-        if extension_whitelist and not _fm()._filename_passes_extension_filter(
-            source_basename, extension_whitelist, task.get("extension_filter_mode", "whitelist")
-        ):
-            _fm().log_message(f"⏭️ 115 目录秒传跳过非白名单文件: {source_basename}")
-            continue
         if basename != source_basename:
             _fm().log_message(f"✏️ 115 目录同步重命名: {source_basename} -> {basename}")
         check = {}
         file_sha1 = None
+        source_meta = None
         if remote_cid:
             try:
-                source_meta = (source_meta_by_path.get(os.path.normpath(rel_path)) or
-                               source_meta_by_path.get(_fm()._remote_name_key(os.path.normpath(rel_path)))) if cross_account else None
                 if cross_account:
-                    local_size = os.path.getsize(source_file)
-                    local_basename = os.path.basename(source_file)
-                    name_key = _fm()._remote_name_key(local_basename)
-                    candidates = source_meta_by_name.get(name_key) or []
-                    if not candidates:
-                        deduped_local = re.sub(r"\(\d+\)(?=\.[^.]+$)", "", local_basename)
-                        candidates = source_meta_by_name.get(_fm()._remote_name_key(deduped_local)) or []
-                    # Prefer the metadata whose remote size matches the
-                    # mounted file. This resolves duplicate API names such as
-                    # G1103.mp4 / G1103(1).mp4 deterministically.
-                    size_match = next(
-                        (item for item in candidates if str(item.get("size") or "") == str(local_size)),
-                        None,
+                    source_meta = _resolve_cross_account_file_meta(
+                        source_file,
+                        rel_path,
+                        source_meta_by_path,
+                        source_meta_by_name,
                     )
-                    if size_match:
-                        source_meta = size_match
                 if cross_account and (
                     not source_meta or not source_meta.get("sha1") or not source_meta.get("size") or not source_meta.get("id")
                 ):
                     _fm().log_message(f"⚠️ 源账号 API 未找到完整文件元数据，改用挂载文件本地校验: {rel_path}", level="WARNING")
+                    fallback_sha1 = _fm().compute_sha1(source_file)
+                    if not fallback_sha1:
+                        failed += 1
+                        _fm().log_message(f"⏳ 源文件暂不可读（SHA1 计算失败），保留源文件等待重试: {rel_path}", level="WARNING")
+                        continue
+                    file_sha1 = fallback_sha1
                     check = client_115.check_file_exists(
-                        _fm().compute_sha1(source_file), os.path.getsize(source_file), basename,
+                        fallback_sha1, os.path.getsize(source_file), basename,
                         target=f"U_1_{remote_cid}", file_path=source_file,
                     )
                 else:
@@ -510,15 +631,18 @@ def _process_directory_with_second_transfer(
                             failed += 1
                             _fm().log_message(f"⏳ 校验期间源文件发生变化，等待稳定后重试: {rel_path}")
                             continue
-                    # Hashing a NAS file can take minutes. A downstream organizer
-                    # may remove empty target directories during that time.
-                    folder_result = ensure_folder(str(target_cid), parent_parts)
-                    if not folder_result.get("success") or not folder_result.get("cid"):
-                        failed += 1
-                        _fm().log_message(f"⚠️ 校验后无法重新定位 115 目录: {rel_path}; "
-                                    f"{folder_result.get('message') or folder_result.get('error')}", level="ERROR")
-                        continue
-                    remote_cid = str(folder_result["cid"])
+                        # Hashing a NAS file can take minutes. A downstream organizer
+                        # may remove empty target directories during that time.
+                        folder_result = ensure_folder(str(target_cid), parent_parts)
+                        if not folder_result.get("success") or not folder_result.get("cid"):
+                            failed += 1
+                            _fm().log_message(
+                                f"⚠️ 校验后无法重新定位 115 目录: {rel_path}; "
+                                f"{folder_result.get('message') or folder_result.get('error')}",
+                                level="ERROR",
+                            )
+                            continue
+                        remote_cid = str(folder_result["cid"])
                     check = client_115.check_file_exists(
                         file_sha1,
                         int(source_meta["size"]) if cross_account else os.path.getsize(source_file),
@@ -533,9 +657,25 @@ def _process_directory_with_second_transfer(
                 folder_result = ensure_folder(str(target_cid), parent_parts)
                 if folder_result.get("success") and folder_result.get("cid"):
                     remote_cid = str(folder_result["cid"])
+                    retry_sha1 = file_sha1 or _fm().compute_sha1(source_file)
+                    if not retry_sha1:
+                        failed += 1
+                        _fm().log_message(
+                            f"⏳ 源文件暂不可读（SHA1 计算失败），保留源文件等待重试: {rel_path}",
+                            level="WARNING",
+                        )
+                        continue
+                    retry_size = (
+                        int(source_meta["size"])
+                        if (cross_account and isinstance(source_meta, dict) and source_meta.get("size"))
+                        else os.path.getsize(source_file)
+                    )
                     check = client_115.check_file_exists(
-                        file_sha1 or _fm().compute_sha1(source_file), os.path.getsize(source_file), basename,
-                        target=f"U_1_{remote_cid}", file_path=source_file,
+                        retry_sha1,
+                        retry_size,
+                        basename,
+                        target=f"U_1_{remote_cid}",
+                        file_path=source_file,
                     )
 
         if remote_cid and _fm()._complete_second_transfer_hit(
@@ -575,8 +715,14 @@ def _process_directory_with_second_transfer(
                             pass
             transferred += 1
             if receipt_enabled:
-                _fm()._sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid,
-                                   save=True, expected=source_fingerprint)
+                _fm()._sync_copy_receipt(
+                    source_file,
+                    os.path.join(local_dir, basename),
+                    task,
+                    target_cid,
+                    save=True,
+                    expected=source_fingerprint,
+                )
             continue
 
         check_message = str(check.get("message") or check.get("error") or "")
@@ -585,10 +731,6 @@ def _process_directory_with_second_transfer(
             for marker in ("目录不存在", "upload_init", "初始化上传", "源账号 api", "metadata", "sign_check", "二次校验")
         ) or bool(check.get("source_metadata_missing"))
         if cross_account:
-            # A cross-account source cannot be copied through the mounted
-            # CloudFS path. If the target probe did not confirm a remote
-            # receive, retain the source and retry the 115 API later; falling
-            # through to perform_local_action only creates Errno 131 loops.
             failed += 1
             _fm().log_message(
                 f"⚠️ 115 秒传链路失败，跳过 CloudFS 跨挂载回退并保留源文件: {source_basename}"
@@ -609,9 +751,6 @@ def _process_directory_with_second_transfer(
         local_dir = os.path.join(local_root, rel_dir) if rel_dir else local_root
         os.makedirs(local_dir, exist_ok=True)
         if _fm().perform_local_action(
-            # A confirmed 115/API failure must be retried through 115. Falling
-            # back to a cross-mount CloudFS move produces Errno 131 and hides
-            # the real failure while repeatedly creating partial files.
             source_file,
             basename,
             local_dir,
@@ -625,12 +764,19 @@ def _process_directory_with_second_transfer(
             check_interval=task.get("mid_copy_check_interval", 30),
             chunk_size=task.get("mid_copy_chunk_size", 8 * 1024 * 1024),
             extension_whitelist=extension_whitelist,
+            extension_filter_mode=task.get("extension_filter_mode", "whitelist"),
             delete_source_after_transfer=task.get("delete_source_after_transfer", False),
         ):
             local_synced += 1
             if receipt_enabled:
-                _fm()._sync_copy_receipt(source_file, os.path.join(local_dir, basename), task, target_cid,
-                                   save=True, expected=source_fingerprint)
+                _fm()._sync_copy_receipt(
+                    source_file,
+                    os.path.join(local_dir, basename),
+                    task,
+                    target_cid,
+                    save=True,
+                    expected=source_fingerprint,
+                )
         else:
             failed += 1
 
@@ -640,7 +786,7 @@ def _process_directory_with_second_transfer(
         all_files_processed
         and source_client_115
         and source_cid
-        and (action_type in ("move", "copy_and_delete") or task.get("delete_source_after_transfer", False))
+        and delete_source
     ):
         try:
             source_root = source_client_115.list_folder_items(source_cid, limit=1150)
@@ -652,35 +798,16 @@ def _process_directory_with_second_transfer(
                 ),
                 None,
             )
-            if source_folder:
-                remaining = source_client_115.list_folder_items(source_folder["id"], limit=1150)
-                extensions = _fm()._normalize_extension_whitelist(task.get("extension_whitelist", task.get("allowed_extensions", [])))
-                pending = []
-                for item in remaining.get("items") or []:
-                    if item.get("is_dir"):
-                        pending.append(item)
-                        continue
-                    name = str(item.get("name") or "")
-                    if _fm()._is_incomplete_download_name(name):
-                        continue
-                    if extensions and not _fm()._filename_passes_extension_filter(name, extensions, task.get("extension_filter_mode", "whitelist")):
-                        continue
-                    if int(item.get("size") or 0) < int(task.get("sync_min_file_size_bytes") or 0):
-                        continue
-                    pending.append(item)
-                if remaining.get("success") and not pending:
-                    deleted = source_client_115.delete_items([source_folder["id"]])
-                    if deleted.get("success"):
-                        _fm().log_message(f"🗑️ 跨账号目录整理完成，已删除源账号目录: {filename}")
+            if source_folder and _cleanup_remote_source_folder_if_empty(
+                source_client_115,
+                source_folder["id"],
+                task,
+                retries=1,
+            ):
+                _fm().log_message(f"🗑️ 跨账号目录整理完成，已删除源账号目录: {filename}")
         except Exception as exc:
             _fm().log_message(f"⚠️ 删除源账号目录失败，保留目录: {filename}: {exc}", level="ERROR")
-    # root_result currently refers to the task's configured target_cid. It is
-    # never owned by this transfer and must never be deleted as empty: a FUSE
-    # write may still be queued and therefore absent from the remote listing.
     if all_files_processed and task.get("sync_remove_empty_subdirs", False) and os.path.isdir(filepath):
-        # Source cleanup is best-effort after every eligible file has already
-        # been confirmed on the target. A transient FUSE/115 delete error
-        # must not turn a completed transfer into a retrying failed task.
         _fm()._cleanup_completed_source_subdir(filepath, task, True)
     elif delete_source and all_files_processed:
         _fm()._remove_empty_directory_tree(filepath)

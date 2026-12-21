@@ -33,6 +33,16 @@ function appendListButton(container, label, iconClass, onClick, isActive = false
     return item;
 }
 
+async function readJsonResponse(response) {
+    const text = await response.text();
+    if (!text) return {};
+    try {
+        return JSON.parse(text);
+    } catch (_error) {
+        return { error: `服务器返回非 JSON 响应（HTTP ${response.status}）` };
+    }
+}
+
 function showTreeAlert(container, message) {
     container.innerHTML = '';
     const alertBox = document.createElement('div');
@@ -60,7 +70,7 @@ async function load115Directory(cid, name) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ account: browser115Account, cid })
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response);
         if (!response.ok) {
             showTreeAlert(tree, data.error || '目录读取失败');
             return;
@@ -110,7 +120,7 @@ async function loadDirectory(path) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path })
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response);
         if (!dirTree) return;
         if (!response.ok) {
             showTreeAlert(dirTree, data.error || '加载目录失败');
@@ -408,7 +418,10 @@ document.addEventListener('DOMContentLoaded', function () {
                 return;
             }
             const targetInput = document.getElementById(currentInputId);
-            if (targetInput) targetInput.value = selectedDirectory;
+            if (targetInput) {
+                targetInput.value = selectedDirectory;
+                targetInput.dispatchEvent(new Event('input', { bubbles: true }));
+            }
             if (dirBrowserModalInstance) dirBrowserModalInstance.hide();
         });
     }

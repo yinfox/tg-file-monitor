@@ -73,7 +73,10 @@ def _build_file_config_view(app_mod, config: dict, download_risk_stats: dict | N
             enabled_count += 1
         else:
             paused_count += 1
-        if task.get("enable_second_transfer", True):
+        is_recursive = bool(
+            task.get("recursive_file_sync") or task.get("incremental_directory_sync")
+        )
+        if task.get("enable_second_transfer", True) and not is_recursive:
             second_transfer_count += 1
         if task.get("action") in ("move", "copy_and_delete"):
             move_like_count += 1
@@ -331,12 +334,13 @@ def _handle_file_config_add_or_update_task(app_mod, config: dict):
                 if isinstance(task, dict)
             ):
                 flash(f"源目录 '{source_dir}' + 目标目录 + 动作完全相同的任务已存在。", "warning")
-            else:
-                tasks.append({**base_task, "enabled": True})
-                app_mod.save_config(config)
-                flash("文件监控任务添加成功！", "success")
+                return redirect(url_for("manage_file_config"))
+            tasks.append({**base_task, "enabled": True})
+            app_mod.save_config(config)
+            flash("文件监控任务添加成功！", "success")
     except ValueError:
         flash("稳定时间、目录稳定时间、检测间隔和块大小必须是整数，且大于等于 1。", "error")
+        return redirect(url_for("manage_file_config"))
     return None
 
 
@@ -358,11 +362,13 @@ def register_ops_routes(flask_app, app_mod) -> None:
         download_risk_stats = app_mod.load_download_risk_stats()
         if request.method == "POST":
             action = request.form.get("action")
+            changed = False
             if action == "update_global":
-                app_mod._update_file_global_settings_from_request(config)
+                changed = app_mod._update_file_global_settings_from_request(config) is not False
             else:
                 flash("未知的文件同步全局操作。", "warning")
-            app_mod._restart_file_monitor_after_config_change(config)
+            if changed:
+                app_mod._restart_file_monitor_after_config_change(config)
             return redirect(url_for("file_global_config"))
         file_view = _build_file_config_view(app_mod, config, download_risk_stats)
         return render_template(
@@ -379,6 +385,7 @@ def register_ops_routes(flask_app, app_mod) -> None:
         download_risk_stats = app_mod.load_download_risk_stats()
         if request.method == "POST":
             action = request.form.get("action")
+            changed = False
             if action == "cleanup_task_empty_dirs":
                 return _handle_file_config_cleanup_empty_dirs(app_mod, config)
             if action == "toggle_task":
@@ -387,6 +394,7 @@ def register_ops_routes(flask_app, app_mod) -> None:
                 resp = _handle_file_config_add_or_update_task(app_mod, config)
                 if resp is not None:
                     return resp
+                changed = True
             elif action == "delete":
                 source_dir_to_delete = (request.form.get("source_dir") or "").strip()
                 destination_to_delete = (request.form.get("destination_dir") or "").strip()
@@ -403,6 +411,7 @@ def register_ops_routes(flask_app, app_mod) -> None:
                         tasks.pop(idx)
                         app_mod.save_config(config)
                         flash("文件监控任务删除成功！", "success")
+                        changed = True
                     else:
                         flash("未找到要删除的文件监控任务。", "warning")
                 else:
@@ -420,18 +429,22 @@ def register_ops_routes(flask_app, app_mod) -> None:
                     if len(config["file_monitoring_tasks"]) < before:
                         app_mod.save_config(config)
                         flash("文件监控任务删除成功！", "success")
+                        changed = True
                     else:
                         flash("未找到要删除的文件监控任务。", "warning")
             elif action == "update_global":
-                app_mod._update_file_global_settings_from_request(config)
+                changed = app_mod._update_file_global_settings_from_request(config) is not False
             elif action == "update_115":
                 apply_115_form(app_mod, config)
+                changed = True
             elif action == "update_guangya":
                 apply_guangya_form(app_mod, config, restart_bot_if_running=False)
+                changed = True
             elif action == "update_download_risk_control":
-                apply_download_risk_control_form(app_mod, config)
+                changed = apply_download_risk_control_form(app_mod, config) is not False
 
-            app_mod._restart_file_monitor_after_config_change(config)
+            if changed:
+                app_mod._restart_file_monitor_after_config_change(config)
             return redirect(url_for("manage_file_config"))
 
         file_view = _build_file_config_view(app_mod, config, download_risk_stats)

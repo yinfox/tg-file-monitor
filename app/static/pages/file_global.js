@@ -5,6 +5,16 @@ let currentInputId = '';
 let selectedDirectory = '';
 let dirBrowserModalInstance;
 
+async function readJsonResponse(response) {
+    const text = await response.text();
+    if (!text) return {};
+    try {
+        return JSON.parse(text);
+    } catch (_error) {
+        return { error: `服务器返回非 JSON 响应（HTTP ${response.status}）` };
+    }
+}
+
 function appendDirectoryItem(label, iconClass, onClick) {
     const item = document.createElement('button');
     item.type = 'button';
@@ -40,7 +50,7 @@ async function loadDirectory(path) {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({ path })
         });
-        const data = await response.json();
+        const data = await readJsonResponse(response);
 
         if (!dirTree) return;
         if (!response.ok) {

@@ -3561,8 +3561,10 @@ def _update_file_global_settings_from_request(config):
             f"浏览与追踪设置已更新！并行同步: {file_monitor_max_workers}；本地复制并行: {file_monitor_local_workers}；RAR 解压: {file_monitor_rar_max_workers}；媒体追踪日志: {'[开启]' if trace_media_detection else '[关闭]'}",
             "success"
         )
+        return True
     else:
         flash("无效的目录路径。", "error")
+        return False
 
 
 def _restart_file_monitor_after_config_change(config):

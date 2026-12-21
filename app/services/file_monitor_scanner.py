@@ -6,16 +6,10 @@ re-exports in ``file_monitor.py``.
 
 from __future__ import annotations
 
-import errno
-import hashlib
-import json
 import os
 import re
-import shutil
 import stat as _stat_mod
 import sys
-import threading
-import uuid
 
 
 def _fm():
@@ -65,29 +59,77 @@ def _is_incomplete_download_name(filename):
     return bool(_fm()._INCOMPLETE_DOWNLOAD_RE.search(str(filename or "")))
 
 
+def _scandir_sorted(directory_path):
+    """Yield (dirs, files) sorted by name using a single os.scandir pass.
+
+    Filters out dot-prefixed subdirectories so traversal order and hidden-dir
+    pruning match ``os.walk`` with ``dirs[:] = sorted(d for d in dirs if not d.startswith('.'))``.
+    """
+    dirs = []
+    files = []
+    with os.scandir(directory_path) as iterator:
+        for entry in iterator:
+            try:
+                if entry.is_dir(follow_symlinks=False):
+                    if not entry.name.startswith("."):
+                        dirs.append(entry)
+                else:
+                    files.append(entry)
+            except OSError:
+                continue
+    dirs.sort(key=lambda item: item.name)
+    files.sort(key=lambda item: item.name)
+    return dirs, files
+
+
+def _compile_extension_filter(extension_whitelist, filter_mode="whitelist"):
+    normalized = _fm()._normalize_extension_whitelist(extension_whitelist)
+    suffixes = tuple(f".{ext}" for ext in normalized)
+    is_blacklist = str(filter_mode or "whitelist").lower() == "blacklist"
+    return suffixes, is_blacklist
+
+
+def _name_passes_compiled_filter(filename, suffixes, is_blacklist):
+    if not suffixes:
+        return True
+    matched = str(filename or "").lower().endswith(suffixes)
+    return not matched if is_blacklist else matched
+
+
 def _directory_has_incomplete_download(directory_path):
     """Return whether a directory still contains a downloader temp/lock file."""
+    stack = [directory_path]
     try:
-        for root, _dirs, files in os.walk(directory_path):
-            for name in files:
-                if not _fm()._is_incomplete_download_name(name):
-                    continue
-                # Orphaned yt-dlp fragment from an attempt that later
-                # completed: delete it instead of blocking the sync.
-                if _fm()._remove_orphan_fragment_file(root, name):
-                    continue
-                # Huangguo creates a directory lock before fetching a video.
-                # Do not let a lock left by a crashed process block a folder
-                # forever; normal yt-dlp temp files remain protected until
-                # explicitly removed by the downloader.
-                if name == ".huangguo-downloading.part":
+        while stack:
+            current = stack.pop()
+            with os.scandir(current) as iterator:
+                for entry in iterator:
+                    name = entry.name
                     try:
-                        if _fm().time.time() - os.path.getmtime(os.path.join(root, name)) > 24 * 3600:
-                            os.remove(os.path.join(root, name))
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
                             continue
                     except OSError:
                         return True
-                return True
+                    if not _fm()._is_incomplete_download_name(name):
+                        continue
+                    # Orphaned yt-dlp fragment from an attempt that later
+                    # completed: delete it instead of blocking the sync.
+                    if _fm()._remove_orphan_fragment_file(current, name):
+                        continue
+                    # Huangguo creates a directory lock before fetching a video.
+                    # Do not let a lock left by a crashed process block a folder
+                    # forever; normal yt-dlp temp files remain protected until
+                    # explicitly removed by the downloader.
+                    if name == ".huangguo-downloading.part":
+                        try:
+                            st = entry.stat(follow_symlinks=False)
+                            if _fm().time.time() - st.st_mtime > 24 * 3600:
+                                os.remove(entry.path)
+                                continue
+                        except OSError:
+                            return True
+                    return True
     except OSError:
         return True
     return False
@@ -96,17 +138,27 @@ def _directory_has_incomplete_download(directory_path):
 def _directory_has_complete_media_file(directory_path):
     """Return whether a directory has a finished video beside temp files."""
     media_extensions = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts", ".m2ts"}
+    stack = [directory_path]
     try:
-        for root, _dirs, files in os.walk(directory_path):
-            for name in files:
-                if (
-                    not name.startswith(".")
-                    and not _fm()._is_incomplete_download_name(name)
-                    and os.path.splitext(name)[1].lower() in media_extensions
-                    and os.path.isfile(os.path.join(root, name))
-                    and os.path.getsize(os.path.join(root, name)) > 0
-                ):
-                    return True
+        while stack:
+            current = stack.pop()
+            with os.scandir(current) as iterator:
+                for entry in iterator:
+                    try:
+                        if entry.is_dir(follow_symlinks=False):
+                            stack.append(entry.path)
+                            continue
+                        name = entry.name
+                        if (
+                            name.startswith(".")
+                            or _fm()._is_incomplete_download_name(name)
+                            or os.path.splitext(name)[1].lower() not in media_extensions
+                        ):
+                            continue
+                        if entry.is_file() and entry.stat().st_size > 0:
+                            return True
+                    except OSError:
+                        continue
     except OSError:
         return False
     return False
@@ -157,49 +209,61 @@ def _iter_recursive_sync_files(
     filter_mode="whitelist",
     require_video_for_poster=False,
 ):
-    normalized = _fm()._normalize_extension_whitelist(extension_whitelist)
-    ext_suffixes = tuple(f".{ext}" for ext in normalized)
-    is_blacklist = str(filter_mode).lower() == "blacklist"
-    for root, dirs, files in os.walk(source_dir):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+    suffixes, is_blacklist = _compile_extension_filter(extension_whitelist, filter_mode)
+    video_exts = {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts"}
+    poster_exts = {".jpg", ".jpeg", ".png", ".webp"}
+    stack = [source_dir]
+    while stack:
+        root = stack.pop()
+        try:
+            dirs, files = _scandir_sorted(root)
+        except OSError:
+            continue
+        file_names = {entry.name for entry in files}
         # Huangguo creates this marker in the item directory before writing
         # its poster and keeps it until the video attempt finishes.  Recursive
         # sync processes individual files (rather than the directory), so the
         # directory-level incomplete-download guard in ``process_stable_item``
         # is otherwise bypassed and the poster can be moved on its own.
         # Once a marker is present at this root, do not expose any file below
-        # it during this scan.  Clearing ``dirs`` also protects nested files
+        # it during this scan.  Skipping ``dirs`` also protects nested files
         # without repeatedly walking the same subtree.
-        if ".huangguo-downloading.part" in files or ".huangguo-video-missing" in files:
-            dirs[:] = []
+        if ".huangguo-downloading.part" in file_names or ".huangguo-video-missing" in file_names:
             continue
         has_video = (
             any(
                 not _fm()._is_incomplete_download_name(name)
-                and os.path.splitext(name)[1].lower() in {".mp4", ".mkv", ".webm", ".mov", ".avi", ".ts"}
-                for name in files
+                and os.path.splitext(name)[1].lower() in video_exts
+                for name in file_names
             )
             if require_video_for_poster
             else False
         )
-        for file in sorted(files):
+        for entry in files:
+            file = entry.name
             if file.startswith(".") or _fm()._is_incomplete_download_name(file):
                 continue
             if (
                 require_video_for_poster
-                and os.path.splitext(file)[1].lower() in {".jpg", ".jpeg", ".png", ".webp"}
+                and os.path.splitext(file)[1].lower() in poster_exts
                 and not has_video
             ):
                 continue
-            if ext_suffixes and (file.lower().endswith(ext_suffixes) == is_blacklist):
+            if not _name_passes_compiled_filter(file, suffixes, is_blacklist):
                 continue
-            file_path = os.path.join(root, file)
-            if not os.path.isfile(file_path):
+            try:
+                if not entry.is_file():
+                    continue
+            except OSError:
                 continue
+            file_path = entry.path
             rel_path = os.path.relpath(file_path, source_dir)
             if _fm()._has_hidden_path_part(rel_path):
                 continue
             yield file_path, rel_path
+        # Reverse so stack pop preserves sorted DFS traversal order.
+        for d_entry in reversed(dirs):
+            stack.append(d_entry.path)
 
 
 _ATOMIC_PUBLISH_VIDEO_EXTENSIONS = frozenset({
@@ -208,11 +272,8 @@ _ATOMIC_PUBLISH_VIDEO_EXTENSIONS = frozenset({
 
 
 def _recursive_filter_allows(filename, extension_whitelist, filter_mode="whitelist"):
-    normalized = _fm()._normalize_extension_whitelist(extension_whitelist)
-    if not normalized:
-        return True
-    matched = _fm()._filename_matches_extension_whitelist(filename, normalized)
-    return not matched if str(filter_mode).lower() == "blacklist" else matched
+    suffixes, is_blacklist = _compile_extension_filter(extension_whitelist, filter_mode)
+    return _name_passes_compiled_filter(filename, suffixes, is_blacklist)
 
 
 def _iter_recursive_sync_directories(source_dir, extension_whitelist, filter_mode="whitelist"):
@@ -223,34 +284,48 @@ def _iter_recursive_sync_directories(source_dir, extension_whitelist, filter_mod
     poster/NFO files therefore can never become an independent transfer job.
     """
     source_root = os.path.normpath(os.path.abspath(str(source_dir)))
-    for root, dirs, files in os.walk(source_root):
-        dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+    suffixes, is_blacklist = _compile_extension_filter(extension_whitelist, filter_mode)
+    video_exts = _fm()._ATOMIC_PUBLISH_VIDEO_EXTENSIONS
+    stack = [source_root]
+    while stack:
+        root = stack.pop()
+        try:
+            dirs, files = _scandir_sorted(root)
+        except OSError:
+            continue
         if any(
-            name in {".huangguo-downloading.part", ".huangguo-video-missing"}
-            or _fm()._is_incomplete_download_name(name)
-            for name in files
+            entry.name in {".huangguo-downloading.part", ".huangguo-video-missing"}
+            or _fm()._is_incomplete_download_name(entry.name)
+            for entry in files
         ):
-            dirs[:] = []
             continue
-        if os.path.normpath(root) == source_root:
-            continue
-        allowed_files = [
-            name for name in sorted(files)
-            if not name.startswith(".")
-            and not _fm()._is_incomplete_download_name(name)
-            and _fm()._recursive_filter_allows(name, extension_whitelist, filter_mode)
-            and os.path.isfile(os.path.join(root, name))
-        ]
-        if not any(os.path.splitext(name)[1].lower() in _fm()._ATOMIC_PUBLISH_VIDEO_EXTENSIONS for name in allowed_files):
-            continue
-        rel_path = os.path.relpath(root, source_root)
-        if _fm()._has_hidden_path_part(rel_path):
-            dirs[:] = []
-            continue
-        # This directory is the series boundary.  Do not also schedule a
-        # nested child as a second transaction.
-        dirs[:] = []
-        yield root, rel_path
+        if os.path.normpath(root) != source_root:
+            has_allowed_video = False
+            for entry in files:
+                name = entry.name
+                if (
+                    name.startswith(".")
+                    or _fm()._is_incomplete_download_name(name)
+                    or os.path.splitext(name)[1].lower() not in video_exts
+                    or not _name_passes_compiled_filter(name, suffixes, is_blacklist)
+                ):
+                    continue
+                try:
+                    if entry.is_file():
+                        has_allowed_video = True
+                        break
+                except OSError:
+                    continue
+            if has_allowed_video:
+                rel_path = os.path.relpath(root, source_root)
+                if _fm()._has_hidden_path_part(rel_path):
+                    continue
+                # This directory is the series boundary.  Do not also schedule a
+                # nested child as a second transaction.
+                yield root, rel_path
+                continue
+        for d_entry in reversed(dirs):
+            stack.append(d_entry.path)
 
 
 def _atomic_directory_state(directory_path, extension_whitelist, filter_mode="whitelist"):
@@ -259,29 +334,34 @@ def _atomic_directory_state(directory_path, extension_whitelist, filter_mode="wh
         latest_mtime = os.path.getmtime(directory_path)
     except OSError:
         return None
+    suffixes, is_blacklist = _compile_extension_filter(extension_whitelist, filter_mode)
     file_count = 0
     total_size = 0
     incomplete = False
+    stack = [directory_path]
     try:
-        for root, dirs, files in os.walk(directory_path):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-            for name in files:
+        while stack:
+            root = stack.pop()
+            dirs, files = _scandir_sorted(root)
+            for entry in files:
+                name = entry.name
                 if name.startswith(".") or _fm()._is_incomplete_download_name(name):
                     if _fm()._remove_orphan_fragment_file(root, name):
                         continue
                     if name in {".huangguo-downloading.part", ".huangguo-video-missing"} or _fm()._is_incomplete_download_name(name):
                         incomplete = True
                     continue
-                if not _fm()._recursive_filter_allows(name, extension_whitelist, filter_mode):
+                if not _name_passes_compiled_filter(name, suffixes, is_blacklist):
                     continue
-                file_path = os.path.join(root, name)
                 try:
-                    stat_result = os.stat(file_path)
+                    stat_result = entry.stat()
                 except OSError:
                     return None
                 latest_mtime = max(latest_mtime, stat_result.st_mtime)
                 total_size += stat_result.st_size
                 file_count += 1
+            for d_entry in reversed(dirs):
+                stack.append(d_entry.path)
     except OSError:
         return None
     return {
@@ -295,33 +375,37 @@ def _atomic_directory_state(directory_path, extension_whitelist, filter_mode="wh
 
 def _atomic_media_manifest(directory_path, extension_whitelist=None, filter_mode="whitelist"):
     """Return the eligible relative files and sizes for stage recovery."""
-    normalized = _fm()._normalize_extension_whitelist(extension_whitelist)
+    suffixes, is_blacklist = _compile_extension_filter(extension_whitelist, filter_mode)
     manifest = {}
+    stack = [directory_path]
     try:
-        for root, dirs, files in os.walk(directory_path):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
+        while stack:
+            root = stack.pop()
+            dirs, files = _scandir_sorted(root)
             if any(
-                name in {".huangguo-downloading.part", ".huangguo-video-missing"}
-                or _fm()._is_incomplete_download_name(name)
-                for name in files
+                entry.name in {".huangguo-downloading.part", ".huangguo-video-missing"}
+                or _fm()._is_incomplete_download_name(entry.name)
+                for entry in files
             ):
                 return None
-            for name in sorted(files):
+            for entry in files:
+                name = entry.name
                 if (
                     name.startswith(".")
                     or _fm()._is_incomplete_download_name(name)
-                    or not _fm()._recursive_filter_allows(name, normalized, filter_mode)
+                    or not _name_passes_compiled_filter(name, suffixes, is_blacklist)
                 ):
                     continue
-                path = os.path.join(root, name)
                 try:
-                    st = os.stat(path)
+                    st = entry.stat()
                 except OSError:
                     continue
                 if not _stat_mod.S_ISREG(st.st_mode):
                     continue
-                relative = _fm()._normalize_destination_relative_path(os.path.relpath(path, directory_path))
+                relative = _fm()._normalize_destination_relative_path(os.path.relpath(entry.path, directory_path))
                 manifest[relative] = st.st_size
+            for d_entry in reversed(dirs):
+                stack.append(d_entry.path)
     except OSError:
         return None
     return manifest
@@ -330,20 +414,23 @@ def _atomic_media_manifest(directory_path, extension_whitelist=None, filter_mode
 def _atomic_stage_manifest(directory_path):
     """Return a stage manifest without following hidden paths."""
     manifest = {}
+    stack = [directory_path]
     try:
-        for root, dirs, files in os.walk(directory_path):
-            dirs[:] = sorted(d for d in dirs if not d.startswith("."))
-            for name in sorted(files):
-                if name.startswith("."):
+        while stack:
+            root = stack.pop()
+            dirs, files = _scandir_sorted(root)
+            for entry in files:
+                if entry.name.startswith("."):
                     continue
-                path = os.path.join(root, name)
                 try:
-                    st = os.stat(path)
+                    st = entry.stat()
                 except OSError:
                     continue
                 if _stat_mod.S_ISREG(st.st_mode):
-                    relative = os.path.relpath(path, directory_path)
+                    relative = os.path.relpath(entry.path, directory_path)
                     manifest[relative] = st.st_size
+            for d_entry in reversed(dirs):
+                stack.append(d_entry.path)
     except OSError:
         return None
     return manifest
@@ -351,6 +438,15 @@ def _atomic_stage_manifest(directory_path):
 
 def _atomic_stage_cache_key(stage_path):
     return os.path.normpath(str(stage_path or ""))
+
+
+def _atomic_stage_forget_metadata(stage_path):
+    """Drop cached verification fingerprints for a published or removed stage."""
+    key = _fm()._atomic_stage_cache_key(stage_path)
+    if not key:
+        return
+    with _fm()._atomic_stage_metadata_cache_lock:
+        _fm()._atomic_stage_metadata_cache.pop(key, None)
 
 
 def _atomic_stage_cached_metadata(stage_path, rel_path, source_path, target_path):
@@ -396,9 +492,11 @@ def _atomic_stage_remember_metadata(stage_path, rel_path, source_path, target_pa
         return
     key = _fm()._atomic_stage_cache_key(stage_path)
     with _fm()._atomic_stage_metadata_cache_lock:
-        if len(_fm()._atomic_stage_metadata_cache) > _fm()._ATOMIC_STAGE_METADATA_CACHE_LIMIT:
-            _fm()._atomic_stage_metadata_cache.clear()
-        _fm()._atomic_stage_metadata_cache.setdefault(key, {})[rel_path] = {
+        cache = _fm()._atomic_stage_metadata_cache
+        limit = max(1, int(_fm()._ATOMIC_STAGE_METADATA_CACHE_LIMIT))
+        while len(cache) >= limit and key not in cache:
+            cache.pop(next(iter(cache)), None)
+        cache.setdefault(key, {})[rel_path] = {
             "size": size,
             "sha1": sha1,
             "source_mtime_ns": source_mtime_ns,
@@ -508,8 +606,12 @@ __all__ = [
     "_atomic_media_manifest",
     "_atomic_stage_cache_key",
     "_atomic_stage_cached_metadata",
+    "_atomic_stage_forget_metadata",
     "_atomic_stage_manifest",
     "_atomic_stage_remember_metadata",
+    "_compile_extension_filter",
+    "_name_passes_compiled_filter",
+    "_scandir_sorted",
     "_directory_has_complete_media_file",
     "_directory_has_incomplete_download",
     "_extract_target_cid",

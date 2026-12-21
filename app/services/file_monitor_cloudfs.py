@@ -7,14 +7,10 @@ re-exports in ``file_monitor.py``.
 from __future__ import annotations
 
 import errno
-import hashlib
-import json
 import os
 import re
 import shutil
-import stat as _stat_mod
 import sys
-import threading
 import uuid
 
 
@@ -32,25 +28,14 @@ class CloudFSMountUnavailable(OSError):
 
 
 _MOUNTINFO_PATH = "/proc/self/mountinfo"
+_MOUNTINFO_OCTAL_RE = re.compile(rb"\\([0-7]{3})")
 
 
 def _decode_mountinfo_field(value):
     """Decode the octal escaping used for paths in ``/proc/*/mountinfo``."""
-    raw = str(value or "")
-    output = bytearray()
-    index = 0
-    while index < len(raw):
-        if (
-            raw[index] == "\\"
-            and index + 3 < len(raw)
-            and re.fullmatch(r"[0-7]{3}", raw[index + 1:index + 4])
-        ):
-            output.append(int(raw[index + 1:index + 4], 8))
-            index += 4
-            continue
-        output.extend(raw[index].encode("utf-8", "surrogateescape"))
-        index += 1
-    return output.decode("utf-8", "surrogateescape")
+    raw_bytes = str(value or "").encode("utf-8", "surrogateescape")
+    decoded = _MOUNTINFO_OCTAL_RE.sub(lambda match: bytes([int(match.group(1), 8)]), raw_bytes)
+    return decoded.decode("utf-8", "surrogateescape")
 
 
 def _read_mountinfo(path=None):
@@ -228,23 +213,38 @@ def _resolve_cloudfs_staging_entry(staging_root, name, shard=None):
     return candidates[0] if candidates else ""
 
 
-def _remove_empty_staging_dirs(staging_root, stage_path=None):
-    """Drop the shard and root left behind once a stage has been published.
+def _is_dir_empty(path):
+    try:
+        with os.scandir(path) as iterator:
+            return not any(iterator)
+    except OSError:
+        return False
 
-    Without this the shard level keeps one empty directory per digest and the
-    root survives forever because it is never empty.
+
+def _remove_empty_staging_dirs(staging_root, stage_path=None):
+    """Drop the stage shell, shard, and root left behind once published.
+
+    Without removing ``stage_path`` itself, single-file publications leave an
+    empty ``file-<key>`` directory inside the shard forever, keeping the shard
+    and staging root non-empty as well.
     """
     candidates = []
+    norm_root = os.path.normpath(str(staging_root or ""))
     if stage_path:
-        candidates.append(os.path.dirname(os.path.normpath(str(stage_path))))
-    candidates.append(os.path.normpath(str(staging_root or "")))
+        norm_stage = os.path.normpath(str(stage_path))
+        if norm_root and norm_stage != norm_root and norm_stage.startswith(norm_root + os.sep):
+            candidates.append(norm_stage)
+        stage_parent = os.path.dirname(norm_stage)
+        if not norm_root or stage_parent == norm_root or stage_parent.startswith(norm_root + os.sep):
+            candidates.append(stage_parent)
+    candidates.append(norm_root)
     seen = set()
     for candidate in candidates:
         if not candidate or candidate in seen:
             continue
         seen.add(candidate)
         try:
-            if os.path.isdir(candidate) and not os.listdir(candidate):
+            if os.path.isdir(candidate) and _is_dir_empty(candidate):
                 os.rmdir(candidate)
         except OSError:
             continue
@@ -335,7 +335,7 @@ def _cloudfs_staging_reclaim_once(now=None):
                     continue
                 try:
                     is_dir = child.is_dir(follow_symlinks=False)
-                    empty = is_dir and not os.listdir(child.path)
+                    empty = is_dir and _is_dir_empty(child.path)
                 except OSError:
                     continue
                 # Empty shells go as soon as they are provably abandoned; a
@@ -349,6 +349,7 @@ def _cloudfs_staging_reclaim_once(now=None):
                 try:
                     if is_dir:
                         shutil.rmtree(child.path)
+                        _fm()._atomic_stage_forget_metadata(child.path)
                     else:
                         os.remove(child.path)
                 except OSError:
@@ -638,7 +639,10 @@ def _atomic_publish_directory(
         # check.  Recreating it with a new UUID would enqueue the same files a
         # second time in CloudFS.
         os.makedirs(stage_path, exist_ok=True)
-        normalized = _fm()._normalize_extension_whitelist(extension_whitelist)
+        suffixes, is_blacklist = _fm()._compile_extension_filter(
+            extension_whitelist,
+            extension_filter_mode,
+        )
         has_video = False
         expected_relative_paths = set()
         for root, dirs, files in os.walk(source_dir):
@@ -655,7 +659,7 @@ def _atomic_publish_directory(
             for name in sorted(files):
                 if name.startswith(".") or _fm()._is_incomplete_download_name(name):
                     continue
-                if not _fm()._recursive_filter_allows(name, normalized, extension_filter_mode):
+                if not _fm()._name_passes_compiled_filter(name, suffixes, is_blacklist):
                     continue
                 source_path = os.path.join(root, name)
                 if not os.path.isfile(source_path):
@@ -780,6 +784,7 @@ def _atomic_publish_directory(
                     shutil.rmtree(stage_path)
             except OSError:
                 pass
+            _fm()._atomic_stage_forget_metadata(stage_path)
             if backup_path and not os.path.exists(final_path) and os.path.exists(backup_path):
                 try:
                     os.rename(backup_path, final_path)
@@ -798,6 +803,7 @@ def _atomic_publish_directory(
                 "skipped": True,
                 "source_removed": source_removed,
             }
+        _fm()._atomic_stage_forget_metadata(stage_path)
         if backup_path:
             # Overwrite publish must not destroy episodes from earlier
             # batches: the local source only carries the newly downloaded
@@ -813,7 +819,8 @@ def _atomic_publish_directory(
                     level="ERROR",
                 )
                 backup_path = ""
-            if backup_path:
+            _fm()._atomic_stage_forget_metadata(stage_path)
+        if backup_path:
                 if os.path.isdir(backup_path):
                     shutil.rmtree(backup_path)
                 elif os.path.exists(backup_path):
@@ -846,6 +853,7 @@ def _atomic_publish_directory(
         try:
             if os.path.isdir(stage_path) and not stage_ready:
                 shutil.rmtree(stage_path)
+                _fm()._atomic_stage_forget_metadata(stage_path)
         except OSError:
             pass
         raise
