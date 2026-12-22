@@ -349,7 +349,9 @@ class EmbyManageOptimizationTestCase(unittest.TestCase):
             "message": "扫描完成",
             "updated_at": 1700000000,
         }
-        with patch.object(app_module, "_get_matching_emby_duplicate_scan_state", return_value=state), \
+        cfg = {"drama_calendar": {"emby_gap_fill": {"base_url": "http://emby:8096", "api_key": "test-key"}}}
+        with patch.object(app_module, "load_config", return_value=cfg), \
+             patch.object(app_module, "_get_matching_emby_duplicate_scan_state", return_value=state), \
              patch.object(app_module, "_emby_resolve_user_id", return_value=("u1", "")), \
              patch.object(app_module, "_emby_fetch_library_items", return_value=([{"id": "1", "name": "剧集", "type": "tvshows"}], "")):
             resp = self.client.get("/emby_manage?tab=duplicates&scan=duplicates")
