@@ -683,7 +683,9 @@ _HDHIVE_UNLOCK_INFLIGHT: Dict[str, dict] = {}
 _HDHIVE_UNLOCK_EPISODE_STATE_LOCK = threading.Lock()
 _HDHIVE_UNLOCK_EPISODE_STATE_CACHE: Optional[Dict[str, dict]] = None
 _HDHIVE_UNLOCK_EPISODE_STATE_MAX_ITEMS = 3000
+_ALBUM_FOLDER_CACHE_MAX = 1000
 _album_folder_cache: Dict[int, str] = {}
+_download_requeue_tasks: set = set()
 
 _download_attempt_timestamps: Dict[int, deque] = {}
 _download_dedup_cache: Dict[str, float] = {}
@@ -1281,12 +1283,64 @@ def _check_download_risk_controls(*, restricted_channel_id: int, download_direct
         if last_ts and (now_ts - last_ts) < dedup_cooldown_seconds:
             remaining = max(1, int(dedup_cooldown_seconds - (now_ts - last_ts)) + 1)
             return blocked(f"重复下载冷却中，剩余 {remaining}s", retry_after=remaining)
-        _download_dedup_cache[fingerprint] = now_ts
 
     if per_channel_max > 0:
         _download_attempt_timestamps[restricted_channel_id].append(now_ts)
 
     return True, '', 0
+
+
+def _mark_download_dedup_completed(msg, restricted_channel_id: int) -> None:
+    cfg = _get_download_risk_control_config()
+    if not cfg.get('enabled'):
+        return
+    dedup_cooldown_seconds = int(cfg.get('duplicate_cooldown_seconds', 0) or 0)
+    if dedup_cooldown_seconds <= 0:
+        return
+    fingerprint = _build_download_fingerprint(msg, restricted_channel_id)
+    _download_dedup_cache[fingerprint] = time.time()
+
+
+def _schedule_delayed_download_requeue(task: dict, delay_seconds: int) -> None:
+    retry_count = int(task.get('_risk_retries') or 0)
+    if retry_count >= 5:
+        log_message(f"下载任务风控延迟重试超过上限 (5次)，放弃: msg={getattr(task.get('msg'), 'id', '?')}")
+        return
+    new_task = dict(task)
+    new_task['_risk_retries'] = retry_count + 1
+
+    async def _requeue():
+        try:
+            await asyncio.sleep(max(1, int(delay_seconds)))
+            ok, reason = _enqueue_download_task(new_task)
+            if not ok:
+                log_message(f"风控延迟重入队失败 ({reason}): msg={getattr(new_task.get('msg'), 'id', '?')}")
+        except asyncio.CancelledError:
+            pass
+        except Exception as exc:
+            log_message(f"风控延迟重入队异常: {exc}")
+
+    t = asyncio.create_task(_requeue())
+    _download_requeue_tasks.add(t)
+    t.add_done_callback(_download_requeue_tasks.discard)
+
+
+def _make_download_part_path(final_path: str, msg_id: int) -> str:
+    directory, filename = os.path.split(final_path)
+    candidate = f"{final_path}.part"
+    if len(os.path.basename(candidate).encode('utf-8')) <= 240:
+        return candidate
+    return os.path.join(directory, f".tgdl-{msg_id}-{os.getpid()}.part")
+
+
+def _cleanup_partial_file(path: str) -> None:
+    if not path:
+        return
+    try:
+        if os.path.exists(path):
+            os.remove(path)
+    except Exception as exc:
+        log_message(f"清理残缺临时文件失败: {path} err={exc}")
 
 
 def _resolve_non_conflicting_path(file_path: str, msg_id: int) -> str:
@@ -2805,6 +2859,8 @@ async def _handle_download_task(task: dict) -> None:
                     if keywords:
                         folder_name = keywords
                 _album_folder_cache[grouped_id_key] = folder_name
+                while len(_album_folder_cache) > _ALBUM_FOLDER_CACHE_MAX:
+                    _album_folder_cache.pop(next(iter(_album_folder_cache)), None)
 
             final_folder_path = os.path.join(download_directory, folder_name)
             os.makedirs(final_folder_path, exist_ok=True)
@@ -2817,7 +2873,7 @@ async def _handle_download_task(task: dict) -> None:
                         m_ext = ".mp4"
                     elif m.document:
                         if hasattr(m.document, 'mime_type') and m.document.mime_type:
-                            m_ext = "." + m.document.mime_type.split('/')[-1]
+                            m_ext = get_extension_from_mime(m.document.mime_type) or ("." + m.document.mime_type.split('/')[-1])
                     if m_ext == original_ext:
                         type_sequence.append(m.id)
 
@@ -2837,21 +2893,17 @@ async def _handle_download_task(task: dict) -> None:
             final_filename = f"{base_name}{original_ext}"
     if not final_filename:
         try:
-            potential_name = msg.message or ""
-            if potential_name:
-                clean_name = sanitize_filename(potential_name, limit=60)
-                if clean_name:
-                    final_filename = f"{clean_name}{original_ext}"
-                else:
-                    final_filename = f"{base_name}{original_ext}"
-            elif original_filename:
-                clean_name = sanitize_filename(os.path.splitext(original_filename)[0], limit=60)
-                if clean_name:
-                    final_filename = f"{clean_name}{original_ext}"
-                else:
-                    final_filename = f"{base_name}{original_ext}"
-            else:
-                final_filename = f"{base_name}{original_ext}"
+            channel_label = str(restricted_entry.get('channel_name') or '').strip()
+            msg_date = getattr(msg, 'date', None)
+            clean_stem = build_clean_video_stem(
+                message_text=msg.message or "",
+                original_filename=original_filename or "",
+                channel_name=channel_label,
+                msg_id=getattr(msg, 'id', 0) or 0,
+                date_obj=msg_date,
+                limit=50,
+            )
+            final_filename = f"{clean_stem or base_name}{original_ext}"
         except Exception:
             final_filename = f"{base_name}{original_ext}"
 
@@ -2875,24 +2927,21 @@ async def _handle_download_task(task: dict) -> None:
     detail_text = f" | {' | '.join(details)}" if details else ""
     log_message(f"开始下载 {media_type_detected}{size_info} 到 {file_path}...{detail_text}")
 
-    while True:
-        can_download, risk_reason, retry_after = _check_download_risk_controls(
-            restricted_channel_id=restricted_channel_id,
-            download_directory=final_folder_path,
-            msg=msg,
-            expected_size=expected_size,
-        )
-        if can_download:
-            break
-
+    can_download, risk_reason, retry_after = _check_download_risk_controls(
+        restricted_channel_id=restricted_channel_id,
+        download_directory=final_folder_path,
+        msg=msg,
+        expected_size=expected_size,
+    )
+    if not can_download:
         if retry_after > 0:
-            log_message(f"触发下载风控，已进入队列等待 {retry_after}s 后重试: {risk_reason}")
-            await asyncio.sleep(retry_after)
-            continue
-
-        log_message(f"触发下载风控，已跳过下载: {risk_reason}")
+            log_message(f"触发下载风控，延迟 {retry_after}s 后非阻塞重入队: {risk_reason}")
+            _schedule_delayed_download_requeue(task, retry_after)
+        else:
+            log_message(f"触发下载风控，已跳过下载: {risk_reason}")
         return
 
+    part_path = _make_download_part_path(file_path, msg.id)
     try:
         progress_cb = None
         if expected_size > 50 * 1024 * 1024:
@@ -2907,13 +2956,31 @@ async def _handle_download_task(task: dict) -> None:
             f"下载 {media_type_detected} {msg.id}",
             client.download_media,
             download_target,
-            file=file_path,
+            file=part_path,
             progress_callback=progress_cb,
             timeout=download_timeout,
         )
 
         if downloaded_file:
             actual_size = os.path.getsize(downloaded_file) if os.path.exists(downloaded_file) else 0
+            if actual_size <= 0:
+                _cleanup_partial_file(downloaded_file)
+                _cleanup_partial_file(part_path)
+                log_message(f"{media_type_detected} 下载结果为空文件，已清理临时文件。")
+                return
+            if expected_size > 0:
+                size_diff_percent = abs(actual_size - expected_size) / expected_size * 100
+                if size_diff_percent > 5:
+                    _cleanup_partial_file(downloaded_file)
+                    _cleanup_partial_file(part_path)
+                    log_message(
+                        f"下载文件大小异常，已拦截并清理残文件 - 预期{expected_size/(1024*1024):.1f}MB，"
+                        f"实际{actual_size/(1024*1024):.1f}MB (差异{size_diff_percent:.1f}%)"
+                    )
+                    return
+            target_path = _resolve_non_conflicting_path(file_path, msg.id)
+            os.replace(downloaded_file, target_path)
+            _mark_download_dedup_completed(msg, restricted_channel_id)
             completion_details = []
             if source_url:
                 completion_details.append(f"原链接: {source_url}")
@@ -2922,24 +2989,19 @@ async def _handle_download_task(task: dict) -> None:
             if source_resolution:
                 completion_details.append(f"分辨率: {source_resolution}")
             completion_detail_text = f" | {' | '.join(completion_details)}" if completion_details else ""
-            if expected_size > 0 and actual_size > 0:
-                size_diff_percent = abs(actual_size - expected_size) / expected_size * 100
-                if size_diff_percent > 5:
-                    log_message(
-                        f"警告: 下载文件大小异常 - 预期{expected_size/(1024*1024):.1f}MB，"
-                        f"实际{actual_size/(1024*1024):.1f}MB (差异{size_diff_percent:.1f}%)"
-                    )
-                else:
-                    log_message(
-                        f"{media_type_detected} 已成功下载到 {downloaded_file} "
-                        f"({actual_size/(1024*1024):.1f}MB)。{completion_detail_text}"
-                    )
+            if expected_size > 0:
+                log_message(
+                    f"{media_type_detected} 已成功下载到 {target_path} "
+                    f"({actual_size/(1024*1024):.1f}MB)。{completion_detail_text}"
+                )
             else:
-                log_message(f"{media_type_detected} 已成功下载到 {downloaded_file}。{completion_detail_text}")
+                log_message(f"{media_type_detected} 已成功下载到 {target_path}。{completion_detail_text}")
         else:
-            log_message(f"{media_type_detected} 下载失败。")
+            _cleanup_partial_file(part_path)
+            log_message(f"{media_type_detected} 下载失败，已清理临时文件。")
     except Exception as e:
-        log_message(f"{media_type_detected} 下载异常: {e}")
+        _cleanup_partial_file(part_path)
+        log_message(f"{media_type_detected} 下载异常，已清理临时文件: {e}")
 
 try:
     import emoji as _emoji_mod
@@ -2964,6 +3026,7 @@ from app.services.telegram_filter_service import (
     _REGEX_META_CHARS,
     extract_keywords,
     sanitize_filename,
+    build_clean_video_stem,
     _compile_keyword_regex,
     match_keyword,
     _normalize_keyword_list,
@@ -3419,7 +3482,7 @@ async def new_message_handler(event, *, backfill: bool = False):
 
 async def monitor_config_changes():
     global current_config, DEBUG_MODE
-    last_config_mtime = 0
+    last_config_sig = None
     initialized = False  # 用于记录是否已显示初始化日志
     last_heartbeat_ts = 0.0
     
@@ -3437,12 +3500,15 @@ async def monitor_config_changes():
             
             # Check for config changes
             if os.path.exists(CONFIG_FILE):
-                mtime = os.path.getmtime(CONFIG_FILE)
-                if mtime > last_config_mtime:
+                st = os.stat(CONFIG_FILE)
+                config_sig = (st.st_mtime_ns, st.st_size)
+                if config_sig != last_config_sig:
                     try:
                         new_config = load_config()
                         # Only update if config has actually changed
                         if new_config != current_config:
+                            old_tg_proxy = ((current_config or {}).get('proxy') or {}).get('telegram')
+                            new_tg_proxy = ((new_config or {}).get('proxy') or {}).get('telegram')
                             current_config = new_config
                             # Update Debug Mode
                             DEBUG_MODE = current_config.get('debug_mode', False)
@@ -3450,8 +3516,11 @@ async def monitor_config_changes():
                             _apply_download_queue_config(current_config, announce=True)
                             initialized = False  # 重置标志，便于在模式切换时重新显示初始化日志
                             
-                            last_config_mtime = mtime
+                            last_config_sig = config_sig
                             log_message("config.json 已更新，重新加载配置。" )
+                            if old_tg_proxy != new_tg_proxy and client is not None and client.is_connected():
+                                log_message("检测到 proxy.telegram 变更，正在断开以按新代理重连...")
+                                await _disconnect_client_safely(client)
                             
                             # --- 自动补全缺失的频道名称 ---
                             updated_any_name = False
@@ -3469,7 +3538,8 @@ async def monitor_config_changes():
                             
                             if updated_any_name:
                                 save_config(current_config)
-                                last_config_mtime = os.path.getmtime(CONFIG_FILE) # 更新 mtime 避免重复加载
+                                st2 = os.stat(CONFIG_FILE)
+                                last_config_sig = (st2.st_mtime_ns, st2.st_size)  # 更新签名避免重复加载
                             
                             log_message(f"当前监控 {len(current_config.get('restricted_channels', []))} 个频道。" )
                             debug_log(f"Debug 模式: {'开启' if DEBUG_MODE else '关闭'}")

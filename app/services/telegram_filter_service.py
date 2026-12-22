@@ -346,6 +346,85 @@ def _build_tv_whitelist_for_channel(channel_id: int, channel_filters_cfg: dict, 
     )
 
 
+_PROMO_LINE_RE = re.compile(
+    r'(?:关注|订阅|点击|更多资源|更多精彩|防失联|防走丢|商务合作|广告招租|投稿|进群|交流群|福利群|备份群|导航|私信|免费看|解锁完整版|完整版链接|点击下方)',
+    re.IGNORECASE,
+)
+_PROMO_TAIL_RE = re.compile(
+    r'[\s\-_|｜·•]*(?:关注频道|点击订阅|更多资源|防失联|防走丢|商务合作|完整版(?:见|在)?评论区|投稿).*$',
+    re.IGNORECASE,
+)
+_HASHTAG_INLINE_RE = re.compile(r'#[^\s#]+')
+_TRIM_EDGE_CHARS = " \t\r\n._-—–·•|/\\:;,.!?，。！？；：、()（）[]【】《》\"'“”‘’"
+_COLLAPSE_PUNCT_RE = re.compile(r'[\-_]{2,}')
+
+
+def _trim_utf8_chars(text: str, max_chars: int = 50, max_bytes: int = 150) -> str:
+    text = (text or '').strip()
+    if len(text) > max_chars:
+        text = text[:max_chars].rstrip()
+    while text and len(text.encode('utf-8')) > max_bytes:
+        text = text[:-1].rstrip()
+    return text.strip(_TRIM_EDGE_CHARS)
+
+
+def build_clean_video_stem(
+    message_text: str = "",
+    original_filename: str = "",
+    channel_name: str = "",
+    msg_id: int = 0,
+    date_obj=None,
+    limit: int = 50,
+) -> str:
+    """生成干净易读的视频文件名（不含扩展名）。
+
+    优先级：
+    1) 消息正文首条有效标题行（去 URL/@/#标签/引流词/emoji/多余符号）
+    2) 清洗后的原始文件名
+    3) 兜底：{频道简称}_{YYYYMMDD}_{msg_id}
+    """
+    if message_text:
+        raw_lines = [ln.strip() for ln in re.split(r'[\r\n]+', str(message_text)) if ln.strip()]
+        for raw_line in raw_lines:
+            cleaned = _tm()._URL_HTTP_RE.sub('', raw_line)
+            cleaned = _tm()._URL_WWW_RE.sub('', cleaned)
+            cleaned = _tm()._URL_TG_RE.sub('', cleaned)
+            cleaned = _tm()._MENTION_RE.sub('', cleaned)
+            cleaned = _HASHTAG_INLINE_RE.sub('', cleaned)
+            cleaned = _PROMO_TAIL_RE.sub('', cleaned)
+            cleaned = sanitize_filename(cleaned, limit=max(limit, 80))
+            cleaned = re.sub(r'[【】\[\]]+', ' ', cleaned)
+            cleaned = _COLLAPSE_PUNCT_RE.sub(' ', cleaned)
+            cleaned = _tm()._MULTI_WS_RE.sub(' ', cleaned).strip(_TRIM_EDGE_CHARS)
+            if not cleaned:
+                continue
+            if _PROMO_LINE_RE.search(raw_line) and len(cleaned) <= 24:
+                continue
+            stem = _trim_utf8_chars(cleaned, max_chars=limit, max_bytes=150)
+            if stem:
+                return stem
+
+    if original_filename:
+        raw_stem = os.path.splitext(str(original_filename))[0]
+        cleaned = _HASHTAG_INLINE_RE.sub('', raw_stem)
+        cleaned = sanitize_filename(cleaned, limit=max(limit, 80))
+        cleaned = _COLLAPSE_PUNCT_RE.sub(' ', cleaned)
+        cleaned = _tm()._MULTI_WS_RE.sub(' ', cleaned).strip(_TRIM_EDGE_CHARS)
+        stem = _trim_utf8_chars(cleaned, max_chars=limit, max_bytes=150)
+        if stem:
+            return stem
+
+    import datetime as _dt
+    dt = date_obj if isinstance(date_obj, _dt.datetime) else _dt.datetime.now()
+    date_tag = dt.strftime('%Y%m%d')
+    ch = sanitize_filename(str(channel_name or ''), limit=24)
+    ch = _HASHTAG_INLINE_RE.sub('', ch)
+    ch = _tm()._MULTI_WS_RE.sub('', ch).strip(_TRIM_EDGE_CHARS)
+    ch = _trim_utf8_chars(ch, max_chars=12, max_bytes=36) or 'tg'
+    if msg_id:
+        return f"{ch}_{date_tag}_{msg_id}"
+    return f"{ch}_{date_tag}"
+
 __all__ = [
     "_CTRL_WS_RE",
     "_DRAMA_BODY_LINE_RE",
@@ -372,4 +451,5 @@ __all__ = [
     "extract_title_match_scope",
     "match_keyword",
     "sanitize_filename",
+    "build_clean_video_stem",
 ]

@@ -477,19 +477,23 @@ async def handle_guangya_share_flow(
                 await event.reply("❌ 需要指定光鸭目标目录，例如：`cid=123456`、`gy=123456` 或 `gypath=影视/国产剧`")
                 return True
 
+            bm_mod.PENDING_GUANGYA_SHARE.pop(sender_id, None)
             await event.reply("收到选择，开始转存到光鸭...")
             transfer_config = dict(config)
             if 'guangya_use_message_title' in pending:
                 transfer_config['guangya_use_message_title'] = pending['guangya_use_message_title']
-            result = await bm_mod._receive_guangya_share_link_with_timeout(
-                client_guangya,
-                transfer_config,
-                link,
-                target_cid=target_cid,
-                file_ids=selected_ids,
-                accept_all=False,
-                folder_name=pending.get('folder_name') or '',
-            )
+            try:
+                result = await bm_mod._receive_guangya_share_link_with_timeout(
+                    client_guangya,
+                    transfer_config,
+                    link,
+                    target_cid=target_cid,
+                    file_ids=selected_ids,
+                    accept_all=False,
+                    folder_name=pending.get('folder_name') or '',
+                )
+            except Exception as exc:
+                result = {'success': False, 'message': str(exc)}
             bm_mod._log_bot_share_transfer_result(
                 result,
                 link,
@@ -504,7 +508,6 @@ async def handle_guangya_share_flow(
                 movie_title=pending.get("movie_title") or "",
             )
             await _reply_guangya_result(bm_mod, event, result)
-            bm_mod.PENDING_GUANGYA_SHARE.pop(sender_id, None)
             return True
 
     guangya_share_link = bm_mod._extract_guangya_share_link_from_message(event.message)
@@ -621,16 +624,20 @@ async def handle_115_share_flow(
                 await event.reply(f"❌ 115 转存失败: {err_msg}")
                 return True
 
+            bm_mod.PENDING_115_SHARE.pop(sender_id, None)
             await event.reply("收到选择，开始转存...")
-            result = await bm_mod._receive_115_share_link_with_timeout(
-                client_115,
-                config,
-                link,
-                target_cid=target_cid,
-                file_ids=selected_ids,
-                accept_all=False,
-                share_folder_clean_override=bm_mod._forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
-            )
+            try:
+                result = await bm_mod._receive_115_share_link_with_timeout(
+                    client_115,
+                    config,
+                    link,
+                    target_cid=target_cid,
+                    file_ids=selected_ids,
+                    accept_all=False,
+                    share_folder_clean_override=bm_mod._forwarded_channel_share_folder_clean(config, getattr(event, 'message', None)),
+                )
+            except Exception as exc:
+                result = {'success': False, 'message': str(exc)}
             bm_mod._log_bot_share_transfer_result(
                 result,
                 link,
@@ -648,7 +655,6 @@ async def handle_115_share_flow(
             base_line = "✅ 转存完成" if result.get('success') else f"❌ 转存失败: {result.get('message') or '未知错误'}"
             feedback_lines = bm_mod._append_hdhive_unlock_points_feedback([base_line], resolve_note)
             await event.reply("\n".join(feedback_lines))
-            bm_mod.PENDING_115_SHARE.pop(sender_id, None)
             return True
 
     share_link = bm_mod._extract_115_share_link_from_message(event.message)

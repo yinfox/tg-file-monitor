@@ -2886,16 +2886,20 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
             if not client_115:
                 await event.reply(f"❌ 115 转存失败: {err_msg}")
                 return
+            PENDING_115_SHARE_SECONDARY.pop(sender_id, None)
             await event.reply("收到选择，开始转存（副账号）...")
-            result = await _receive_115_share_link_with_timeout(
-                client_115,
-                cfg,
-                pending['link'],
-                target_cid=target_cid,
-                file_ids=selected_ids,
-                accept_all=False,
-                share_folder_clean_override=_forwarded_channel_share_folder_clean(cfg, getattr(event, 'message', None)),
-            )
+            try:
+                result = await _receive_115_share_link_with_timeout(
+                    client_115,
+                    cfg,
+                    pending['link'],
+                    target_cid=target_cid,
+                    file_ids=selected_ids,
+                    accept_all=False,
+                    share_folder_clean_override=_forwarded_channel_share_folder_clean(cfg, getattr(event, 'message', None)),
+                )
+            except Exception as exc:
+                result = {'success': False, 'message': str(exc)}
             _log_bot_share_transfer_result(
                 result,
                 pending['link'],
@@ -2913,7 +2917,6 @@ async def _start_secondary_bot(config: dict, api_id, api_hash):
                 await event.reply("✅ 转存完成（副账号）")
             else:
                 await event.reply(f"❌ 转存失败: {result.get('message') or '未知错误'}")
-            PENDING_115_SHARE_SECONDARY.pop(sender_id, None)
             return
 
         share_link = _extract_115_share_link_from_message(event.message)
@@ -3264,15 +3267,22 @@ async def main():
         secondary_client = await _start_secondary_bot(load_config(), api_id, api_hash)
     except Exception as e:
         downloader.log(f"副 Bot 启动异常（不影响主 Bot）: {e}", "error")
-    asyncio.create_task(message_queue_loop(client))
-    asyncio.create_task(_guangya_token_refresh_loop())
-    if secondary_client is not None:
-        await asyncio.gather(
-            client.run_until_disconnected(),
-            secondary_client.run_until_disconnected(),
-        )
-    else:
-        await client.run_until_disconnected()
+    bg_tasks = [
+        asyncio.create_task(message_queue_loop(client)),
+        asyncio.create_task(_guangya_token_refresh_loop()),
+    ]
+    try:
+        if secondary_client is not None:
+            await asyncio.gather(
+                client.run_until_disconnected(),
+                secondary_client.run_until_disconnected(),
+            )
+        else:
+            await client.run_until_disconnected()
+    finally:
+        for t in bg_tasks:
+            t.cancel()
+        await asyncio.gather(*bg_tasks, return_exceptions=True)
 
 
 if __name__ == "__main__":
