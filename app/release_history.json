@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.80",
+    "date": "2026-12-22",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.80",
+    "changes": [
+      "修复TG监控下载完整性、风控重试、Bot并发防重并优化视频命名"
+    ]
+  },
+  {
     "version": "0.13.69",
     "date": "2026-12-22",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.69",
