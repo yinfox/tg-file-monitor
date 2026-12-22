@@ -1187,12 +1187,14 @@ def register_drama_routes(flask_app, app_mod) -> None:
         api_key = str(drama_cfg.get("tmdb_api_key") or os.environ.get("TMDB_API_KEY") or "").strip()
         language = str(drama_cfg.get("tmdb_language") or "zh-CN")
         query = str(request.args.get("query") or "").strip()[:100]
-        kind = app_mod.drama_subscriptions.media_type(request.args.get("media_type"))
+        raw_kind = str(request.args.get("media_type") or "").strip().lower()
+        filter_cat = raw_kind if raw_kind in ("animation", "variety") else ""
+        kind = "tv" if filter_cat else app_mod.drama_subscriptions.media_type(raw_kind)
         if not query:
             return jsonify(success=False, message="缺少搜索词"), 400
         if not api_key:
             return jsonify(success=False, message="未配置 TMDB API Key"), 400
-        cache_key = ("tmdb-search", hashlib.sha256(api_key.encode()).hexdigest(), language, query, kind or "multi")
+        cache_key = ("tmdb-search", hashlib.sha256(api_key.encode()).hexdigest(), language, query, filter_cat or kind or "multi")
         cached = app_mod._cache_get(app_mod._DRAMA_MISC_CACHE, app_mod._DRAMA_MISC_CACHE_LOCK, cache_key, 3600)
         if cached is not None:
             return jsonify(success=True, results=cached)
@@ -1213,12 +1215,16 @@ def register_drama_routes(flask_app, app_mod) -> None:
                 item_kind = kind or app_mod.drama_subscriptions.media_type(item.get("media_type"))
                 if item_kind not in ("movie", "tv"):
                     continue
+                category = app_mod.drama_library.category_from_tmdb_genres(item_kind, item.get("genre_ids"))
+                if filter_cat and category != filter_cat:
+                    continue
                 title = str(item.get("name") or item.get("title") or "").strip()
                 if not title:
                     continue
                 candidates.append({
                     "tmdb_id": app_mod.drama_subscriptions.positive_int(item.get("id")),
                     "media_type": item_kind,
+                    "category": category,
                     "title": title,
                     "original_title": str(item.get("original_name") or item.get("original_title") or "").strip(),
                     "year": str(item.get("first_air_date") or item.get("release_date") or "")[:4],
@@ -1349,10 +1355,14 @@ def register_drama_routes(flask_app, app_mod) -> None:
         media_type = app_mod.drama_subscriptions.media_type(payload.get("media_type"))
         year = str(payload.get("year") or "").strip()
         year = year if re.fullmatch(r"\d{4}", year) else ""
-        category = str(payload.get("category") or "").strip()
+        category = str(payload.get("category") or "").strip().lower()
+        if category not in app_mod.drama_library.VALID_CATEGORIES:
+            category = ""
         poster = app_mod.drama_subscriptions.tmdb_poster(payload.get("poster"))
         if not category and media_type == "movie":
             category = "movie"
+        if not category and media_type == "tv":
+            category = "tv"
         if not title:
             return jsonify(success=False, message="缺少名称"), 400
         data = app_mod.drama_library.load_library(app_mod.DRAMA_LIBRARY_FILE)
@@ -1426,6 +1436,7 @@ def register_drama_routes(flask_app, app_mod) -> None:
                 "title": item.get("title"),
                 "tmdb_id": item.get("tmdbid") or 0,
                 "media_type": item.get("media_type") or "",
+                "category": item.get("category") or "",
                 "year": item.get("year") or "",
                 "poster": item.get("poster") or "",
             },

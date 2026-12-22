@@ -501,8 +501,10 @@
             }
             const meta = element('span', 'drama-add-candidate-meta');
             meta.append(element('strong', '', candidate.title));
+            const catLabels = {movie: '电影', tv: '电视剧', animation: '动漫', variety: '综艺'};
+            const kindLabel = catLabels[candidate.category] || (candidate.media_type === 'movie' ? '电影' : '电视剧');
             const sub = [candidate.original_title && candidate.original_title !== candidate.title ? candidate.original_title : '',
-                candidate.year, candidate.media_type === 'movie' ? '电影' : '电视剧'].filter(Boolean).join(' · ');
+                candidate.year, kindLabel].filter(Boolean).join(' · ');
             meta.append(element('small', '', sub));
             if (candidate.overview) meta.append(element('small', 'drama-add-candidate-overview', candidate.overview));
             row.append(poster, meta);
@@ -515,8 +517,8 @@
                     method: 'POST',
                     headers: {'Content-Type': 'application/json'},
                     body: JSON.stringify({title: candidate.title, tmdb_id: candidate.tmdb_id,
-                        media_type: candidate.media_type, year: candidate.year,
-                        poster: candidate.poster || ''}),
+                        media_type: candidate.media_type, category: candidate.category || '',
+                        year: candidate.year, poster: candidate.poster || ''}),
                 }).then(resp => resp.json()).then(data => {
                     if (!data.success) throw new Error(data.message || '添加失败');
                     closeAddModal();

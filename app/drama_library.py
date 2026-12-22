@@ -185,8 +185,35 @@ def category_for_sources(sources: Iterable[Any]) -> str:
     return CATEGORY_MOVIE
 
 
+TMDB_GENRE_ANIMATION = 16
+TMDB_GENRE_REALITY = 10764
+TMDB_GENRE_TALK = 10767
+
+
 def media_type_for_category(category: Any) -> str:
     return _CATEGORY_MEDIA_TYPE_MAP.get(str(category or "").strip(), MEDIA_TYPE_TV)
+
+
+def category_from_tmdb_genres(media_type: Any, genre_ids: Optional[Iterable[Any]]) -> str:
+    """根据 TMDB media_type 与 genre_ids 推断四类分类（movie/tv/animation/variety）。
+
+    仅对 tv 类型细分动漫（16）与综艺（10764/10767），movie 保持 movie。
+    优先级：动漫 > 综艺 > 电视剧。
+    """
+    mtype = str(media_type or "").strip().lower()
+    if mtype == MEDIA_TYPE_MOVIE:
+        return CATEGORY_MOVIE
+    gids = set()
+    for gid in genre_ids or []:
+        try:
+            gids.add(int(gid))
+        except Exception:
+            continue
+    if TMDB_GENRE_ANIMATION in gids:
+        return CATEGORY_ANIMATION
+    if TMDB_GENRE_REALITY in gids or TMDB_GENRE_TALK in gids:
+        return CATEGORY_VARIETY
+    return CATEGORY_TV
 
 
 def find_item_by_tmdbid(data: Dict[str, Any], tmdbid: Any, media_type: Any = None) -> Optional[Dict[str, Any]]:
