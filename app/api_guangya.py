@@ -59,11 +59,19 @@ class GuangyaAuthError(RuntimeError):
     """Raised when Guangya rejects the configured account token."""
 
 
+_PUBLIC_SESSION = requests.Session()
+_PUBLIC_ADAPTER = HTTPAdapter(pool_connections=16, pool_maxsize=32)
+_PUBLIC_SESSION.mount("http://", _PUBLIC_ADAPTER)
+_PUBLIC_SESSION.mount("https://", _PUBLIC_ADAPTER)
+
+
 class ClientGuangya:
     API_BASE = "https://api.guangyapan.com"
     LEGACY_API_BASE = "https://api.guangyapan.com/nd.bizuserres.s/v1"
     ACCOUNT_API_BASE = "https://account.guangyapan.com"
     CLIENT_ID = "aMe-8VSlkrbQXpUR"
+    _RESTORE_BATCH_SIZE = 50
+    _MAX_WRAPPER_UNWRAP_DEPTH = 3
 
     def __init__(self, access_token: str = "", refresh_token: str = "", timeout: int = 30):
         self.access_token = str(access_token or "").strip()
@@ -146,7 +154,7 @@ class ClientGuangya:
 
     @staticmethod
     def _public_post(path: str, payload: dict, timeout: int = 30) -> dict:
-        resp = requests.post(
+        resp = _PUBLIC_SESSION.post(
             ClientGuangya._api_url(path),
             json=payload,
             timeout=max(5, int(timeout or 30)),
@@ -291,7 +299,7 @@ class ClientGuangya:
             raise last_404
         return self._post(paths[-1], payload)
 
-    def fs_files(self, parent_id: str = "", page: int = 0, page_size: int = 100) -> dict:
+    def fs_files(self, parent_id: str = "", page: int = 0, page_size: int = 100, cursor=None) -> dict:
         # 注意：请求里带 resType=2 会被服务端当成「只看文件夹」过滤（纯文件目录返回空），
         # 定位文件会永远失败；不过滤、由调用方按 item.resType 自行区分文件/目录。
         payload = {
@@ -302,6 +310,8 @@ class ClientGuangya:
             "orderBy": 0,
             "sortType": 0,
         }
+        if cursor is not None:
+            payload["cursor"] = cursor
         return self._post_first_available(
             [
                 "/userres/v1/file/get_file_list",
@@ -369,7 +379,22 @@ class ClientGuangya:
                 return [item for item in items if isinstance(item, dict)]
         return []
 
-    def resolve_folder_path(self, folder_path: str) -> Tuple[str, str]:
+    def _find_child_dir_id(self, parent_id: str, part: str) -> Tuple[str, str]:
+        part_aliases = self._folder_name_aliases(part)
+        try:
+            items = self._fs_files_all(parent_id, strict=True)
+        except GuangyaAuthError:
+            raise
+        except Exception as exc:
+            return "", str(exc) or f"读取目录失败：{part}"
+        for item in items:
+            if not item.get("is_dir"):
+                continue
+            if self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
+                return str(item.get("id") or "").strip(), ""
+        return "", ""
+
+    def resolve_folder_path(self, folder_path: str, parent_id: str = "") -> Tuple[str, str]:
         parts = [
             part.strip()
             for part in re.split(r"[\\/]+", str(folder_path or "").strip().strip("/\\"))
@@ -378,29 +403,15 @@ class ClientGuangya:
         if not parts:
             return "", "目录路径为空"
 
-        parent_id = ""
-        for part in parts:
-            part_aliases = self._folder_name_aliases(part)
-            data = self.fs_files(parent_id=parent_id)
-            if not self._ok(data):
-                return "", self._message(data, f"读取目录失败：{part}")
-            items = self._extract_items(data)
-            matched = None
-            for raw in items:
-                if not isinstance(raw, dict):
-                    continue
-                item = self._normalize_item(raw)
-                if not item.get("is_dir"):
-                    continue
-                if self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
-                    matched = item
-                    break
-            if not matched:
-                return "", f"未找到光鸭目录：{'/'.join(parts[:parts.index(part) + 1])}"
-            parent_id = matched.get("id") or ""
-            if not parent_id:
-                return "", f"光鸭目录缺少 ID：{part}"
-        return parent_id, ""
+        current_parent = str(parent_id or "").strip()
+        for idx, part in enumerate(parts):
+            matched_id, err = self._find_child_dir_id(current_parent, part)
+            if err:
+                return "", err
+            if not matched_id:
+                return "", f"未找到光鸭目录：{'/'.join(parts[:idx + 1])}"
+            current_parent = matched_id
+        return current_parent, ""
 
     def ensure_folder_path(self, folder_path: str, parent_id: str = "") -> Tuple[str, str]:
         parts = [
@@ -410,16 +421,9 @@ class ClientGuangya:
         ]
         current_parent = str(parent_id or "").strip()
         for part in parts:
-            data = self.fs_files(parent_id=current_parent)
-            if not self._ok(data):
-                return "", self._message(data, f"读取目录失败：{part}")
-            matched_id = ""
-            part_aliases = self._folder_name_aliases(part)
-            for raw in self._extract_items(data):
-                item = self._normalize_item(raw)
-                if item.get("is_dir") and self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
-                    matched_id = str(item.get("id") or "").strip()
-                    break
+            matched_id, err = self._find_child_dir_id(current_parent, part)
+            if err:
+                return "", err
             if not matched_id:
                 created = self._post(
                     "/userres/v1/file/create_dir",
@@ -430,12 +434,9 @@ class ClientGuangya:
                 payload = created.get("data") if isinstance(created.get("data"), dict) else {}
                 matched_id = str(payload.get("fileId") or payload.get("id") or "").strip()
                 if not matched_id:
-                    refreshed = self.fs_files(parent_id=current_parent)
-                    for raw in self._extract_items(refreshed):
-                        item = self._normalize_item(raw)
-                        if item.get("is_dir") and self._folder_name_aliases(item.get("name") or "").intersection(part_aliases):
-                            matched_id = str(item.get("id") or "").strip()
-                            break
+                    matched_id, refresh_err = self._find_child_dir_id(current_parent, part)
+                    if refresh_err:
+                        return "", refresh_err
             if not matched_id:
                 return "", f"光鸭目录缺少 ID：{part}"
             current_parent = matched_id
@@ -552,25 +553,73 @@ class ClientGuangya:
             return "", "获取分享访问令牌失败：接口未返回 accessToken"
         return token, ""
 
+    @staticmethod
+    def _pagination_done(data: dict, batch_len: int, total_collected: int, page_size: int = 100):
+        payload = data.get("data") if isinstance(data, dict) and isinstance(data.get("data"), dict) else {}
+        if "hasMore" in payload:
+            has_more = payload.get("hasMore")
+            if has_more is False or has_more is None:
+                return True, None
+        total = payload.get("total")
+        if total is not None and not isinstance(total, bool):
+            try:
+                if total_collected >= int(total):
+                    return True, None
+            except (TypeError, ValueError):
+                pass
+        if batch_len < page_size:
+            return True, None
+        if "cursor" in payload and payload.get("cursor") is not None:
+            return False, payload.get("cursor")
+        return False, None
+
+    @staticmethod
+    def _is_transient_share_error(msg: str) -> bool:
+        low = str(msg or "").lower()
+        return any(tok in low for tok in ("频繁", "限流", "繁忙", "稍后", "超时", "rate", "too many", "timeout"))
+
     def _share_files_list(self, access_token: str, parent_id: str = "") -> Tuple[List[dict], str]:
         items = []
         seen = set()
+        seen_cursors = set()
         page = 1
+        cursor = None
         while True:
-            data = self._public_post(
-                "/userres/v1/get_share_page_files_list",
-                {
-                    "accessToken": access_token,
-                    "parentId": parent_id or "",
-                    "page": page,
-                    "pageSize": 100,
-                    "orderBy": 0,
-                    "sortType": 0,
-                },
-                timeout=self.timeout,
-            )
+            payload = {
+                "accessToken": access_token,
+                "parentId": parent_id or "",
+                "page": page,
+                "pageSize": 100,
+                "orderBy": 0,
+                "sortType": 0,
+            }
+            if cursor is not None:
+                payload["cursor"] = cursor
+            data = {}
+            last_err = ""
+            for attempt in range(3):
+                try:
+                    data = self._public_post(
+                        "/userres/v1/get_share_page_files_list",
+                        payload,
+                        timeout=self.timeout,
+                    )
+                except requests.RequestException as exc:
+                    data = {}
+                    last_err = str(exc)
+                    if attempt < 2:
+                        time.sleep(2 * (attempt + 1))
+                        continue
+                    return [], last_err or "获取分享文件列表失败"
+                if self._ok(data):
+                    break
+                last_err = self._message(data, "获取分享文件列表失败")
+                if attempt < 2 and self._is_transient_share_error(last_err):
+                    time.sleep(2 * (attempt + 1))
+                    continue
+                return [], last_err
             if not self._ok(data):
-                return [], self._message(data, "获取分享文件列表失败")
+                return [], last_err or self._message(data, "获取分享文件列表失败")
             batch = [self._normalize_item(item) for item in self._extract_items(data)]
             if any(not item["id"] for item in batch):
                 return [], "分享文件列表缺少文件 ID"
@@ -579,8 +628,14 @@ class ClientGuangya:
                 return [], "分享文件列表分页重复，请稍后重试"
             items.extend(new_items)
             seen.update(item["id"] for item in new_items)
-            if len(batch) < 100:
+            done, next_cursor = self._pagination_done(data, len(batch), len(items), page_size=100)
+            if done:
                 return items, ""
+            if next_cursor is not None:
+                if next_cursor == cursor or next_cursor in seen_cursors:
+                    return [], "分享文件列表分页重复，请稍后重试"
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
             page += 1
 
     def get_download_url(self, file_id: str) -> Tuple[str, str]:
@@ -682,13 +737,19 @@ class ClientGuangya:
 
     def _fs_files_all(self, parent_id: str, strict: bool = False) -> List[dict]:
         items: List[dict] = []
+        seen = set()
+        seen_cursors = set()
         page = 0
+        cursor = None
         while True:
             data = {}
             last_err = ""
             for attempt in range(3 if strict else 1):
                 try:
-                    data = self.fs_files(parent_id=parent_id, page=page, page_size=100)
+                    if cursor is not None:
+                        data = self.fs_files(parent_id=parent_id, page=page, page_size=100, cursor=cursor)
+                    else:
+                        data = self.fs_files(parent_id=parent_id, page=page, page_size=100)
                 except GuangyaAuthError:
                     raise
                 except Exception as exc:
@@ -706,9 +767,35 @@ class ClientGuangya:
                     )
                 break
             batch = [self._normalize_item(raw) for raw in self._extract_items(data)]
-            items.extend(batch)
-            if len(batch) < 100:
+            new_items = []
+            for item in batch:
+                item_id = item.get("id")
+                if item_id:
+                    if item_id in seen:
+                        continue
+                    seen.add(item_id)
+                new_items.append(item)
+            if batch and not new_items:
+                if strict:
+                    raise RuntimeError(
+                        f"光鸭目录读取失败（fileId={parent_id or '根目录'}）：目录列表分页重复"
+                    )
+                logger.warning("光鸭目录列表分页重复，已提前结束: fileId=%s", parent_id or "根目录")
                 break
+            items.extend(new_items)
+            done, next_cursor = self._pagination_done(data, len(batch), len(items), page_size=100)
+            if done:
+                break
+            if next_cursor is not None:
+                if next_cursor == cursor or next_cursor in seen_cursors:
+                    if strict:
+                        raise RuntimeError(
+                            f"光鸭目录读取失败（fileId={parent_id or '根目录'}）：目录列表游标未前进"
+                        )
+                    logger.warning("光鸭目录列表游标未前进，已提前结束: fileId=%s", parent_id or "根目录")
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
             page += 1
         return items
 
@@ -730,7 +817,7 @@ class ClientGuangya:
         display = f"{base} ({year})" if year else base
 
         def walk(parent_id: str, season: int) -> None:
-            entries = [item for item in self._fs_files_all(parent_id) if item.get("id")]
+            entries = [item for item in self._fs_files_all(parent_id, strict=True) if item.get("id")]
             videos = [
                 item for item in entries
                 if not item.get("is_dir")
@@ -839,9 +926,10 @@ class ClientGuangya:
                     fallback = str(entry.get("id") or "").strip()
             return fallback
 
-        root_entries = self._fs_files_all(dest_folder_id, strict=True)
-        root_sigs = index_folder(dest_folder_id, 1)
-        plan: List[Tuple[str, List[str]]] = []
+        is_new_root = not str(dest_folder_id or "").strip()
+        root_entries = [] if is_new_root else self._fs_files_all(dest_folder_id, strict=True)
+        root_sigs = set() if is_new_root else index_folder(dest_folder_id, 1)
+        plan: List[Tuple[object, List[str]]] = []
         skipped = 0
         for item in items:
             name = (item.get("name") or "").strip()
@@ -851,25 +939,29 @@ class ClientGuangya:
             if item.get("is_dir"):
                 season = self._season_from_dir_name(name)
                 if not season:
-                    plan.append((dest_folder_id, [item_id]))
+                    plan.append((("__season__", 0) if is_new_root else dest_folder_id, [item_id]))
                     continue
-                dest_season_id = find_season_dir(root_entries, season)
-                if not dest_season_id:
-                    dest_season_id, err = self.ensure_folder_path(
-                        f"Season {season}", parent_id=dest_folder_id
-                    )
-                    if err or not dest_season_id:
-                        raise RuntimeError(
-                            f"无法确认目标季目录 Season {season}：{err or '缺少目录 ID'}"
-                        )
-                    # Refresh so later seasons see the folder we just ensured.
-                    root_entries = self._fs_files_all(dest_folder_id, strict=True)
                 children, cerr = self._share_files_list(share_access_token, parent_id=item_id)
                 if cerr:
                     raise RuntimeError(f"读取分享目录 {name} 失败：{cerr}")
                 if not children:
                     continue
-                season_sigs = index_folder(dest_season_id, season)
+                if is_new_root:
+                    dest_season_id = ("__season__", season)
+                    season_sigs = set()
+                else:
+                    dest_season_id = find_season_dir(root_entries, season)
+                    if not dest_season_id:
+                        dest_season_id, err = self.ensure_folder_path(
+                            f"Season {season}", parent_id=dest_folder_id
+                        )
+                        if err or not dest_season_id:
+                            raise RuntimeError(
+                                f"无法确认目标季目录 Season {season}：{err or '缺少目录 ID'}"
+                            )
+                        # Refresh so later seasons see the folder we just ensured.
+                        root_entries = self._fs_files_all(dest_folder_id, strict=True)
+                    season_sigs = index_folder(dest_season_id, season)
                 ids = []
                 for child in children:
                     child_id = str(child.get("id") or "").strip()
@@ -897,7 +989,7 @@ class ClientGuangya:
             if not fe and ("name", name.lower()) in root_sigs:
                 skipped += 1
                 continue
-            plan.append((dest_folder_id, [item_id]))
+            plan.append((("__season__", 0) if is_new_root else dest_folder_id, [item_id]))
         # Merge groups sharing the same destination, preserving order.
         merged: Dict[str, List[str]] = {}
         order: List[str] = []
@@ -907,6 +999,19 @@ class ClientGuangya:
                 order.append(parent_id)
             merged[parent_id].extend(ids)
         return [(pid, merged[pid]) for pid in order], skipped
+
+    def _restore_share_batches(self, access_token: str, dest_id: str, file_ids: List[str]) -> Tuple[bool, str, dict]:
+        batch_size = max(1, int(self._RESTORE_BATCH_SIZE or 50))
+        last_data: dict = {}
+        for start in range(0, len(file_ids), batch_size):
+            chunk = file_ids[start:start + batch_size]
+            last_data = self._post(
+                "/userres/v1/restore_share",
+                {"accessToken": access_token, "fileIds": chunk, "parentId": dest_id},
+            )
+            if not self._ok(last_data):
+                return False, self._message(last_data, "光鸭转存失败"), last_data
+        return True, "", last_data
 
     def receive_share_link(
         self,
@@ -946,13 +1051,17 @@ class ClientGuangya:
                 return {"success": False, "need_select": True, "items": items, "message": "分享包含多个项目"}
             selected_ids = [item["id"] for item in items if item.get("id")]
 
+        base_target_cid = target_cid
+        skipped_existing = 0
         if folder_name:
-            # Replace just the shared wrapper directory. Preserve season and
-            # other subdirectories, as well as every individual file name.
-            if (len(items) == 1 and items[0].get("is_dir") and not re.fullmatch(
-                r"(?:S\d{1,2}|Season[ ._-]*\d+|第[一二三四五六七八九十\d]+季)",
-                items[0].get("name", "").strip(), re.IGNORECASE,
-            )):
+            # Replace nested shared wrapper directories (up to 3 levels). Preserve
+            # season and other subdirectories, as well as every individual file name.
+            for _ in range(self._MAX_WRAPPER_UNWRAP_DEPTH):
+                if not (len(items) == 1 and items[0].get("is_dir") and not re.fullmatch(
+                    r"(?:S\d{1,2}|Season[ ._-]*\d+|第[一二三四五六七八九十\d]+季)",
+                    items[0].get("name", "").strip(), re.IGNORECASE,
+                )):
+                    break
                 children, err = self._share_files_list(access_token, parent_id=items[0]["id"])
                 if err:
                     return {"success": False, "message": err}
@@ -962,27 +1071,21 @@ class ClientGuangya:
                 selected_ids = [item["id"] for item in children if item.get("id")]
             if not selected_ids:
                 return {"success": False, "message": "分享文件列表缺少文件 ID"}
-            folder_id, err = self.ensure_folder_path(folder_name, parent_id=target_cid)
-            if err or not folder_id:
-                return {"success": False, "message": err or "创建标题文件夹失败"}
-            target_cid = folder_id
 
-        skipped_existing = 0
-        if folder_name:
-            # Merge season dirs into the existing one and skip episodes already
-            # stored, so re-transfers never spawn 'Season 1 (N)' folders or
-            # 'name (N).mp4' duplicates. If the dedupe plan cannot be built
-            # (e.g. the cloud rate-limits a listing call), abort the transfer
-            # with a clear error — a silent raw restore would recreate the
-            # exact duplicate-folder mess this planner exists to prevent.
+            # Look up existing title dir before creating anything so a failed
+            # dedupe/share listing never leaves an empty title folder behind.
+            existing_folder_id = ""
             try:
+                existing_folder_id, lookup_err = self._find_child_dir_id(base_target_cid, folder_name)
+                if lookup_err:
+                    raise RuntimeError(lookup_err)
                 selected_set = set(selected_ids)
                 selected_items = [
                     item for item in items
                     if str(item.get("id") or "").strip() in selected_set
                 ]
                 plan, skipped_existing = self._plan_share_restore(
-                    selected_items, target_cid, access_token
+                    selected_items, existing_folder_id, access_token
                 )
             except GuangyaAuthError:
                 raise
@@ -993,34 +1096,56 @@ class ClientGuangya:
                     "message": f"光鸭去重检查失败（{exc}），为避免产生重复文件夹本次未转存，请稍后重试",
                 }
             if not plan:
+                target_cid = existing_folder_id or base_target_cid
                 result = {
                     "success": True,
                     "message": f"光鸭转存完成，{skipped_existing} 个已存在文件已跳过",
                     "folder_name": folder_name, "target_cid": target_cid,
                     "skipped_existing": skipped_existing,
                 }
-                try:
-                    result["rename"] = self.rename_files_with_title(target_cid, folder_name)
-                except Exception as exc:
-                    result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
-                                        "items": [], "error": str(exc)}
+                if existing_folder_id:
+                    try:
+                        result["rename"] = self.rename_files_with_title(existing_folder_id, folder_name)
+                    except Exception as exc:
+                        result["rename"] = {"renamed": 0, "skipped": 0, "conflicts": 0, "failed": 1,
+                                            "items": [], "error": str(exc)}
                 return result
-            last_data: dict = {}
+
+            if existing_folder_id:
+                folder_id = existing_folder_id
+            else:
+                folder_id, err = self.ensure_folder_path(folder_name, parent_id=base_target_cid)
+                if err or not folder_id:
+                    return {"success": False, "message": err or "创建标题文件夹失败"}
+            target_cid = folder_id
+
+            resolved_plan: List[Tuple[str, List[str]]] = []
+            season_dir_cache: Dict[int, str] = {}
             for dest_id, ids in plan:
-                last_data = self._post(
-                    "/userres/v1/restore_share",
-                    {"accessToken": access_token, "fileIds": ids, "parentId": dest_id},
-                )
-                if not self._ok(last_data):
-                    return {"success": False, "message": self._message(last_data, "光鸭转存失败"), "raw": last_data}
+                if isinstance(dest_id, tuple) and len(dest_id) == 2 and dest_id[0] == "__season__":
+                    season_no = int(dest_id[1] or 0)
+                    if season_no <= 0:
+                        resolved_plan.append((folder_id, ids))
+                    else:
+                        if season_no not in season_dir_cache:
+                            sdir_id, serr = self.ensure_folder_path(f"Season {season_no}", parent_id=folder_id)
+                            if serr or not sdir_id:
+                                return {"success": False, "message": serr or f"创建季目录 Season {season_no} 失败"}
+                            season_dir_cache[season_no] = sdir_id
+                        resolved_plan.append((season_dir_cache[season_no], ids))
+                else:
+                    resolved_plan.append((dest_id, ids))
+
+            last_data: dict = {}
+            for dest_id, ids in resolved_plan:
+                ok, err_msg, last_data = self._restore_share_batches(access_token, dest_id, ids)
+                if not ok:
+                    return {"success": False, "message": err_msg, "raw": last_data}
             data = last_data
         else:
-            data = self._post(
-                "/userres/v1/restore_share",
-                {"accessToken": access_token, "fileIds": selected_ids, "parentId": target_cid},
-            )
-            if not self._ok(data):
-                return {"success": False, "message": self._message(data, "光鸭转存失败"), "raw": data}
+            ok, err_msg, data = self._restore_share_batches(access_token, target_cid, selected_ids)
+            if not ok:
+                return {"success": False, "message": err_msg, "raw": data}
         result = {
             "success": True, "message": "光鸭转存完成", "raw": data,
             "folder_name": folder_name, "target_cid": target_cid,

@@ -284,6 +284,7 @@ def test_create_directory_failure_does_not_fall_back_to_original_name():
     client = ClientGuangya(access_token='token')
     with patch.object(client, '_share_access_token', return_value=('access', '')), \
          patch.object(client, '_share_files_list', return_value=([item('e1', 'E01.mkv')], '')), \
+         patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}), \
          patch.object(client, 'ensure_folder_path', return_value=('', '创建失败')), \
          patch.object(client, '_post') as post:
         result = client.receive_share_link(LINK, target_cid='target', folder_name='标题')
@@ -308,14 +309,55 @@ def test_manual_selection_only_reads_selected_wrapper():
 def test_share_listing_reads_all_pages():
     client = ClientGuangya(access_token='token')
     with patch.object(client, '_public_post', side_effect=[
-        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)]}},
-        {'code': 0, 'data': {'list': [{'fileId': '100'}]}},
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)], 'total': 195, 'cursor': 100, 'hasMore': True}},
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100, 195)], 'total': 195, 'cursor': 200, 'hasMore': None}},
     ]) as post:
         items, error = client._share_files_list('access', parent_id='source')
     assert not error
-    assert len(items) == 101
-    assert [call.args[1]['page'] for call in post.call_args_list] == [1, 2]
+    assert len(items) == 195
+    assert 'cursor' not in post.call_args_list[0].args[1]
+    assert post.call_args_list[1].args[1]['cursor'] == 100
     assert all(call.args[1]['parentId'] == 'source' for call in post.call_args_list)
+
+
+def test_share_listing_stops_at_exact_100_when_no_more():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_public_post', return_value={
+        'code': 0,
+        'data': {'list': [{'fileId': str(i)} for i in range(100)], 'total': 100, 'cursor': 100, 'hasMore': None},
+    }) as post:
+        items, error = client._share_files_list('access', parent_id='source')
+    assert not error
+    assert len(items) == 100
+    assert post.call_count == 1
+
+
+def test_share_listing_stops_on_stalled_cursor():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_public_post', side_effect=[
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)], 'total': 250, 'cursor': 100, 'hasMore': True}},
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100, 200)], 'total': 250, 'cursor': 100, 'hasMore': True}},
+    ]):
+        items, error = client._share_files_list('access', parent_id='source')
+    assert items == []
+    assert '分页重复' in error
+
+
+def test_fs_files_all_uses_cursor_and_guards_duplicate_pages():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, 'fs_files', side_effect=[
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)], 'total': 120, 'cursor': 100, 'hasMore': True}},
+        {'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100, 120)], 'total': 120, 'cursor': 200, 'hasMore': None}},
+    ]) as fs:
+        items = client._fs_files_all('folder_1', strict=True)
+    assert len(items) == 120
+    assert fs.call_args_list[1].kwargs['cursor'] == 100
+
+    with patch.object(client, 'fs_files', return_value={
+        'code': 0, 'data': {'list': [{'fileId': str(i)} for i in range(100)]},
+    }):
+        with pytest.raises(RuntimeError, match='分页重复'):
+            client._fs_files_all('folder_1', strict=True)
 
 
 def test_page_error_does_not_return_partial_files():
@@ -430,3 +472,79 @@ def test_plan_listing_retries_transient_failure_then_succeeds():
     assert result['success']
     assert sleep_mock.called
     assert _restore_share_call(post).args[1]['fileIds'] == ['f1']
+
+
+def test_resolve_and_ensure_folder_path_scan_past_first_100():
+    client = ClientGuangya(access_token='token')
+    page1 = [{'fileId': f'd{i}', 'fileName': f'剧集{i}', 'resType': 2} for i in range(100)]
+    page2 = [{'fileId': 'target_101', 'fileName': '目标剧 (2026)', 'resType': 2}]
+    with patch.object(client, 'fs_files', side_effect=[
+        {'code': 0, 'data': {'list': page1, 'total': 101, 'cursor': 100, 'hasMore': True}},
+        {'code': 0, 'data': {'list': page2, 'total': 101, 'cursor': 200, 'hasMore': None}},
+    ]) as fs:
+        fid, err = client.resolve_folder_path('目标剧 (2026)')
+    assert not err
+    assert fid == 'target_101'
+    assert fs.call_args_list[1].kwargs['cursor'] == 100
+
+
+def test_restore_share_splits_large_file_list_into_batches():
+    client = ClientGuangya(access_token='token')
+    eps = [item(f'e{i}', f'S01E{i:03d}.mkv') for i in range(1, 126)]
+    with patch.object(client, '_share_access_token', return_value=('access', '')),          patch.object(client, '_share_files_list', return_value=(eps, '')),          patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}),          patch.object(client, '_post', side_effect=[
+             {'code': 0, 'data': {'fileId': 'new_dir'}},
+             {'code': 0}, {'code': 0}, {'code': 0},
+         ]) as post:
+        res = client.receive_share_link(LINK, target_cid='target', accept_all=True, folder_name='遮天 (2023)')
+    assert res['success']
+    restores = [c.args[1]['fileIds'] for c in post.call_args_list if c.args[0] == '/userres/v1/restore_share']
+    assert [len(b) for b in restores] == [50, 50, 25]
+
+
+def test_share_files_list_retries_transient_rate_limit():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_public_post', side_effect=[
+        {'code': 145, 'msg': '操作过于频繁'},
+        {'code': 0, 'data': {'list': [{'fileId': '1'}], 'total': 1, 'hasMore': None}},
+    ]) as pub, patch('app.api_guangya.time.sleep') as sleep_mock:
+        items, err = client._share_files_list('access', parent_id='s1')
+    assert not err
+    assert len(items) == 1
+    assert pub.call_count == 2
+    assert sleep_mock.call_count == 1
+
+
+def test_new_title_folder_is_not_created_when_share_season_listing_fails():
+    client = ClientGuangya(access_token='token')
+    share_root = [item('sw', '遮天 (2023)', True)]
+    wrapper_children = [item('sd', 'Season 1', True)]
+    with patch.object(client, '_share_access_token', return_value=('access', '')),          patch.object(client, '_share_files_list', side_effect=[
+             (share_root, ''), (wrapper_children, ''), ([], '分享文件列表分页重复，请稍后重试'),
+         ]),          patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}),          patch.object(client, '_post', return_value={'code': 0}) as post:
+        res = client.receive_share_link(LINK, target_cid='target', folder_name='遮天 (2023)')
+    assert not res['success']
+    assert '去重检查失败' in res['message']
+    assert not any(c.args[0] == '/userres/v1/file/create_dir' for c in post.call_args_list)
+
+
+def test_nested_wrapper_directories_unwrap_up_to_three_levels():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, '_share_access_token', return_value=('access', '')),          patch.object(client, '_share_files_list', side_effect=[
+             ([item('w1', '分享合集', True)], ''),
+             ([item('w2', '遮天 (2023)', True)], ''),
+             ([item('e1', 'S01E01.mkv')], ''),
+         ]),          patch.object(client, 'fs_files', return_value={'code': 0, 'data': {'list': []}}),          patch.object(client, '_post', side_effect=[
+             {'code': 0, 'data': {'fileId': 'new_dir'}}, {'code': 0},
+         ]) as post:
+        res = client.receive_share_link(LINK, target_cid='target', folder_name='遮天 (2023)')
+    assert res['success']
+    restores = [c.args[1]['fileIds'] for c in post.call_args_list if c.args[0] == '/userres/v1/restore_share']
+    assert restores == [['e1']]
+
+
+def test_rename_reports_listing_failure_instead_of_silently_skipping():
+    client = ClientGuangya(access_token='token')
+    with patch.object(client, 'fs_files', return_value={'code': 145, 'msg': '操作过于频繁'}),          patch('app.api_guangya.time.sleep'):
+        res = client.rename_files_with_title('folder_1', '遮天 (2023)')
+    assert res['failed'] == 1
+    assert '操作过于频繁' in res['items'][0]['message']

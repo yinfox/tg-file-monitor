@@ -1866,6 +1866,23 @@ class Client115:
         except Exception:
             return json.loads(resp.text)
 
+    def _share_snap_total_count(self, snap_resp: Dict[str, Any]) -> Optional[int]:
+        if not isinstance(snap_resp, dict):
+            return None
+        sources = [snap_resp]
+        data = snap_resp.get('data')
+        if isinstance(data, dict):
+            sources.insert(0, data)
+        for src in sources:
+            for key in ('count', 'total', 'total_count'):
+                val = src.get(key)
+                if val is not None and not isinstance(val, bool):
+                    try:
+                        return int(val)
+                    except (TypeError, ValueError):
+                        pass
+        return None
+
     def receive_share_link(
         self,
         link: str,
@@ -1881,12 +1898,6 @@ class Client115:
                 'success': False,
                 'message': 'p115client未初始化，无法转存分享链接',
                 'error': 'P115CLIENT_NOT_AVAILABLE'
-            }
-        if not share_extract_payload:
-            return {
-                'success': False,
-                'message': 'p115client工具不可用，无法解析分享链接',
-                'error': 'P115CLIENT_UTIL_MISSING'
             }
 
         try:
@@ -1909,29 +1920,49 @@ class Client115:
 
         selected_ids = [str(fid) for fid in (file_ids or []) if fid]
         api_timeout_seconds = self._coerce_share_api_timeout(api_timeout_seconds)
+        page_limit = max(1, min(1000, int(list_limit or 200)))
         items = []
         if not selected_ids:
+            seen_ids = set()
+            offset = 0
             try:
-                snap_resp = self._share_snap_with_retry(
-                    {
-                        'share_code': share_code,
-                        'receive_code': receive_code,
-                        'cid': 0,
-                        'limit': list_limit,
-                        'offset': 0,
-                    },
-                    api_timeout_seconds,
-                    max_attempts=share_snap_max_attempts,
-                )
-                items = self._extract_share_items(snap_resp)
-                failure_message = self._share_api_failure_message(snap_resp)
-                if failure_message and not items:
-                    return {
-                        'success': False,
-                        'message': f'读取分享列表失败: {failure_message}',
-                        'error': 'SHARE_SNAP_FAILED',
-                        'response': snap_resp,
-                    }
+                while True:
+                    snap_resp = self._share_snap_with_retry(
+                        {
+                            'share_code': share_code,
+                            'receive_code': receive_code,
+                            'cid': 0,
+                            'limit': page_limit,
+                            'offset': offset,
+                        },
+                        api_timeout_seconds,
+                        max_attempts=share_snap_max_attempts,
+                    )
+                    batch = self._extract_share_items(snap_resp)
+                    failure_message = self._share_api_failure_message(snap_resp)
+                    if failure_message and (not batch or items):
+                        return {
+                            'success': False,
+                            'message': f'读取分享列表失败: {failure_message}',
+                            'error': 'SHARE_SNAP_FAILED',
+                            'response': snap_resp,
+                        }
+                    new_items = [it for it in batch if it['id'] not in seen_ids]
+                    if batch and not new_items:
+                        return {
+                            'success': False,
+                            'message': '读取分享列表失败: 分页返回重复数据，请稍后重试',
+                            'error': 'SHARE_SNAP_FAILED',
+                            'response': snap_resp,
+                        }
+                    items.extend(new_items)
+                    seen_ids.update(it['id'] for it in new_items)
+                    total_count = self._share_snap_total_count(snap_resp)
+                    if total_count is not None and len(items) >= total_count:
+                        break
+                    if len(batch) < page_limit:
+                        break
+                    offset += len(batch)
             except Exception as e:
                 if _p115_looks_like_timeout(e):
                     attempts = getattr(e, "attempts", 1)
@@ -1968,36 +1999,38 @@ class Client115:
                     'message': '分享链接包含多个项目，请选择要转存的条目',
                 }
 
+        batch_size = 100
         try:
-            recv_payload = {
-                'share_code': share_code,
-                'receive_code': receive_code,
-                'file_id': ",".join(selected_ids),
-            }
-            if target_cid:
-                recv_payload['cid'] = target_cid
-            resp = self._call_share_api(
-                "share_receive",
-                self.p115_client.share_receive,
-                recv_payload,
-                api_timeout_seconds,
-            )
-            if isinstance(resp, dict) and resp.get('state', True):
-                return {
-                    'success': True,
-                    'message': '✅ 转存完成',
-                    'response': resp,
-                    'items': items,
-                    'file_ids': selected_ids,
+            resp = {}
+            for start in range(0, len(selected_ids), batch_size):
+                chunk = selected_ids[start:start + batch_size]
+                recv_payload = {
+                    'share_code': share_code,
+                    'receive_code': receive_code,
+                    'file_id': ",".join(chunk),
                 }
-            error_msg = ''
-            if isinstance(resp, dict):
-                error_msg = resp.get('error') or resp.get('message') or ''
+                if target_cid:
+                    recv_payload['cid'] = target_cid
+                resp = self._call_share_api(
+                    "share_receive",
+                    self.p115_client.share_receive,
+                    recv_payload,
+                    api_timeout_seconds,
+                )
+                failure_msg = self._share_api_failure_message(resp) if isinstance(resp, dict) else "响应格式异常"
+                if not isinstance(resp, dict) or failure_msg:
+                    return {
+                        'success': False,
+                        'message': f'转存失败: {failure_msg or resp}',
+                        'error': 'SHARE_RECEIVE_FAILED',
+                        'response': resp,
+                    }
             return {
-                'success': False,
-                'message': f'转存失败: {error_msg or resp}',
-                'error': 'SHARE_RECEIVE_FAILED',
+                'success': True,
+                'message': '✅ 转存完成',
                 'response': resp,
+                'items': items,
+                'file_ids': selected_ids,
             }
         except Exception as e:
             if _p115_looks_like_timeout(e):

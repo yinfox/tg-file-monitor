@@ -1315,19 +1315,46 @@ class PlayAccountGuangya:
         }
 
     # ---------- 目录 / 文件定位 ----------
+    def _fetch_fs_page(self, parent_id: str, page: int, cursor):
+        if cursor is not None:
+            return self.client.fs_files(parent_id=parent_id, page=page, page_size=100, cursor=cursor)
+        return self.client.fs_files(parent_id=parent_id, page=page, page_size=100)
+
     def _list_children(self, parent_id: str):
         items = []
+        seen = set()
+        seen_cursors = set()
         page = 0
+        cursor = None
+        cg = _pp().ClientGuangya
         while True:
-            data = self.client.fs_files(parent_id=parent_id, page=page, page_size=100)
-            if not _pp().ClientGuangya._ok(data):
+            data = self._fetch_fs_page(parent_id, page, cursor)
+            if not cg._ok(data):
                 _pp().logger.warning("[PlayProxy] %s 光鸭列目录失败: %s", self.name,
-                               _pp().ClientGuangya._message(data, "未知错误"))
+                               cg._message(data, "未知错误"))
                 return items
-            batch = [_pp().ClientGuangya._normalize_item(raw) for raw in _pp().ClientGuangya._extract_items(data)]
-            items.extend(batch)
-            if len(batch) < 100:
+            batch = [cg._normalize_item(raw) for raw in cg._extract_items(data)]
+            new_items = []
+            for item in batch:
+                iid = item.get("id")
+                if iid:
+                    if iid in seen:
+                        continue
+                    seen.add(iid)
+                new_items.append(item)
+            if batch and not new_items:
+                _pp().logger.warning("[PlayProxy] %s 光鸭列目录分页重复，提前结束", self.name)
                 return items
+            items.extend(new_items)
+            done, next_cursor = cg._pagination_done(data, len(batch), len(items), page_size=100)
+            if done:
+                return items
+            if next_cursor is not None:
+                if next_cursor == cursor or next_cursor in seen_cursors:
+                    _pp().logger.warning("[PlayProxy] %s 光鸭列目录游标未前进，提前结束", self.name)
+                    return items
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
             page += 1
 
     def _scan_children_and_cache(self, parent_id: str, name: str, want_dir: bool, allow_strm: bool = False):
@@ -1337,22 +1364,33 @@ class PlayAccountGuangya:
         dir_cache = getattr(self, "_dir_id_cache", None)
         file_cache = getattr(self, "_file_meta_cache", None)
         video_exts = _pp()._VIDEO_EXTS
+        cg = _pp().ClientGuangya
 
         exact_match = None
         strm_match = None
+        seen = set()
+        seen_cursors = set()
+        total_collected = 0
         page = 0
+        cursor = None
         while True:
-            data = self.client.fs_files(parent_id=parent_id, page=page, page_size=100)
-            if not _pp().ClientGuangya._ok(data):
+            data = self._fetch_fs_page(parent_id, page, cursor)
+            if not cg._ok(data):
                 _pp().logger.warning("[PlayProxy] %s 光鸭列目录失败: %s", self.name,
-                               _pp().ClientGuangya._message(data, "未知错误"))
+                               cg._message(data, "未知错误"))
                 break
-            batch = [_pp().ClientGuangya._normalize_item(raw) for raw in _pp().ClientGuangya._extract_items(data)]
+            batch = [cg._normalize_item(raw) for raw in cg._extract_items(data)]
+            new_count = 0
             for item in batch:
                 is_dir = bool(item.get("is_dir"))
                 iname = str(item.get("name") or "")
                 iname_l = iname.lower()
                 iid = str(item.get("id") or "")
+                if iid:
+                    if iid in seen:
+                        continue
+                    seen.add(iid)
+                new_count += 1
                 if is_dir:
                     if dir_cache is not None and iname_l and iid:
                         dir_cache.set(f"dir:{parent_id}:{iname_l}", iid, 3600)
@@ -1376,11 +1414,22 @@ class PlayAccountGuangya:
                             cstem, cext = os.path.splitext(iname)
                             if cstem.lower() == target_stem and cext.lower() in video_exts:
                                 strm_match = item
+            total_collected += new_count
             # 预填完整页兄弟缓存后命中即早停
             if exact_match is not None:
                 return exact_match
-            if len(batch) < 100:
+            if batch and new_count == 0:
+                _pp().logger.warning("[PlayProxy] %s 光鸭列目录分页重复，提前结束", self.name)
                 break
+            done, next_cursor = cg._pagination_done(data, len(batch), total_collected, page_size=100)
+            if done:
+                break
+            if next_cursor is not None:
+                if next_cursor == cursor or next_cursor in seen_cursors:
+                    _pp().logger.warning("[PlayProxy] %s 光鸭列目录游标未前进，提前结束", self.name)
+                    break
+                seen_cursors.add(next_cursor)
+                cursor = next_cursor
             page += 1
         if not want_dir and strm_match is not None:
             _pp().logger.info("[PlayProxy] strm 命中云端文件: %s -> %s", name, strm_match.get("name"))

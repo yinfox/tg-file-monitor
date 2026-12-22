@@ -125,3 +125,29 @@ def test_schedule_disabled_by_config():
 
     asyncio.run(run())
     assert bot_monitor._GUANGYA_RECHECK_TASKS.get(LINK) is None
+
+
+def test_recheck_loop_routes_season_files_into_season_subdir():
+    from app.api_guangya import ClientGuangya
+
+    class SeasonClient(FakeGuangyaClient):
+        def _season_from_dir_name(self, name):
+            return ClientGuangya._season_from_dir_name(name)
+
+        def _fs_files_all(self, parent_id, strict=False):
+            return [{'id': 's1_existing', 'name': 'Season 1', 'is_dir': True}]
+
+        def _share_files_list(self, token, parent_id=''):
+            if parent_id == '':
+                return [{'id': 'dir_s1', 'name': 'Season 1', 'is_dir': True}], ''
+            return [
+                {'id': '01', 'name': 'S01E01.mp4', 'is_dir': False},
+                {'id': '02', 'name': 'S01E02.mp4', 'is_dir': False},
+            ], ''
+
+    client = SeasonClient([])
+    bot_monitor._GUANGYA_RECHECK_TASKS.pop(LINK, None)
+    asyncio.run(bot_monitor._guangya_transfer_recheck_loop(
+        client, {}, LINK, '遮天 (2023)', 'base_cid',
+        snapshot_ids={'01'}, delays=[0]))
+    assert client.restored == [('s1_existing', ['02'])]

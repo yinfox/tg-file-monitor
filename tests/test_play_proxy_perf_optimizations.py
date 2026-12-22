@@ -469,3 +469,29 @@ def test_client115_upload_credentials_cached_and_refreshed_on_init_failure():
     r3 = c.check_file_exists("C" * 40, 4096, "c.mkv", target="U_1_999")
     assert r3["success"] and r3["can_transfer"] and r3["pickcode"] == "pc3"
     assert c.p115_client.upload_key.call_count == 2
+
+
+def test_guangya_play_proxy_cursor_pagination_and_duplicate_guard():
+    from unittest.mock import MagicMock
+    from app import play_proxy as pp
+
+    acct = pp.PlayAccountGuangya.__new__(pp.PlayAccountGuangya)
+    acct.name = "gy-test"
+    acct._dir_id_cache = pp._TTLCache()
+    acct._file_meta_cache = pp._TTLCache()
+    acct.client = MagicMock()
+    page1 = [{"fileId": f"f{i}", "fileName": f"E{i:03d}.mkv", "resType": 1, "fileSize": 100} for i in range(100)]
+    page2 = [{"fileId": f"f{i}", "fileName": f"E{i:03d}.mkv", "resType": 1, "fileSize": 100} for i in range(100, 120)]
+    acct.client.fs_files.side_effect = [
+        {"code": 0, "data": {"list": page1, "total": 120, "cursor": 100, "hasMore": True}},
+        {"code": 0, "data": {"list": page2, "total": 120, "cursor": 200, "hasMore": None}},
+    ]
+    items = acct._list_children("root")
+    assert len(items) == 120
+    assert acct.client.fs_files.call_args_list[1].kwargs["cursor"] == 100
+
+    acct.client.fs_files.side_effect = None
+    acct.client.fs_files.return_value = {"code": 0, "data": {"list": page1}}
+    dup_items = acct._list_children("root")
+    assert len(dup_items) == 100
+    assert acct.client.fs_files.call_count == 4

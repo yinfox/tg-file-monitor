@@ -881,3 +881,100 @@ class Client115OfflineTestCase(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class TestApi115ShareHardening(unittest.TestCase):
+    def _make_client(self, fake):
+        client = Client115.__new__(Client115)
+        client.p115_client = fake
+        client.session = unittest.mock.MagicMock()
+        client._fs_files_cooldown_until = 0.0
+        return client
+
+    def test_receive_share_link_paginates_past_200_and_batches_receive(self):
+        class PagedFake:
+            def __init__(self):
+                self.snap_offsets = []
+                self.receive_batches = []
+
+            def share_snap(self, payload, timeout=None):
+                off = payload["offset"]
+                self.snap_offsets.append(off)
+                if off == 0:
+                    return {
+                        "state": True,
+                        "data": {
+                            "count": 250,
+                            "list": [{"file_id": str(i), "file_name": f"f{i}.mp4"} for i in range(200)],
+                        },
+                    }
+                return {
+                    "state": True,
+                    "data": {
+                        "count": 250,
+                        "list": [{"file_id": str(i), "file_name": f"f{i}.mp4"} for i in range(200, 250)],
+                    },
+                }
+
+            def share_receive(self, payload, timeout=None):
+                self.receive_batches.append(payload["file_id"].split(","))
+                return {"state": True}
+
+        fake = PagedFake()
+        client = self._make_client(fake)
+        res = client.receive_share_link(
+            "https://115cdn.com/s/sw3test?password=abcd",
+            target_cid="123",
+            accept_all=True,
+        )
+        self.assertTrue(res["success"])
+        self.assertEqual(fake.snap_offsets, [0, 200])
+        self.assertEqual([len(b) for b in fake.receive_batches], [100, 100, 50])
+        self.assertEqual(len(res["file_ids"]), 250)
+
+    def test_receive_share_link_detects_error_even_without_state_false(self):
+        class ErrFake:
+            def share_snap(self, payload, timeout=None):
+                return {"state": True, "data": {"count": 1, "list": [{"file_id": "1", "file_name": "a.mp4"}]}}
+
+            def share_receive(self, payload, timeout=None):
+                return {"errno": 4100020, "error": "接收失败"}
+
+        client = self._make_client(ErrFake())
+        res = client.receive_share_link("https://115cdn.com/s/sw3test?password=abcd", accept_all=True)
+        self.assertFalse(res["success"])
+        self.assertEqual(res["error"], "SHARE_RECEIVE_FAILED")
+        self.assertIn("接收失败", res["message"])
+
+    def test_receive_share_link_works_without_share_extract_payload_helper(self):
+        class SimpleFake:
+            def share_snap(self, payload, timeout=None):
+                return {"state": True, "data": {"count": 1, "list": [{"file_id": "1", "file_name": "a.mp4"}]}}
+
+            def share_receive(self, payload, timeout=None):
+                return {"state": True}
+
+        client = self._make_client(SimpleFake())
+        with unittest.mock.patch("app.api_115.share_extract_payload", None):
+            res = client.receive_share_link("https://115cdn.com/s/sw3fallback?password=abcd")
+        self.assertTrue(res["success"])
+
+    def test_receive_share_link_aborts_on_duplicate_snap_page(self):
+        class DupFake:
+            def share_snap(self, payload, timeout=None):
+                return {
+                    "state": True,
+                    "data": {
+                        "count": 400,
+                        "list": [{"file_id": str(i), "file_name": f"f{i}.mp4"} for i in range(200)],
+                    },
+                }
+
+            def share_receive(self, payload, timeout=None):
+                raise AssertionError("should not call share_receive")
+
+        client = self._make_client(DupFake())
+        res = client.receive_share_link("https://115cdn.com/s/sw3dup?password=abcd", accept_all=True)
+        self.assertFalse(res["success"])
+        self.assertEqual(res["error"], "SHARE_SNAP_FAILED")
+        self.assertIn("重复", res["message"])

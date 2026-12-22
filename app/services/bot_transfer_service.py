@@ -322,18 +322,19 @@ def _get_guangya_recheck_delays(config: dict) -> list:
     return delays
 
 
-def _walk_guangya_share_file_ids(client_guangya, link: str, max_depth: int = 3) -> tuple:
-    """遍历分享内全部叶子文件，返回 (file_id 集合, 错误信息)。同步阻塞，须放进线程调用。"""
+def _walk_guangya_share_files_meta(client_guangya, link: str, max_depth: int = 3) -> tuple:
+    """遍历分享内全部叶子文件，返回 ({file_id: season_no}, 错误信息)。"""
     try:
         share_id, code = client_guangya.parse_share_link(link)
         if not share_id:
-            return set(), "未识别到有效的光鸭分享 ID"
+            return {}, "未识别到有效的光鸭分享 ID"
         token, err = client_guangya._share_access_token(share_id, code)
         if err:
-            return set(), err
-        collected = set()
+            return {}, err
+        collected = {}
+        season_parser = getattr(client_guangya, "_season_from_dir_name", None)
 
-        def _walk(parent_id: str, depth: int) -> str:
+        def _walk(parent_id: str, depth: int, season_no: int) -> str:
             if depth > max_depth:
                 return ""
             items, walk_err = client_guangya._share_files_list(token, parent_id=parent_id)
@@ -341,21 +342,30 @@ def _walk_guangya_share_file_ids(client_guangya, link: str, max_depth: int = 3) 
                 return walk_err
             for item in items:
                 if item.get("is_dir"):
-                    sub_err = _walk(item.get("id"), depth + 1)
+                    dir_season = season_parser(item.get("name") or "") if callable(season_parser) else 0
+                    sub_err = _walk(item.get("id"), depth + 1, dir_season or season_no)
                     if sub_err:
                         return sub_err
                 else:
                     file_id = str(item.get("id") or "").strip()
                     if file_id:
-                        collected.add(file_id)
+                        collected[file_id] = int(season_no or 0)
             return ""
 
-        err = _walk("", 0)
+        err = _walk("", 0, 0)
         if err:
-            return set(), err
+            return {}, err
         return collected, ""
     except Exception as exc:  # 防御：分享接口任何异常都不应炸掉主流程
-        return set(), str(exc)
+        return {}, str(exc)
+
+
+def _walk_guangya_share_file_ids(client_guangya, link: str, max_depth: int = 3) -> tuple:
+    """遍历分享内全部叶子文件，返回 (file_id 集合, 错误信息)。同步阻塞，须放进线程调用。"""
+    meta, err = _walk_guangya_share_files_meta(client_guangya, link, max_depth=max_depth)
+    if err:
+        return set(), err
+    return set(meta.keys()), ""
 
 
 async def _guangya_transfer_recheck_loop(client_guangya, config: dict, link: str,
@@ -373,11 +383,12 @@ async def _guangya_transfer_recheck_loop(client_guangya, config: dict, link: str
         for delay in delays:
             await _bm().asyncio.sleep(delay)
             try:
-                current_ids, err = await _bm().asyncio.to_thread(
-                    _bm()._walk_guangya_share_file_ids, client_guangya, link)
+                current_meta, err = await _bm().asyncio.to_thread(
+                    _walk_guangya_share_files_meta, client_guangya, link)
                 if err:
                     _bm().logger.warning("Guangya recheck list failed link=%s err=%s", link, err)
                     continue
+                current_ids = set(current_meta.keys())
                 new_ids = sorted(current_ids - known)
                 if not new_ids:
                     _bm().logger.info("Guangya recheck: no new files link=%s (share has %d files)",
@@ -394,8 +405,39 @@ async def _guangya_transfer_recheck_loop(client_guangya, config: dict, link: str
                             folder_name, parent_id=base_cid)
                         if ferr or not folder_id:
                             return {"success": False, "message": ferr or "重建标题文件夹失败"}
-                    res = client_guangya.receive_share_link(
-                        link, target_cid=folder_id, file_ids=new_ids, accept_all=True)
+                    grouped = {}
+                    for fid in new_ids:
+                        sno = int(current_meta.get(fid) or 0)
+                        grouped.setdefault(sno, []).append(fid)
+                    season_parser = getattr(client_guangya, "_season_from_dir_name", None)
+                    list_all = getattr(client_guangya, "_fs_files_all", None)
+                    existing_season_dirs = {}
+                    if any(s > 0 for s in grouped) and callable(season_parser) and callable(list_all):
+                        try:
+                            for entry in list_all(folder_id, strict=True):
+                                if not entry.get("is_dir"):
+                                    continue
+                                eno = season_parser(entry.get("name") or "")
+                                ename = str(entry.get("name") or "").strip().lower()
+                                if eno and (eno not in existing_season_dirs or ename == f"season {eno}"):
+                                    existing_season_dirs[eno] = str(entry.get("id") or "").strip()
+                        except Exception as exc:
+                            return {"success": False, "message": f"读取目标季目录失败：{exc}"}
+                    res = {"success": True, "target_cid": folder_id}
+                    for sno, group_ids in sorted(grouped.items()):
+                        dest_cid = folder_id
+                        if sno > 0 and callable(season_parser) and callable(list_all):
+                            dest_cid = existing_season_dirs.get(sno) or ""
+                            if not dest_cid:
+                                dest_cid, serr = client_guangya.ensure_folder_path(
+                                    f"Season {sno}", parent_id=folder_id)
+                                if serr or not dest_cid:
+                                    return {"success": False, "message": serr or f"创建季目录 Season {sno} 失败"}
+                                existing_season_dirs[sno] = dest_cid
+                        res = client_guangya.receive_share_link(
+                            link, target_cid=dest_cid, file_ids=group_ids, accept_all=True)
+                        if not (isinstance(res, dict) and res.get("success")):
+                            return res
                     if isinstance(res, dict) and res.get("success") and folder_name:
                         try:
                             res["rename"] = client_guangya.rename_files_with_title(
