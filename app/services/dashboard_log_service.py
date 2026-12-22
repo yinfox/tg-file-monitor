@@ -55,6 +55,12 @@ _UNSTRUCTURED_COLOR_MAP = {
 }
 
 
+import threading
+
+
+_EMBY_MANAGE_LOG_LOCK = threading.Lock()
+
+
 def _app():
     mod = sys.modules.get("app.app")
     if mod is None:
@@ -64,11 +70,18 @@ def _app():
 
 def _append_emby_manage_log(lines) -> None:
     try:
+        from app.log_utils import sanitize_log_text
+    except Exception:
+        def sanitize_log_text(text):
+            return text
+    try:
         os.makedirs(_app().LOG_DIR, exist_ok=True)
-        with open(_app().EMBY_MANAGE_LOG_FILE, 'a', encoding='utf-8') as f:
-            for line in (lines or []):
-                f.write(str(line).rstrip('\n') + '\n')
-        _app()._trim_business_log_file_if_needed(_app().EMBY_MANAGE_LOG_FILE)
+        with _EMBY_MANAGE_LOG_LOCK:
+            with open(_app().EMBY_MANAGE_LOG_FILE, 'a', encoding='utf-8') as f:
+                for line in (lines or []):
+                    safe_line = sanitize_log_text(str(line).rstrip('\n'))
+                    f.write(safe_line + '\n')
+            _app()._trim_business_log_file_if_needed(_app().EMBY_MANAGE_LOG_FILE)
     except Exception:
         pass
 

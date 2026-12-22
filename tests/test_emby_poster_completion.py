@@ -541,7 +541,11 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
                 target,
             )
 
-        self.assertEqual(preview, {})
+        self.assertEqual(preview, {
+            "source_item_id": "movie-timeout",
+            "source_item_type": "Movie",
+            "source_title": "失效影片",
+        })
         self.assertEqual(err, "媒体读取超时，无法生成任何预览画面")
         self.assertEqual(extract_mock.call_count, 1)
         self.assertLessEqual(extract_mock.call_args.kwargs["timeout"], 12)
@@ -1436,7 +1440,7 @@ class EmbyPosterCompletionTestCase(unittest.TestCase):
         self.assertIn("继续生成预览", js_body)
         self.assertIn("activeBatchPreviewController.abort()", js_body)
         self.assertIn("批量预览已暂停", js_body)
-        self.assertIn("payload.code !== 'poster_paused'", js_body)
+        self.assertIn("payload.code !== 'poster_wait'", js_body)
         self.assertIn("海报保护暂时暂停，等待冷却后继续", js_body)
         self.assertIn("预计 ${new Date(pauseRetryAt * 1000).toLocaleString()} 后可重试", js_body)
         self.assertIn("signal: previewController?.signal || null", js_body)

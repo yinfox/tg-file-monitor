@@ -57,6 +57,8 @@
         '.toast',
         '.dropdown-menu',
         '.table',
+        '#embyDuplicateAccordion',
+        '#embyPosterGrid',
         'script',
         'style'
     ].join(',');

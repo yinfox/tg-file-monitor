@@ -235,9 +235,9 @@ def _handle_config_add_restricted(app_mod, config: dict):
             force_forward_all = False
             forward_only = False
             target_user_ids_list = []
-            specific_types = [t for t in monitor_types if t != "all"]
+            specific_types = [t for t in monitor_types if t in ("video", "photo", "audio")]
             monitor_types = specific_types or ["video"]
-            if monitor_types != ["text"] and (not download_directory or not os.path.isdir(download_directory)):
+            if not download_directory or not os.path.isdir(download_directory):
                 flash("下载模式必须指定已存在的下载目录。", "error")
                 return redirect(url_for("manage_config"))
         elif channel_mode == "both":

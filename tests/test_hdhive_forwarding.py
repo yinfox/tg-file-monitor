@@ -1244,6 +1244,113 @@ class HDHiveForwardingDecisionTestCase(unittest.TestCase):
         self.assertIn("title=示例电影", log_text)
         self.assertIn("unlock_points=115", log_text)
 
+    def test_coerce_telegram_entity_target_and_parse_notify_targets(self):
+        cases = [
+            (123456, 123456, int),
+            ("123456", 123456, int),
+            ("-1001234567890", -1001234567890, int),
+            (" -10099 ", -10099, int),
+            ("+8613800138000", "+8613800138000", str),
+            ("@bot", "@bot", str),
+            ("me", "me", str),
+            (True, "True", str),
+        ]
+        for raw, expected, expected_type in cases:
+            actual = telegram_monitor._coerce_telegram_entity_target(raw)
+            self.assertEqual(actual, expected)
+            self.assertIs(type(actual), expected_type)
+
+        parsed = telegram_monitor._parse_notify_targets("123456, -1001234567890\n+8613800138000,@bot,me")
+        self.assertEqual(parsed, [123456, -1001234567890, "+8613800138000", "@bot", "me"])
+        self.assertIs(type(parsed[0]), int)
+        self.assertIs(type(parsed[1]), int)
+        self.assertIs(type(parsed[2]), str)
+        self.assertIs(type(parsed[3]), str)
+        self.assertIs(type(parsed[4]), str)
+
+    def test_force_forward_all_with_type_mismatch_no_unbound_error_and_coerces_numeric_target(self):
+        msg = SimpleNamespace(
+            id=101,
+            message="纯文本测试消息",
+            media=None,
+            photo=None,
+            audio=None,
+            voice=None,
+            noforwards=False,
+            entities=None,
+            buttons=None,
+            reply_markup=None,
+        )
+        event = SimpleNamespace(
+            chat_id=-100555,
+            chat=SimpleNamespace(title="测试频道"),
+            message=msg,
+        )
+        fake_client = SimpleNamespace(
+            get_entity=AsyncMock(return_value=SimpleNamespace(id=1)),
+            send_message=AsyncMock(),
+            forward_messages=AsyncMock(),
+        )
+        cfg = {
+            "global_blacklist_keywords": [],
+            "restricted_channels": [
+                {
+                    "channel_id": -100555,
+                    "channel_name": "测试频道",
+                    "enabled": True,
+                    "force_forward_all": True,
+                    "monitor_types": ["video"],
+                    "target_user_ids": ["123456", "-1009876543210", "@bot"],
+                }
+            ],
+        }
+        with patch.object(telegram_monitor, "current_config", cfg, create=True), \
+             patch.object(telegram_monitor, "client", fake_client, create=True), \
+             patch.object(telegram_monitor, "_extract_message_text_for_filter", AsyncMock(return_value="纯文本测试消息")), \
+             patch.object(telegram_monitor, "_extract_hdhive_hits_from_message", return_value=[]), \
+             patch.object(telegram_monitor, "convert_message_hdhive_links", AsyncMock(return_value=(False, "纯文本测试消息"))), \
+             patch.object(telegram_monitor, "reliable_action", AsyncMock(return_value=None)), \
+             patch.object(telegram_monitor, "save_config"), \
+             patch.object(telegram_monitor, "log_message"), \
+             patch.object(telegram_monitor, "debug_log"), \
+             patch.object(telegram_monitor, "trace_log"):
+            asyncio.run(telegram_monitor.new_message_handler(event))
+
+        resolved_args = [call.args[0] for call in fake_client.get_entity.await_args_list]
+        self.assertEqual(resolved_args, [123456, -1009876543210, "@bot"])
+        self.assertIs(type(resolved_args[0]), int)
+        self.assertIs(type(resolved_args[1]), int)
+        self.assertIs(type(resolved_args[2]), str)
+
+    def test_hdhive_retry_notify_coerces_numeric_target_ids(self):
+        from app.services import telegram_hdhive_service
+
+        fake_client = SimpleNamespace(
+            get_entity=AsyncMock(return_value=SimpleNamespace(id=1)),
+            send_message=AsyncMock(),
+        )
+        entry = {
+            "target_user_ids": ["123456", "-1009876543210", "@bot"],
+            "hdhive_url": "https://hdhive.com/resource/115/ABCDEFGHIJKLMNOP",
+        }
+        with patch.object(telegram_monitor, "client", fake_client, create=True), \
+             patch.object(telegram_monitor, "log_message"):
+            asyncio.run(
+                telegram_hdhive_service._notify_hdhive_retry_result(
+                    entry,
+                    success=True,
+                    real_url="https://115.com/s/test?password=abcd",
+                    note="ok",
+                    attempts_done=1,
+                )
+            )
+
+        resolved_args = [call.args[0] for call in fake_client.get_entity.await_args_list]
+        self.assertEqual(resolved_args, [123456, -1009876543210, "@bot"])
+        self.assertIs(type(resolved_args[0]), int)
+        self.assertIs(type(resolved_args[1]), int)
+        self.assertIs(type(resolved_args[2]), str)
+
 
 if __name__ == "__main__":
     unittest.main()

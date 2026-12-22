@@ -961,16 +961,22 @@ def _update_download_queue_stats(
     _persist_download_queue_stats()
 
 
+def _coerce_telegram_entity_target(target):
+    if isinstance(target, int) and not isinstance(target, bool):
+        return target
+    text = str(target or "").strip()
+    if re.fullmatch(r"-?\d+", text):
+        return int(text)
+    return text
+
+
 def _parse_notify_targets(raw: str) -> List:
     items = []
     for part in re.split(r'[,\n]+', str(raw or '')):
         value = (part or '').strip()
         if not value:
             continue
-        if value.isdigit():
-            items.append(int(value))
-        else:
-            items.append(value)
+        items.append(_coerce_telegram_entity_target(value))
     return items
 
 
@@ -3096,6 +3102,7 @@ async def new_message_handler(event, *, backfill: bool = False):
 
             force_forward_all = bool(restricted_entry.get('force_forward_all', False))
             message_text_lower = message_text_for_filter.lower() if message_text_for_filter else ""
+            tv_whitelist_hit = False
 
             if not force_forward_all:
                 # tvchannel_filters.json 的全局/频道规则始终生效（无需旧开关）；
@@ -3327,7 +3334,7 @@ async def new_message_handler(event, *, backfill: bool = False):
 
                     for user_id in target_user_ids:
                         try:
-                            target_entity = await client.get_entity(user_id)
+                            target_entity = await client.get_entity(_coerce_telegram_entity_target(user_id))
                             
                             # Use send_message for text, forward or send_file for media
                             if should_send_copy:

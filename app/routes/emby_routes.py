@@ -13,6 +13,12 @@ from urllib.parse import quote, urlencode
 import requests
 from flask import Response, flash, jsonify, redirect, render_template, request, send_file, url_for
 
+from app.services import emby_duplicate_service
+
+
+_DANMU_WEBHOOK_INFLIGHT_LOCK = threading.Lock()
+_DANMU_WEBHOOK_INFLIGHT: set[str] = set()
+
 
 def _save_gap_fill_cfg_if_present(app_mod, config: dict) -> None:
     if request.form.get("drama_emby_gap_fill_form_present") == "1":
@@ -103,10 +109,13 @@ def _handle_emby_gap_fill_action(app_mod, config: dict, action: str):
         preview_only = action == "list_emby_gap_fill"
         _save_gap_fill_cfg_if_present(app_mod, config)
         app_mod._ensure_emby_gap_fill_scheduler_started()
-        app_mod._start_emby_gap_fill_background_task(
+        started = app_mod._start_emby_gap_fill_background_task(
             trigger="manual_preview" if preview_only else "manual",
             preview_only=preview_only,
         )
+        if started is False:
+            flash("已有查漏或补缺任务正在后台执行，请等待当前任务结束后再试。", "warning")
+            return redirect(url_for("emby_manage", tab="gap_fill"))
         app_mod._append_emby_manage_log([
             app_mod._emby_manage_log_line("INFO", "gap_fill", "手动提交先查漏" if preview_only else "手动提交立即补缺")
         ])
@@ -146,7 +155,7 @@ def _handle_emby_gap_fill_action(app_mod, config: dict, action: str):
             ])
             flash("缺少提交参数（剧名/季/series_id）。", "danger")
         else:
-            app_mod._start_emby_gap_item_background_task(
+            started = app_mod._start_emby_gap_item_background_task(
                 series_id=series_id,
                 title=title,
                 season=season_num,
@@ -155,10 +164,13 @@ def _handle_emby_gap_fill_action(app_mod, config: dict, action: str):
                 year=year,
                 trigger="manual_emby_manage",
             )
-            app_mod._append_emby_manage_log([
-                app_mod._emby_manage_log_line("INFO", "gap_item", "手动提交单项补缺", title=title, series_id=series_id, season=f"S{season_num:02d}", missing=missing_episodes)
-            ])
-            flash(f"已提交后台补缺任务：{title} S{season_num:02d}，请稍后查看状态与日志。", "info")
+            if started is False:
+                flash("已有查漏或补缺任务正在后台执行，请稍后再提交单项补缺。", "warning")
+            else:
+                app_mod._append_emby_manage_log([
+                    app_mod._emby_manage_log_line("INFO", "gap_item", "手动提交单项补缺", title=title, series_id=series_id, season=f"S{season_num:02d}", missing=missing_episodes)
+                ])
+                flash(f"已提交后台补缺任务：{title} S{season_num:02d}，请稍后查看状态与日志。", "info")
         return redirect(url_for("emby_manage", tab="gap_fill"))
 
     if action == "clear_emby_gap_cooldown":
@@ -173,12 +185,14 @@ def _handle_emby_gap_fill_action(app_mod, config: dict, action: str):
             flash("缺少清除冷却参数（series_id/季）。", "danger")
         else:
             key = app_mod._build_emby_gap_key(series_id, season_num)
-            state = app_mod._load_emby_gap_fill_state_data()
-            requested = state.get("requested") if isinstance(state.get("requested"), dict) else {}
-            existed = key in requested
-            requested.pop(key, None)
-            state["requested"] = requested
-            app_mod._save_emby_gap_fill_state_data(state)
+            existed_box = [False]
+            def _clear_key(state_data):
+                requested = state_data.get("requested") if isinstance(state_data.get("requested"), dict) else {}
+                existed_box[0] = key in requested
+                requested.pop(key, None)
+                state_data["requested"] = requested
+            app_mod._update_emby_gap_fill_state_data(_clear_key)
+            existed = existed_box[0]
             label = f"{title or series_id} S{season_num:02d}"
             app_mod._append_emby_gap_fill_log([
                 f"[{app_mod._format_scheduler_ts(time.time())}] [INFO] 手动清除冷却 {label} key={key} existed={existed}"
@@ -405,6 +419,13 @@ def _handle_emby_single_delete_action(app_mod, config: dict, *, mode: str):
         return app_mod._emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
 
     if ok:
+        try:
+            emby_duplicate_service._prune_deleted_items_from_emby_duplicate_scan_state(
+                {item_id} if (mode == "item" and item_id) else set(),
+                {source_id} if (mode == "alternate" and source_id) else set(),
+            )
+        except Exception:
+            pass
         target_label = item_name or item_id if mode == "item" else (item_name or source_id or item_id)
         msg = f"已处理删除：{target_label}。" + (err or "")
         done_title = "删除已处理" if mode == "item" else "拆分版本删除已处理"
@@ -533,6 +554,8 @@ def _handle_emby_media_post_impl(app_mod, config: dict, action: str):
             app_mod._append_emby_manage_log([
                 app_mod._emby_manage_log_line("WARN", "bulk_delete", "未选择要删除的版本")
             ])
+            if app_mod._wants_json_response():
+                return jsonify({"success": False, "message": "请先勾选要删除的版本。"}), 400
             flash("请先勾选要删除的版本。", "warning")
             return app_mod._emby_redirect_to_duplicate_scan(selected_library_ids, year_filter, rating_filter)
         try:
@@ -550,11 +573,19 @@ def _handle_emby_media_post_impl(app_mod, config: dict, action: str):
             app_mod._emby_manage_log_line("INFO" if success_count and not errors else "WARN", "bulk_delete", "批量删除完成", success=success_count, errors="；".join(errors[:3]) if errors else "")
         ])
         if app_mod._wants_json_response():
+            partial = bool(success_count > 0 and errors)
+            if success_count and errors:
+                msg = f"已删除 {success_count} 个版本，部分失败：{'；'.join(errors[:3])}"
+            elif success_count:
+                msg = f"已删除 {success_count} 个版本"
+            else:
+                msg = f"没有版本被删除：{'；'.join(errors[:3])}" if errors else "没有版本被删除"
             return jsonify({
                 "success": success_count > 0 and not errors,
+                "partial": partial,
                 "deleted": success_count,
                 "errors": errors[:5],
-                "message": f"已删除 {success_count} 个版本" if success_count else "没有版本被删除",
+                "message": msg,
             }), (200 if success_count else 400)
         if success_count:
             flash(f"已提交 {success_count} 个 Emby 版本删除请求。如果重新扫描仍显示，请确认 Emby 用户具备媒体删除权限。", "success")
@@ -812,7 +843,9 @@ def register_emby_routes(flask_app, app_mod):
         selected_library_ids = app_mod._parse_emby_library_ids(request.args.getlist("library_id"))
         year_filter = app_mod._emby_duplicate_year_filter_from_request_args()
         organize_filter = app_mod._emby_organize_filter_from_request_args()
-        state = app_mod._get_matching_emby_duplicate_scan_state(active_tab, selected_library_ids, year_filter, organize_filter)
+        state = emby_duplicate_service._get_matching_emby_duplicate_scan_state_readonly(
+            active_tab, selected_library_ids, year_filter, organize_filter
+        )
         query = app_mod._emby_duplicate_scan_query(active_tab, selected_library_ids, year_filter, organize_filter)
         status = str(state.get("status") or "idle")
         return jsonify({
@@ -825,6 +858,114 @@ def register_emby_routes(flask_app, app_mod):
             "group_count": len(state.get("groups") or []) if isinstance(state.get("groups"), list) else 0,
             "updated_at": state.get("updated_at") or 0,
             "redirect_url": f"{url_for('emby_manage')}?{urlencode(query)}",
+        })
+
+    def _resolve_duplicate_scan_state_from_request():
+        active_tab = request.args.get("tab") or "duplicates"
+        active_tab = active_tab if active_tab in ("duplicates", "organize", "low_rating") else "duplicates"
+        selected_library_ids = app_mod._parse_emby_library_ids(request.args.getlist("library_id"))
+        year_filter = app_mod._emby_duplicate_year_filter_from_request_args()
+        organize_filter = app_mod._emby_organize_filter_from_request_args()
+        state = emby_duplicate_service._get_matching_emby_duplicate_scan_state_readonly(
+            active_tab, selected_library_ids, year_filter, organize_filter
+        )
+        return state
+
+    @flask_app.route("/api/emby/duplicate_scan/groups", methods=["GET", "POST"], strict_slashes=False)
+    @login_required
+    def api_emby_duplicate_scan_groups():
+        state = _resolve_duplicate_scan_state_from_request()
+        groups = state.get("groups") if (state.get("matches") and state.get("status") == "success" and isinstance(state.get("groups"), list)) else []
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        body = body if isinstance(body, dict) else {}
+        q = body.get("q") if "q" in body else request.args.get("q", "")
+        page = body.get("page") if "page" in body else request.args.get("page", 1)
+        page_size = body.get("page_size") if "page_size" in body else request.args.get("page_size", 30)
+        rule_filter = body.get("filter") if isinstance(body.get("filter"), dict) else None
+        page_data = emby_duplicate_service._build_emby_duplicate_groups_page(
+            groups,
+            query=str(q or ""),
+            page=page,
+            page_size=page_size,
+            rule_filter=rule_filter,
+        )
+        return jsonify({
+            "success": True,
+            "found": bool(state.get("matches")),
+            "status": str(state.get("status") or "idle"),
+            **page_data,
+        })
+
+    @flask_app.route("/api/emby/duplicate_scan/group_detail", methods=["GET", "POST"], strict_slashes=False)
+    @login_required
+    def api_emby_duplicate_scan_group_detail():
+        state = _resolve_duplicate_scan_state_from_request()
+        groups = state.get("groups") if (state.get("matches") and state.get("status") == "success" and isinstance(state.get("groups"), list)) else []
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        body = body if isinstance(body, dict) else {}
+        raw_keys = []
+        if isinstance(body.get("group_keys"), list):
+            raw_keys.extend(body.get("group_keys"))
+        if body.get("group_key"):
+            raw_keys.append(body.get("group_key"))
+        if not raw_keys:
+            raw_keys.extend(request.args.getlist("group_key"))
+        rule_filter = body.get("filter") if isinstance(body.get("filter"), dict) else None
+        rows_by_key = emby_duplicate_service._get_emby_duplicate_group_rows(
+            groups,
+            raw_keys,
+            rule_filter=rule_filter,
+        )
+        return jsonify({
+            "success": True,
+            "groups": rows_by_key,
+        })
+
+    @flask_app.route("/api/emby/duplicate_scan/match", methods=["POST"], strict_slashes=False)
+    @login_required
+    def api_emby_duplicate_scan_match():
+        state = _resolve_duplicate_scan_state_from_request()
+        groups = state.get("groups") if (state.get("matches") and state.get("status") == "success" and isinstance(state.get("groups"), list)) else []
+        body = request.get_json(silent=True)
+        body = body if isinstance(body, dict) else {}
+        rule = body.get("rule") if isinstance(body.get("rule"), dict) else {}
+        active_filter = body.get("active_filter") if isinstance(body.get("active_filter"), dict) else None
+        selections = emby_duplicate_service._match_emby_duplicate_rule_selections(
+            groups,
+            rule,
+            group_key=str(body.get("group_key") or ""),
+            query=str(body.get("q") or ""),
+            active_client_filter=active_filter,
+        )
+        return jsonify({
+            "success": True,
+            "count": len(selections),
+            "selections": selections,
+        })
+
+    @flask_app.route("/api/emby/duplicate_scan/low_rating_items", methods=["GET", "POST"], strict_slashes=False)
+    @login_required
+    def api_emby_low_rating_items():
+        state = _resolve_duplicate_scan_state_from_request()
+        rows = state.get("groups") if (state.get("matches") and state.get("status") == "success" and isinstance(state.get("groups"), list)) else []
+        body = request.get_json(silent=True) if request.method == "POST" else None
+        body = body if isinstance(body, dict) else {}
+        q = body.get("q") if "q" in body else request.args.get("q", "")
+        media_type = body.get("media_type") if "media_type" in body else request.args.get("media_type", "")
+        page = body.get("page") if "page" in body else request.args.get("page", 1)
+        page_size = body.get("page_size") if "page_size" in body else request.args.get("page_size", 50)
+        page_data = emby_duplicate_service._build_emby_low_rating_page(
+            rows,
+            query=str(q or ""),
+            media_type=str(media_type or ""),
+            page=page,
+            page_size=page_size,
+        )
+        return jsonify({
+            "success": True,
+            "found": bool(state.get("matches")),
+            "status": str(state.get("status") or "idle"),
+            **page_data,
         })
 
     @flask_app.route("/api/emby/gap_fill/status")
@@ -916,8 +1057,9 @@ def register_emby_routes(flask_app, app_mod):
         version = str(sys_info.get("Version") or "").strip()
         resolved_user_id, user_err = app_mod._emby_resolve_user_id(base_url, api_key, requested_user, timeout=8)
         library_count = 0
+        library_err = ""
         if resolved_user_id:
-            libs, _ = app_mod._emby_fetch_library_items(base_url, api_key, resolved_user_id, timeout=8)
+            libs, library_err = app_mod._emby_fetch_library_items(base_url, api_key, resolved_user_id, timeout=8)
             library_count = len(libs or [])
         elif user_err:
             return jsonify({
@@ -928,13 +1070,16 @@ def register_emby_routes(flask_app, app_mod):
                 "library_count": 0,
                 "message": f"已连接 {server_name}{f' ({version})' if version else ''}，但用户解析失败：{user_err}",
             })
+        msg = f"连接成功：{server_name}{f' ({version})' if version else ''} · 用户 {resolved_user_id} · {library_count} 个媒体库"
+        if library_err:
+            msg += f"（媒体库读取告警：{library_err}）"
         return jsonify({
             "success": True,
             "server_name": server_name,
             "version": version,
             "user_id": resolved_user_id,
             "library_count": library_count,
-            "message": f"连接成功：{server_name}{f' ({version})' if version else ''} · 用户 {resolved_user_id} · {library_count} 个媒体库",
+            "message": msg,
         })
 
     @flask_app.route("/api/emby/role_localization/status")
@@ -1057,13 +1202,6 @@ def register_emby_routes(flask_app, app_mod):
             unplayable = app_mod._emby_poster_error_is_unplayable(preview_err)
             source_item_id = app_mod._normalize_emby_poster_item_id(preview.get("source_item_id"))
             source_item_type = str(preview.get("source_item_type") or "").strip().lower()
-            if unplayable and not source_item_id and target_type.lower() == "folder":
-                source_item, _ = app_mod._emby_select_folder_poster_source(
-                    runtime["base_url"], runtime["api_key"], runtime["user_id"], item_id,
-                )
-                source_item_id = app_mod._normalize_emby_poster_item_id((source_item or {}).get("Id"))
-                source_item_type = str((source_item or {}).get("Type") or "").strip().lower()
-                preview["source_title"] = app_mod._emby_media_version_title(source_item or {})
             delete_item_id = source_item_id if source_item_type == "movie" else ""
             delete_item_name = str(preview.get("source_title") or "").strip()
             if not delete_item_id and target_type.lower() == "movie":
@@ -1139,12 +1277,14 @@ def register_emby_routes(flask_app, app_mod):
             return jsonify({"success": False, "message": detail_err or "媒体详情查询失败"}), 404
         if str(item.get("Type") or "").strip() == "Folder":
             media_path = app_mod._emby_poster_storage_path(item)
-            for candidate in app_mod._emby_poster_sidecar_candidates(media_path, runtime.get("emby_cfg") or {}):
+            raw_candidates = app_mod._emby_poster_sidecar_candidates(media_path, runtime.get("emby_cfg") or {})
+            local_candidates = app_mod._emby_poster_scan_candidates(raw_candidates, allow_cloud_mounts=False)
+            for candidate in local_candidates:
                 directory = str(candidate.get("path") or "").strip()
                 for filename in app_mod._emby_poster_image_spec("portrait")["alternate_filenames"]:
                     image_path = os.path.join(directory, filename)
                     if os.path.isfile(image_path):
-                        return send_file(image_path, mimetype="image/jpeg", conditional=True, max_age=60)
+                        return send_file(image_path, mimetype="image/jpeg", conditional=True, max_age=300)
         base = runtime["base_url"].rstrip("/")
         path = f"/Items/{quote(iid, safe='')}/Images/Primary"
         try:
@@ -1162,7 +1302,11 @@ def register_emby_routes(flask_app, app_mod):
         content = bytes(getattr(response, "content", b"") or b"")
         if not content or len(content) > 12 * 1024 * 1024:
             return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
-        return Response(content, mimetype=str((getattr(response, "headers", {}) or {}).get("Content-Type") or "image/jpeg"))
+        raw_mime = str((getattr(response, "headers", {}) or {}).get("Content-Type") or "").split(";", 1)[0].strip().lower()
+        safe_mime = raw_mime if raw_mime in ("image/jpeg", "image/png", "image/webp", "image/gif") else "image/jpeg"
+        resp = Response(content, mimetype=safe_mime)
+        resp.headers["Cache-Control"] = "private, max-age=300"
+        return resp
 
     @flask_app.route("/api/emby/item/<item_id>/primary-image", methods=["GET"])
     @login_required
@@ -1191,27 +1335,73 @@ def register_emby_routes(flask_app, app_mod):
         image_tag = str(request.args.get("tag") or "").strip()[:200]
         if image_tag:
             params["tag"] = image_tag
+        candidate_urls = [f"{base_url}/Items/{quote(iid, safe='')}/Images/Primary"]
+        if not base_url.lower().endswith("/emby"):
+            candidate_urls.append(f"{base_url}/emby/Items/{quote(iid, safe='')}/Images/Primary")
+        response = None
+        last_exc_type = ""
+        for idx, target_url in enumerate(candidate_urls):
+            try:
+                response = app_mod._requests_get(
+                    target_url,
+                    params=params,
+                    headers={"X-Emby-Token": api_key, "Accept": "image/*"},
+                    timeout=15,
+                    stream=True,
+                    proxy_scope="service",
+                )
+            except Exception as exc:
+                last_exc_type = type(exc).__name__
+                response = None
+                break
+            status_code = int(getattr(response, "status_code", 0) or 0)
+            if status_code == 404 and idx == 0 and len(candidate_urls) > 1:
+                try:
+                    close_fn = getattr(response, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                except Exception:
+                    pass
+                response = None
+                continue
+            break
+        if response is None:
+            return jsonify({"success": False, "message": f"读取 Emby 海报失败：{last_exc_type or '连接异常'}"}), 502
         try:
-            response = app_mod._requests_get(
-                f"{base_url}/Items/{quote(iid, safe='')}/Images/Primary",
-                params=params,
-                headers={"X-Emby-Token": api_key, "Accept": "image/*"},
-                timeout=15,
-                proxy_scope="service",
-            )
-        except Exception as exc:
-            return jsonify({"success": False, "message": f"读取 Emby 海报失败：{exc}"}), 502
-        if int(getattr(response, "status_code", 0) or 0) >= 400:
-            return jsonify({"success": False, "message": "Emby 海报读取失败"}), 502
-        content = bytes(getattr(response, "content", b"") or b"")
-        if not content or len(content) > 12 * 1024 * 1024:
-            return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
+            if int(getattr(response, "status_code", 0) or 0) >= 400:
+                return jsonify({"success": False, "message": "Emby 海报读取失败"}), 502
+            max_bytes = 12 * 1024 * 1024
+            iter_content = getattr(response, "iter_content", None)
+            if callable(iter_content):
+                chunks = []
+                total = 0
+                for chunk in iter_content(chunk_size=65536):
+                    if not chunk:
+                        continue
+                    total += len(chunk)
+                    if total > max_bytes:
+                        return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
+                    chunks.append(chunk)
+                content = b"".join(chunks)
+            else:
+                content = bytes(getattr(response, "content", b"") or b"")
+                if len(content) > max_bytes:
+                    return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
+            if not content:
+                return jsonify({"success": False, "message": "Emby 海报为空或过大"}), 502
+            raw_mime = str((getattr(response, "headers", {}) or {}).get("Content-Type") or "").split(";", 1)[0].strip().lower()
+            safe_mime = raw_mime if raw_mime in ("image/jpeg", "image/png", "image/webp", "image/gif") else "image/jpeg"
+        finally:
+            try:
+                close_fn = getattr(response, "close", None)
+                if callable(close_fn):
+                    close_fn()
+            except Exception:
+                pass
 
-        image_response = Response(
-            content,
-            mimetype=str((getattr(response, "headers", {}) or {}).get("Content-Type") or "image/jpeg"),
-        )
+        image_response = Response(content, mimetype=safe_mime)
         image_response.headers["Cache-Control"] = "private, max-age=300"
+        image_response.headers["X-Content-Type-Options"] = "nosniff"
         return image_response
 
     @flask_app.route("/api/emby/poster/delete", methods=["POST"])
@@ -1528,32 +1718,76 @@ def register_emby_routes(flask_app, app_mod):
                 "library_id": excluded_library_id,
             }), 202
 
-        result = app_mod._trigger_danmu_auto_download(danmu_cfg, emby_cfg, media_info, trigger_kind)
-        result_message = str(result.get("message") or "").strip()
-        level = "INFO" if result.get("ok") else ("WARN" if result.get("status") == "ignored" else "ERROR")
-        app_mod._append_emby_manage_log([
-            app_mod._emby_manage_log_line(
-                level,
-                "danmu_auto",
-                result_message or "弹幕自动下载触发完成",
-                event=event_name or "-",
-                source=source_norm,
-                type=media_info.get("media_type") or "-",
-                title=media_info.get("title") or "-",
-                season=(
-                    f"S{int(media_info.get('season_number')):02d}"
-                    if app_mod._coerce_season_int(media_info.get("season_number"))
-                    else ""
-                ),
-                trigger=trigger_kind,
-                note="; ".join([
-                    str(item.get("task_id") or "").strip() or str(item.get("message") or "").strip()
-                    for item in (result.get("tasks") or [])[:3]
-                    if isinstance(item, dict)
-                ]),
-                err="; ".join([str(v) for v in (result.get("errors") or [])[:2]]),
-            )
+        inflight_key = "|".join([
+            source_norm,
+            str(media_info.get("item_id") or media_info.get("title") or ""),
+            trigger_kind,
+            str(media_info.get("season_number") or ""),
+            str(media_info.get("episode_number") or ""),
         ])
+        with _DANMU_WEBHOOK_INFLIGHT_LOCK:
+            if inflight_key in _DANMU_WEBHOOK_INFLIGHT:
+                return jsonify({
+                    "success": True,
+                    "status": "skipped",
+                    "message": "相同弹幕触发任务正在处理中，已去重跳过",
+                }), 202
+            _DANMU_WEBHOOK_INFLIGHT.add(inflight_key)
+
+        def _execute_webhook_trigger():
+            try:
+                res = app_mod._trigger_danmu_auto_download(danmu_cfg, emby_cfg, media_info, trigger_kind)
+                res_msg = str(res.get("message") or "").strip()
+                lvl = "INFO" if res.get("ok") else ("WARN" if res.get("status") == "ignored" else "ERROR")
+                app_mod._append_emby_manage_log([
+                    app_mod._emby_manage_log_line(
+                        lvl,
+                        "danmu_auto",
+                        res_msg or "弹幕自动下载触发完成",
+                        event=event_name or "-",
+                        source=source_norm,
+                        type=media_info.get("media_type") or "-",
+                        title=media_info.get("title") or "-",
+                        season=(
+                            f"S{int(media_info.get('season_number')):02d}"
+                            if app_mod._coerce_season_int(media_info.get("season_number"))
+                            else ""
+                        ),
+                        trigger=trigger_kind,
+                        note="; ".join([
+                            str(item.get("task_id") or "").strip() or str(item.get("message") or "").strip()
+                            for item in (res.get("tasks") or [])[:3]
+                            if isinstance(item, dict)
+                        ]),
+                        err="; ".join([str(v) for v in (res.get("errors") or [])[:2]]),
+                    )
+                ])
+                return res
+            finally:
+                with _DANMU_WEBHOOK_INFLIGHT_LOCK:
+                    _DANMU_WEBHOOK_INFLIGHT.discard(inflight_key)
+
+        run_async = (
+            str(request.args.get("async") or "").strip() == "1"
+            or str(request.headers.get("X-Webhook-Async") or "").strip() == "1"
+            or bool(danmu_cfg.get("danmu_webhook_async"))
+        )
+        if run_async:
+            threading.Thread(
+                target=_execute_webhook_trigger,
+                name="danmu-webhook-async",
+                daemon=True,
+            ).start()
+            return jsonify({
+                "success": True,
+                "status": "accepted",
+                "message": "弹幕触发任务已提交后台处理",
+                "event": event_name,
+                "trigger": trigger_kind,
+            }), 202
+
+        result = _execute_webhook_trigger()
+        result_message = str(result.get("message") or "").strip()
 
         status_code = 200 if result.get("ok") else 500
         if result.get("status") in ("ignored", "skipped"):

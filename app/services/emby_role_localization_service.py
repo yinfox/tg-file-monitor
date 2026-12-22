@@ -655,39 +655,6 @@ def get_emby_role_localization_state() -> dict:
     return _app()._emby_role_localization_state()
 
 
-def _emby_subtitle_check_state(**updates) -> dict:
-    with _app()._EMBY_SUBTITLE_CHECK_LOCK:
-        if updates:
-            _app()._EMBY_SUBTITLE_CHECK_STATE.update(updates)
-            _app()._EMBY_SUBTITLE_CHECK_STATE["updated_at"] = _app().time.time()
-        state = copy.deepcopy(_app()._EMBY_SUBTITLE_CHECK_STATE)
-    state["series_reports"] = (state.get("series_reports") or [])[:200]
-    state["episode_reports"] = (state.get("episode_reports") or [])[:300]
-    return state
-
-
-def _stop_emby_subtitle_check() -> bool:
-    state = _app()._emby_subtitle_check_state()
-    running = bool(state.get("running"))
-    if running:
-        _app()._EMBY_SUBTITLE_CHECK_STOP_EVENT.set()
-        _app()._emby_subtitle_check_state(
-            last_status="stopping",
-            last_message="正在停止字幕检查，当前条目完成后会退出...",
-        )
-        _app()._append_emby_manage_log([
-            _app()._emby_manage_log_line("WARN", "subtitle_check", "用户请求停止字幕检查")
-        ])
-    else:
-        _app()._EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
-    return running
-
-
-def _raise_if_emby_subtitle_check_cancelled() -> None:
-    if _app()._EMBY_SUBTITLE_CHECK_STOP_EVENT.is_set():
-        raise _app().EmbyTaskCancelled("用户已停止字幕检查")
-
-
 def _stop_emby_role_localization() -> bool:
     state = _app()._emby_role_localization_state()
     running = bool(state.get("running"))
@@ -743,24 +710,24 @@ def _load_emby_role_localization_auto_state_data() -> dict:
 
 
 def _save_emby_role_localization_auto_state_data(data: dict) -> None:
-    try:
-        os.makedirs(_app().CONFIG_DIR, exist_ok=True)
-        seen = []
-        seen_set = set()
-        for raw in (data or {}).get("seen_item_ids") or []:
-            item_id = str(raw or "").strip()
-            if item_id and item_id not in seen_set:
-                seen.append(item_id)
-                seen_set.add(item_id)
-        payload = {
-            "seen_item_ids": seen[:1000],
-            "last_seen_date_created": str((data or {}).get("last_seen_date_created") or "").strip(),
-            "updated_at": _app().time.time(),
-        }
-        with open(_app().EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE, "w", encoding="utf-8") as f:
-            json.dump(payload, f, ensure_ascii=False, indent=2)
-    except Exception as exc:
-        _app().app.logger.warning("[EmbyRole] 保存自动汉化状态失败: %s", exc)
+    with _app()._EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK:
+        try:
+            os.makedirs(_app().CONFIG_DIR, exist_ok=True)
+            seen = []
+            seen_set = set()
+            for raw in (data or {}).get("seen_item_ids") or []:
+                item_id = str(raw or "").strip()
+                if item_id and item_id not in seen_set:
+                    seen.append(item_id)
+                    seen_set.add(item_id)
+            payload = {
+                "seen_item_ids": seen[:1000],
+                "last_seen_date_created": str((data or {}).get("last_seen_date_created") or "").strip(),
+                "updated_at": _app().time.time(),
+            }
+            _app()._atomic_write_json(_app().EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE, payload, indent=2)
+        except Exception as exc:
+            _app().app.logger.warning("[EmbyRole] 保存自动汉化状态失败: %s", exc)
 
 
 def _normalize_emby_role_localization_failure_entry(raw: dict) -> Optional[dict]:
@@ -917,8 +884,9 @@ def _resolve_role_localization_ai_config(role_cfg: dict) -> dict:
     except Exception:
         timeout_seconds = 30
     timeout_seconds = max(5, min(timeout_seconds, 180))
+    raw_retries = role_cfg.get("ai_retry_times", 3)
     try:
-        retry_times = int(role_cfg.get("ai_retry_times", 3) or 3)
+        retry_times = 3 if raw_retries in (None, "") else int(raw_retries)
     except Exception:
         retry_times = 3
     retry_times = max(0, min(retry_times, 8))
@@ -1046,7 +1014,7 @@ def _normalize_latin_role_key(text: str) -> str:
 
 def _candidate_chinese_pinyin_keys(text: str) -> set:
     try:
-        from .pinyin_lite import candidate_pinyin_keys
+        from app.pinyin_lite import candidate_pinyin_keys
     except ImportError:
         from pinyin_lite import candidate_pinyin_keys
     return candidate_pinyin_keys(text)
@@ -1443,7 +1411,8 @@ def _post_role_localization_ai_request(
             )
             attempt += 1
             if attempt <= max_attempts:
-                _app().time.sleep(wait_seconds)
+                if _app()._EMBY_ROLE_LOCALIZATION_STOP_EVENT.wait(wait_seconds):
+                    return None, "用户已停止角色中文化"
             continue
         except Exception as e:
             _emit_progress("fatal", attempt=attempt, max_attempts=max_attempts, err=f"{type(e).__name__}: {e}")
@@ -1466,11 +1435,19 @@ def _post_role_localization_ai_request(
                 )
                 attempt += 1
                 if attempt <= max_attempts:
-                    _app().time.sleep(wait_seconds)
+                    if _app()._EMBY_ROLE_LOCALIZATION_STOP_EVENT.wait(wait_seconds):
+                        return None, "用户已停止角色中文化"
                 continue
             except Exception as e:
                 _emit_progress("fatal", attempt=attempt, max_attempts=max_attempts, err=f"{type(e).__name__}: {e}")
                 return None, f"{type(e).__name__}: {e}"
+            finally:
+                try:
+                    close_fn = getattr(resp, "close", None)
+                    if callable(close_fn):
+                        close_fn()
+                except Exception:
+                    pass
             if stream_err:
                 _emit_progress("failed", max_attempts=max_attempts, err=stream_err)
                 return None, stream_err
@@ -1519,7 +1496,8 @@ def _post_role_localization_ai_request(
             )
             attempt += 1
             if attempt <= max_attempts:
-                _app().time.sleep(wait_seconds)
+                if _app()._EMBY_ROLE_LOCALIZATION_STOP_EVENT.wait(wait_seconds):
+                    return None, "用户已停止角色中文化"
             continue
         _emit_progress("success", attempt=attempt, max_attempts=max_attempts, status_code=status)
         return resp, ""
@@ -1548,8 +1526,9 @@ def _ai_translate_emby_roles(
     except Exception:
         timeout_seconds = 30
     timeout_seconds = max(5, min(timeout_seconds, 180))
+    raw_retries = (ai_cfg or {}).get("retry_times", 3)
     try:
-        retry_times = int((ai_cfg or {}).get("retry_times") or 3)
+        retry_times = 3 if raw_retries in (None, "") else int(raw_retries)
     except Exception:
         retry_times = 3
     retry_times = max(0, min(retry_times, 8))
@@ -1576,9 +1555,9 @@ def _ai_translate_emby_roles(
     if enforce_transliteration:
         system_prompt += "若角色名是英文或拉丁字母，必须返回中文音译或约定俗成中文名，禁止原样返回英文。"
     else:
-        system_prompt += "不能确定时也要给出最可能的中文角色名；"
+        system_prompt += "若角色名是英文且无法从简介确定可靠中文名，请保持原样或返回空字符串，不要强行音译；"
     system_prompt += "原角色名已经是中文才原样返回。输出严格 JSON。"
-    url = f"{base_url}/chat/completions"
+    url = base_url if base_url.lower().endswith("/chat/completions") else f"{base_url}/chat/completions"
     headers = {
         "Authorization": f"Bearer {api_key}",
         "Content-Type": "application/json",
@@ -1699,7 +1678,7 @@ def _ai_translate_emby_roles(
         elif err and not first_err:
             first_err = err
     if merged:
-        return merged, ""
+        return merged, first_err
     return {}, first_err
 
 
@@ -1905,7 +1884,16 @@ def _emby_fetch_recent_role_localization_items(
                 continue
             seen_ids.add(item_id)
             items_out.append(item)
-    items_out.sort(key=lambda item: str((item or {}).get("DateCreated") or ""), reverse=True)
+    def _role_item_date_ts(item: dict) -> float:
+        parsed = _app()._parse_emby_datetime(str((item or {}).get("DateCreated") or "").strip())
+        if parsed:
+            try:
+                return float(parsed.timestamp())
+            except Exception:
+                return 0.0
+        return 0.0
+
+    items_out.sort(key=_role_item_date_ts, reverse=True)
     return items_out[:fetch_limit], "；".join(errors[:5])
 
 
@@ -1955,7 +1943,7 @@ def _emby_fetch_role_item_detail(base_url: str, api_key: str, user_id: str, item
     if not uid or not iid:
         return {}, "缺少用户 ID 或媒体 ID"
     path = f"/Users/{quote(uid, safe='')}/Items/{quote(iid, safe='')}"
-    params = {"Fields": "People,ProviderIds,ProductionYear,OriginalTitle,Overview"}
+    params = {"Fields": "People,ProviderIds,ProductionYear,OriginalTitle,Overview,LockData,LockedFields"}
     ok, payload, err = _app()._emby_request_json(base_url, api_key, path, params=params, timeout=25)
     if ok and isinstance(payload, dict):
         return payload, ""
@@ -2168,7 +2156,6 @@ __all__ = [
     "_emby_fetch_series_tmdb_id",
     "_emby_item_role_candidates",
     "_emby_role_localization_state",
-    "_emby_subtitle_check_state",
     "_emby_update_item_people_roles",
     "_extract_douban_celebrity_roles_from_html",
     "_extract_douban_sec_challenge_fields",
@@ -2200,7 +2187,6 @@ __all__ = [
     "_parse_role_localization_ai_stream_response",
     "_post_role_localization_ai_request",
     "_raise_if_emby_role_localization_cancelled",
-    "_raise_if_emby_subtitle_check_cancelled",
     "_remove_emby_role_localization_failures",
     "_resolve_douban_subject_id_from_item",
     "_resolve_role_localization_ai_config",
@@ -2213,7 +2199,6 @@ __all__ = [
     "_search_douban_subject_id_by_title",
     "_solve_douban_sec_challenge_nonce",
     "_stop_emby_role_localization",
-    "_stop_emby_subtitle_check",
     "_strip_emby_role_actor_prefix",
     "_strip_role_descriptive_prefix",
     "_strip_role_narrative_tail",

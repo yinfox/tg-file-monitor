@@ -2955,22 +2955,24 @@ def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 
     }
     params = {"api_key": token}
 
+    base_has_emby_suffix = base.lower().endswith("/emby")
     attempts = []
     if uid:
-        attempts.extend([
-            ("DELETE", f"{base}/Items", {"Ids": iid}),
-            ("DELETE", f"{base}/emby/Items", {"Ids": iid}),
-            ("DELETE", f"{base}/Users/{quote(uid, safe='')}/Items", {"Ids": iid}),
-            ("DELETE", f"{base}/emby/Users/{quote(uid, safe='')}/Items", {"Ids": iid}),
-            ("POST", f"{base}/Items/Delete", {"Ids": iid, "UserId": uid}),
-            ("POST", f"{base}/emby/Items/Delete", {"Ids": iid, "UserId": uid}),
-        ])
-    attempts.extend([
-        ("DELETE", f"{base}/Items/{quote(iid, safe='')}"),
-        ("DELETE", f"{base}/emby/Items/{quote(iid, safe='')}"),
-        ("DELETE", f"{base}/Items", {"Ids": iid, "api_key": token}),
-        ("DELETE", f"{base}/emby/Items", {"Ids": iid, "api_key": token}),
-    ])
+        attempts.append(("DELETE", f"{base}/Items", {"Ids": iid}))
+        if not base_has_emby_suffix:
+            attempts.append(("DELETE", f"{base}/emby/Items", {"Ids": iid}))
+        attempts.append(("DELETE", f"{base}/Users/{quote(uid, safe='')}/Items", {"Ids": iid}))
+        if not base_has_emby_suffix:
+            attempts.append(("DELETE", f"{base}/emby/Users/{quote(uid, safe='')}/Items", {"Ids": iid}))
+        attempts.append(("POST", f"{base}/Items/Delete", {"Ids": iid, "UserId": uid}))
+        if not base_has_emby_suffix:
+            attempts.append(("POST", f"{base}/emby/Items/Delete", {"Ids": iid, "UserId": uid}))
+    attempts.append(("DELETE", f"{base}/Items/{quote(iid, safe='')}"))
+    if not base_has_emby_suffix:
+        attempts.append(("DELETE", f"{base}/emby/Items/{quote(iid, safe='')}"))
+    attempts.append(("DELETE", f"{base}/Items", {"Ids": iid, "api_key": token}))
+    if not base_has_emby_suffix:
+        attempts.append(("DELETE", f"{base}/emby/Items", {"Ids": iid, "api_key": token}))
     last_err = ""
     for attempt in attempts:
         if len(attempt) == 3:
@@ -3025,6 +3027,8 @@ def _emby_delete_item(base_url: str, api_key: str, item_id: str, timeout: int = 
         _app()._append_emby_manage_log([
             _app()._emby_manage_log_line("WARN", "delete_request", "Emby 删除请求失败", method=method, item_id=iid, err=last_err)
         ])
+        if status in (401, 403):
+            return False, last_err
     return False, last_err or "删除 Emby 资源失败"
 
 
@@ -3065,8 +3069,10 @@ def _delete_emby_version_via_emby(
 
     if action == "item":
         ok, err = _app()._emby_delete_item(base_url, api_key, item_id, timeout=25, user_id=user_id)
+    elif action == "merged_source":
+        ok, err = False, "该版本与主条目共享 Emby ID，无法通过 API 单独删除；请先在 Emby 中点击「拆分版本」后再删。"
     elif action == "alternate":
-        ok, err = _app()._emby_delete_item(base_url, api_key, item_id, timeout=25, user_id=user_id)
+        ok, err = False, "该拆分版本缺少独立 Emby Item ID，无法安全单独删除（避免误删父条目）。"
     else:
         ok, err = False, "未知删除动作"
     return ok, err

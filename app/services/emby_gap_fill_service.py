@@ -713,6 +713,8 @@ def _fetch_and_index_emby_episodes(
         for sid, title, _production_year in valid_series:
             app_mod._emby_gap_fill_pause_checkpoint(f"读取 {title} 的缺失信息")
             missing_items, missing_err = app_mod._emby_fetch_missing_episode_items(base_url, api_key, user_id, sid)
+            if emby_path_prefixes and missing_items:
+                missing_items, _ = app_mod._emby_filter_items_by_path_prefixes(missing_items, emby_path_prefixes)
             fetch_results[sid] = (missing_items, missing_err)
             completed_fetch += 1
             if completed_fetch == 1 or completed_fetch % 20 == 0 or completed_fetch == total_series:
@@ -1846,7 +1848,8 @@ def run_emby_gap_fill_once(
             app_mod._append_emby_gap_fill_log([f"[{now_str}] [WARN] {series_err}"])
 
         state = app_mod._cleanup_emby_gap_fill_state(app_mod._load_emby_gap_fill_state_data())
-        requested_map = state.get("requested") if isinstance(state.get("requested"), dict) else {}
+        requested_map = dict(state.get("requested") if isinstance(state.get("requested"), dict) else {})
+        initial_requested_snapshot = dict(requested_map)
 
         candidates = []
         missing_items_out = []
@@ -2139,8 +2142,11 @@ def run_emby_gap_fill_once(
             )
 
         if not preview_only:
-            state["requested"] = requested_map
-            state["last_run"] = {
+            added_or_updated_requested = {
+                k: v for k, v in requested_map.items()
+                if initial_requested_snapshot.get(k) != v
+            }
+            last_run_payload = {
                 "at": now_ts,
                 "trigger": trigger_label,
                 "mode": run_mode,
@@ -2161,7 +2167,14 @@ def run_emby_gap_fill_once(
                     "tmdb_conflicts": tmdb_conflicts,
                 },
             }
-            app_mod._save_emby_gap_fill_state_data(state)
+
+            def _merge_gap_state(latest_state: dict) -> None:
+                latest_requested = latest_state.get("requested") if isinstance(latest_state.get("requested"), dict) else {}
+                latest_requested.update(added_or_updated_requested)
+                latest_state["requested"] = latest_requested
+                latest_state["last_run"] = last_run_payload
+
+            app_mod._update_emby_gap_fill_state_data(_merge_gap_state)
 
         return _compose_emby_gap_fill_outcome(
             app_mod,

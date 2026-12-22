@@ -1340,7 +1340,7 @@ def _emby_score_poster_candidate(path: str) -> dict:
         pass
     try:
         try:
-            from .poster_vision import score_poster_candidate_fallback
+            from app.poster_vision import score_poster_candidate_fallback
         except ImportError:
             from poster_vision import score_poster_candidate_fallback
         return score_poster_candidate_fallback(file_path)
@@ -1522,25 +1522,47 @@ def _emby_poster_preview_paths(token: str) -> Tuple[str, str]:
     )
 
 
-def _prune_emby_poster_previews(now: Optional[float] = None) -> None:
-    current = float(now or time.time())
+_EMBY_POSTER_LAST_PRUNE_TS = 0.0
+_EMBY_POSTER_PRUNE_INTERVAL_SECONDS = 60.0
+_EMBY_POSTER_MAX_PREVIEW_FILES = 800
+
+
+def _prune_emby_poster_previews(now: Optional[float] = None, *, force: bool = False) -> None:
+    global _EMBY_POSTER_LAST_PRUNE_TS
+    explicit_now = now is not None
+    current = float(now if explicit_now else time.time())
+    if not explicit_now and not force and (current - _EMBY_POSTER_LAST_PRUNE_TS) < _EMBY_POSTER_PRUNE_INTERVAL_SECONDS:
+        return
+    if not explicit_now:
+        _EMBY_POSTER_LAST_PRUNE_TS = current
     try:
         os.makedirs(_app().EMBY_POSTER_PREVIEW_DIR, exist_ok=True)
         filenames = os.listdir(_app().EMBY_POSTER_PREVIEW_DIR)
     except Exception:
         return
+    survivors = []
     for filename in filenames:
         path = os.path.join(_app().EMBY_POSTER_PREVIEW_DIR, filename)
         try:
-            age = current - os.path.getmtime(path)
+            mtime = os.path.getmtime(path)
+            age = current - mtime
         except Exception:
+            mtime = 0.0
             age = _app().EMBY_POSTER_PREVIEW_TTL_SECONDS + 1
-        if age <= _app().EMBY_POSTER_PREVIEW_TTL_SECONDS:
-            continue
-        try:
-            os.remove(path)
-        except Exception:
-            pass
+        if age > _app().EMBY_POSTER_PREVIEW_TTL_SECONDS:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
+        else:
+            survivors.append((mtime, path))
+    if len(survivors) > _EMBY_POSTER_MAX_PREVIEW_FILES:
+        survivors.sort(key=lambda item: item[0])
+        for _, path in survivors[:-_EMBY_POSTER_MAX_PREVIEW_FILES]:
+            try:
+                os.remove(path)
+            except Exception:
+                pass
 
 
 def _emby_poster_server_signature(base_url: str, api_key: str) -> str:
@@ -1671,7 +1693,7 @@ def _create_emby_poster_preview(
         return {}, "无法访问媒体文件，也无法建立 Emby 视频流"
 
     guard = _app().ACTIVE_POSTER_GUARD.get()
-    if guard:
+    if guard and (guard.mode == "auto" or int(guard.policy.get('max_frames') or 1) <= 1):
         fast_mode = True
     duration_seconds = _app()._emby_poster_runtime_seconds(source_item)
     candidate_positions = _app()._emby_poster_candidate_positions(duration_seconds)
@@ -1714,157 +1736,160 @@ def _create_emby_poster_preview(
 
     guard = _app().ACTIVE_POSTER_GUARD.get()
     if guard:
-        fast_mode = True
+        if guard.mode == "auto" or int(guard.policy.get('max_frames') or 1) <= 1:
+            fast_mode = True
         candidate_positions = candidate_positions[:guard.policy['max_frames']]
-    for input_index, media_input in enumerate(media_inputs[:4]):
-        if _remaining_extract_timeout() <= 0:
-            media_read_timed_out = True
-            break
-        candidate_records = []
-        input_timed_out = False
-        for candidate_index, position in enumerate(candidate_positions):
-            extract_timeout = _remaining_extract_timeout()
-            if extract_timeout <= 0:
+    try:
+        for input_index, media_input in enumerate(media_inputs[:4]):
+            if _remaining_extract_timeout() <= 0:
                 media_read_timed_out = True
-                input_timed_out = True
                 break
-            analysis_path = os.path.join(
-                _app().EMBY_POSTER_PREVIEW_DIR,
-                f"{token}.candidate-{input_index}-{candidate_index}.jpg",
-            )
-            analysis_paths.append(analysis_path)
-            try:
-                if os.path.exists(analysis_path):
-                    os.remove(analysis_path)
-            except Exception:
-                pass
-            ok, err = _app()._emby_extract_poster_frame(
-                ffmpeg_path,
-                media_input,
-                analysis_path,
-                position,
-                api_key=api_key,
-                timeout=extract_timeout,
-                width=analysis_width,
-                height=analysis_height,
-            )
-            if ok:
-                if fast_mode:
-                    os.replace(analysis_path, image_path)
-                    used_position = float(position)
-                    selection_info = {
-                        "score": 0.0,
-                        "face_count": 0,
-                        "person_count": 0,
-                        "quality_score": 0.0,
-                        "selection_label": "快速随机截取画面",
-                        "candidate_count": 1,
-                    }
-                    generated = True
-                else:
-                    analysis = _app()._emby_score_poster_candidate(analysis_path)
-                    candidate_records.append({
-                        **analysis,
-                        "position": float(position),
-                    })
-            else:
-                last_err = err or last_err
-                if "截帧超时" in str(err or ""):
+            candidate_records = []
+            input_timed_out = False
+            for candidate_index, position in enumerate(candidate_positions):
+                extract_timeout = _remaining_extract_timeout()
+                if extract_timeout <= 0:
                     media_read_timed_out = True
                     input_timed_out = True
-            try:
-                if os.path.exists(analysis_path):
-                    os.remove(analysis_path)
-            except Exception:
-                pass
-            if input_timed_out:
-                break
+                    break
+                analysis_path = os.path.join(
+                    _app().EMBY_POSTER_PREVIEW_DIR,
+                    f"{token}.candidate-{input_index}-{candidate_index}.jpg",
+                )
+                analysis_paths.append(analysis_path)
+                try:
+                    if os.path.exists(analysis_path):
+                        os.remove(analysis_path)
+                except Exception:
+                    pass
+                ok, err = _app()._emby_extract_poster_frame(
+                    ffmpeg_path,
+                    media_input,
+                    analysis_path,
+                    position,
+                    api_key=api_key,
+                    timeout=extract_timeout,
+                    width=analysis_width,
+                    height=analysis_height,
+                )
+                if ok:
+                    if fast_mode:
+                        os.replace(analysis_path, image_path)
+                        used_position = float(position)
+                        selection_info = {
+                            "score": 0.0,
+                            "face_count": 0,
+                            "person_count": 0,
+                            "quality_score": 0.0,
+                            "selection_label": "快速随机截取画面",
+                            "candidate_count": 1,
+                        }
+                        generated = True
+                    else:
+                        analysis = _app()._emby_score_poster_candidate(analysis_path)
+                        candidate_records.append({
+                            **analysis,
+                            "position": float(position),
+                        })
+                else:
+                    last_err = err or last_err
+                    if "截帧超时" in str(err or ""):
+                        media_read_timed_out = True
+                        input_timed_out = True
+                try:
+                    if os.path.exists(analysis_path):
+                        os.remove(analysis_path)
+                except Exception:
+                    pass
+                if input_timed_out:
+                    break
+                if generated:
+                    break
+
             if generated:
                 break
 
-        if generated:
-            break
-
-        if guard and guard.frames >= guard.policy['max_frames']:
-            break
-        if input_timed_out and not candidate_records:
-            continue
-
-        ranked_records = sorted(
-            candidate_records,
-            key=lambda record: float(record.get("score") or 0.0),
-            reverse=True,
-        )
-        final_attempts = list(ranked_records)
-        if not final_attempts:
-            final_attempts = [{
-                "position": fallback_position,
-                "selection_label": "使用靠近片头的备用画面",
-            }]
-        if all(abs(float(record.get("position") or 0.0) - fallback_position) >= 1.0 for record in final_attempts):
-            final_attempts.append({
-                "position": fallback_position,
-                "selection_label": "使用靠近片头的备用画面",
-            })
-
-        for record in final_attempts:
-            extract_timeout = _remaining_extract_timeout()
-            if extract_timeout <= 0:
-                media_read_timed_out = True
+            if guard and guard.frames >= guard.policy['max_frames']:
                 break
-            position = float(record.get("position") or 0.0)
-            try:
-                if os.path.exists(build_path):
-                    os.remove(build_path)
-            except Exception:
-                pass
-            ok, err = _app()._emby_extract_poster_frame(
-                ffmpeg_path,
-                media_input,
-                build_path,
-                position,
-                api_key=api_key,
-                timeout=extract_timeout,
-                width=image_spec["width"],
-                height=image_spec["height"],
+            if input_timed_out and not candidate_records:
+                continue
+
+            ranked_records = sorted(
+                candidate_records,
+                key=lambda record: float(record.get("score") or 0.0),
+                reverse=True,
             )
-            if ok:
-                os.replace(build_path, image_path)
-                used_position = position
-                selection_info = {
-                    "score": round(float(record.get("score") or 0.0), 3),
-                    "face_count": int(record.get("face_count") or 0),
-                    "person_count": int(record.get("person_count") or 0),
-                    "quality_score": round(float(record.get("quality_score") or 0.0), 3),
-                    "selection_label": str(
-                        record.get("selection_label")
-                        or "已选择可读取的随机画面"
-                    ).strip(),
-                    "candidate_count": len(candidate_records),
-                }
-                generated = True
+            final_attempts = list(ranked_records)
+            if not final_attempts:
+                final_attempts = [{
+                    "position": fallback_position,
+                    "selection_label": "使用靠近片头的备用画面",
+                }]
+            if all(abs(float(record.get("position") or 0.0) - fallback_position) >= 1.0 for record in final_attempts):
+                final_attempts.append({
+                    "position": fallback_position,
+                    "selection_label": "使用靠近片头的备用画面",
+                })
+
+            for record in final_attempts:
+                extract_timeout = _remaining_extract_timeout()
+                if extract_timeout <= 0:
+                    media_read_timed_out = True
+                    break
+                position = float(record.get("position") or 0.0)
+                try:
+                    if os.path.exists(build_path):
+                        os.remove(build_path)
+                except Exception:
+                    pass
+                ok, err = _app()._emby_extract_poster_frame(
+                    ffmpeg_path,
+                    media_input,
+                    build_path,
+                    position,
+                    api_key=api_key,
+                    timeout=extract_timeout,
+                    width=image_spec["width"],
+                    height=image_spec["height"],
+                )
+                if ok:
+                    os.replace(build_path, image_path)
+                    used_position = position
+                    selection_info = {
+                        "score": round(float(record.get("score") or 0.0), 3),
+                        "face_count": int(record.get("face_count") or 0),
+                        "person_count": int(record.get("person_count") or 0),
+                        "quality_score": round(float(record.get("quality_score") or 0.0), 3),
+                        "selection_label": str(
+                            record.get("selection_label")
+                            or "已选择可读取的随机画面"
+                        ).strip(),
+                        "candidate_count": len(candidate_records),
+                    }
+                    generated = True
+                    break
+                last_err = err or last_err
+                if "截帧超时" in str(err or ""):
+                    media_read_timed_out = True
+                    break
+            if generated:
                 break
-            last_err = err or last_err
-            if "截帧超时" in str(err or ""):
-                media_read_timed_out = True
-                break
-        if generated:
-            break
-    try:
-        if os.path.exists(build_path):
-            os.remove(build_path)
-    except Exception:
-        pass
-    for analysis_path in analysis_paths:
+    finally:
         try:
-            if os.path.exists(analysis_path):
-                os.remove(analysis_path)
+            if os.path.exists(build_path):
+                os.remove(build_path)
         except Exception:
             pass
+        for analysis_path in analysis_paths:
+            try:
+                if os.path.exists(analysis_path):
+                    os.remove(analysis_path)
+            except Exception:
+                pass
     if not generated:
         if media_read_timed_out:
-            return {}, "媒体读取超时，无法生成任何预览画面"
-        return {}, f"视频截帧失败：{last_err or 'FFmpeg 无法读取媒体'}"
+            return failure_context, "媒体读取超时，无法生成任何预览画面"
+        return failure_context, f"视频截帧失败：{last_err or 'FFmpeg 无法读取媒体'}"
 
     metadata = {
         "item_id": target_id,

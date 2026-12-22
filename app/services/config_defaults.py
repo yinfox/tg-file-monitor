@@ -335,20 +335,6 @@ def _default_emby_role_localization_config() -> dict:
     }
 
 
-def _default_emby_subtitle_check_config() -> dict:
-    return {
-        "enabled": False,
-        "auto_download": True,
-        "library_ids": "",
-        "max_series": 0,
-        "max_episodes_per_series": 0,
-        "max_episodes_total": 3000,
-        "request_timeout_seconds": 20,
-        "search_languages": "chi,zho,zh-CN,zh-TW,zh",
-        "prefer_perfect_match": True,
-    }
-
-
 def _default_wxpusher_config() -> dict:
     return {
         "enabled": False,
@@ -883,7 +869,7 @@ def _normalize_emby_gap_fill_config(raw_cfg: Optional[dict]) -> dict:
         cfg[f"poster_{mode}_protection"] = normalize_poster_policy(cfg.get(f"poster_{mode}_protection"))
     cfg["poster_scheduler_enabled"] = bool(cfg.get("poster_scheduler_enabled", False))
     try:
-        cfg["poster_scheduler_interval_minutes"] = max(1, int(cfg.get("poster_scheduler_interval_minutes") or 360))
+        cfg["poster_scheduler_interval_minutes"] = max(1, min(525600, int(cfg.get("poster_scheduler_interval_minutes") or 360)))
     except (TypeError, ValueError):
         cfg["poster_scheduler_interval_minutes"] = 360
     cfg["poster_scheduler_cron_expr"] = _normalize_cron_expr(str(cfg.get("poster_scheduler_cron_expr") or ""))
@@ -1084,8 +1070,9 @@ def _normalize_danmu_auto_download_config(raw_cfg: Optional[dict], legacy_gap_cf
         timeout_seconds = 20
     cfg["danmu_api_timeout_seconds"] = max(3, min(timeout_seconds, 120))
 
+    raw_cooldown = cfg.get("danmu_webhook_cooldown_minutes", 360)
     try:
-        cooldown_minutes = int(cfg.get("danmu_webhook_cooldown_minutes", 360) or 360)
+        cooldown_minutes = 360 if raw_cooldown in (None, "") else int(raw_cooldown)
     except Exception:
         cooldown_minutes = 360
     cfg["danmu_webhook_cooldown_minutes"] = max(0, min(cooldown_minutes, 30 * 24 * 60))
@@ -1147,8 +1134,9 @@ def _normalize_emby_role_localization_config(raw_cfg: Optional[dict], legacy_gap
     except Exception:
         ai_timeout_seconds = 30
     cfg["ai_timeout_seconds"] = max(5, min(ai_timeout_seconds, 180))
+    raw_retries = cfg.get("ai_retry_times", 3)
     try:
-        ai_retry_times = int(cfg.get("ai_retry_times", 3) or 3)
+        ai_retry_times = 3 if raw_retries in (None, "") else int(raw_retries)
     except Exception:
         ai_retry_times = 3
     cfg["ai_retry_times"] = max(0, min(ai_retry_times, 8))
@@ -1184,52 +1172,12 @@ def _normalize_emby_role_localization_config(raw_cfg: Optional[dict], legacy_gap
     except Exception:
         max_items = 0
     cfg["max_items"] = 0 if max_items <= 0 else max(1, min(max_items, 10000))
+    raw_delay = cfg.get("item_delay_ms", 200)
     try:
-        item_delay_ms = int(cfg.get("item_delay_ms", 200) or 200)
+        item_delay_ms = 200 if raw_delay in (None, "") else int(raw_delay)
     except Exception:
         item_delay_ms = 200
     cfg["item_delay_ms"] = max(0, min(item_delay_ms, 3000))
-    return cfg
-
-
-def _normalize_emby_subtitle_check_config(raw_cfg: Optional[dict]) -> dict:
-    cfg = _default_emby_subtitle_check_config()
-    if isinstance(raw_cfg, dict):
-        cfg.update(raw_cfg)
-
-    def _as_bool(value, default: bool = False) -> bool:
-        if isinstance(value, str):
-            token = value.strip().lower()
-            if token in ("1", "true", "yes", "on"):
-                return True
-            if token in ("0", "false", "no", "off"):
-                return False
-        return bool(value) if value is not None else bool(default)
-
-    def _as_int(value, default: int, min_value: int, max_value: int, *, zero_as_zero: bool = False) -> int:
-        raw = value.strip() if isinstance(value, str) else value
-        if raw in (None, ""):
-            return default
-        try:
-            num = int(raw)
-        except Exception:
-            return default
-        if zero_as_zero and num <= 0:
-            return 0
-        num = max(min_value, num)
-        return min(num, max_value)
-
-    cfg["enabled"] = _as_bool(cfg.get("enabled"), default=False)
-    cfg["auto_download"] = _as_bool(cfg.get("auto_download"), default=True)
-    cfg["prefer_perfect_match"] = _as_bool(cfg.get("prefer_perfect_match"), default=True)
-    cfg["library_ids"] = ",".join(_parse_emby_library_ids(cfg.get("library_ids")))
-    cfg["max_series"] = _as_int(cfg.get("max_series"), 0, 1, 5000, zero_as_zero=True)
-    cfg["max_episodes_per_series"] = _as_int(cfg.get("max_episodes_per_series"), 0, 1, 10000, zero_as_zero=True)
-    cfg["max_episodes_total"] = _as_int(cfg.get("max_episodes_total"), 3000, 1, 200000)
-    cfg["request_timeout_seconds"] = _as_int(cfg.get("request_timeout_seconds"), 20, 5, 120)
-    cfg["search_languages"] = ",".join(_parse_csv_tokens(cfg.get("search_languages") or "chi,zho,zh-CN,zh-TW,zh"))
-    if not cfg["search_languages"]:
-        cfg["search_languages"] = "chi,zho,zh-CN,zh-TW,zh"
     return cfg
 
 
@@ -1320,7 +1268,6 @@ __all__ = [
     "_default_emby_gap_fill_config",
     "_default_emby_library_notify_config",
     "_default_emby_role_localization_config",
-    "_default_emby_subtitle_check_config",
     "_default_huangguo_ai_huanlian_config",
     "_default_huangguo_ai_mogai_config",
     "_default_huangguo_short_drama_config",
@@ -1340,7 +1287,6 @@ __all__ = [
     "_normalize_emby_poster_path_mappings",
     "_normalize_emby_role_localization_config",
     "_normalize_emby_role_localization_mode",
-    "_normalize_emby_subtitle_check_config",
     "_normalize_hdhive_auto_unlock_max_points",
     "_normalize_hdhive_open_api_relay_status_interval_minutes",
     "_normalize_huangguo_ai_huanlian_config",

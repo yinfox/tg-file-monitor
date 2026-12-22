@@ -547,11 +547,11 @@
         inset: 0;
         display: flex;
         align-items: end;
-        gap: 0.28rem;
+        gap: 0.1rem;
     }
 
     .emby-trend-bar {
-        min-width: 0.35rem;
+        min-width: 0;
         flex: 1 1 0;
         border-radius: 0.25rem 0.25rem 0 0;
         background: #0d6efd;
@@ -1669,6 +1669,29 @@
 
     .emby-dup-search {
         width: min(220px, 100%);
+    }
+
+    .emby-dup-selected-badge {
+        margin-left: 0.45rem;
+        padding: 0.1rem 0.45rem;
+        border-radius: 999px;
+        background: rgba(220, 38, 38, 0.12);
+        color: #b91c1c;
+        font-size: 0.72rem;
+        font-weight: 800;
+    }
+
+    .emby-dup-more-wrap {
+        display: flex;
+        align-items: center;
+        justify-content: center;
+        gap: 0.5rem;
+        padding: 0.65rem 0 0.1rem;
+    }
+
+    :root[data-theme="dark"] .emby-dup-selected-badge {
+        background: rgba(248, 113, 113, 0.18);
+        color: #fca5a5;
     }
 
     :root[data-theme="dark"] .emby-conn-result.is-success {

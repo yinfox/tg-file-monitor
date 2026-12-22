@@ -242,9 +242,15 @@ def _emby_gap_fill_scheduler_loop():
             bool(emby_cfg.get("only_aired", True)),
         )
         if signature != last_signature:
+            first_init = last_signature is None
             last_signature = signature
             if enabled:
-                next_run_ts = _app().time.time() + 5
+                if use_cron and _app()._cron_expr_valid(cron_expr) and first_init:
+                    next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time())
+                elif use_cron and _app()._cron_expr_valid(cron_expr):
+                    next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time())
+                else:
+                    next_run_ts = _app().time.time() + 5
 
         if _app()._EMBY_GAP_FILL_RUN_LOCK.locked():
             _app()._EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(2)
@@ -260,25 +266,32 @@ def _emby_gap_fill_scheduler_loop():
             except Exception:
                 pass
 
+        gap_state_now = _app().get_emby_gap_fill_scheduler_state()
+        item_task_running = bool(gap_state_now.get("running") and str(gap_state_now.get("task_kind") or "") == "item")
+
         if not enabled:
-            _app()._set_emby_gap_fill_scheduler_state(
-                enabled=False,
-                running=False,
-                next_run_at="未启用",
-                schedule_mode="interval",
-            )
+            state_updates = {
+                "enabled": False,
+                "next_run_at": "未启用",
+                "schedule_mode": "interval",
+            }
+            if not item_task_running:
+                state_updates["running"] = False
+            _app()._set_emby_gap_fill_scheduler_state(**state_updates)
             _app()._EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(2)
             continue
 
         if use_cron and not _app()._cron_expr_valid(cron_expr):
-            _app()._set_emby_gap_fill_scheduler_state(
-                enabled=True,
-                running=False,
-                schedule_mode="cron",
-                last_status="error",
-                last_message=f"Cron 表达式无效: {cron_expr}",
-                next_run_at="Cron 表达式无效",
-            )
+            state_updates = {
+                "enabled": True,
+                "schedule_mode": "cron",
+                "last_status": "error",
+                "last_message": f"Cron 表达式无效: {cron_expr}",
+                "next_run_at": "Cron 表达式无效",
+            }
+            if not item_task_running:
+                state_updates["running"] = False
+            _app()._set_emby_gap_fill_scheduler_state(**state_updates)
             _app()._EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(5)
             continue
 
@@ -290,12 +303,14 @@ def _emby_gap_fill_scheduler_loop():
                 next_run_ts = now + 5
 
         if now < next_run_ts:
-            _app()._set_emby_gap_fill_scheduler_state(
-                enabled=True,
-                running=False,
-                schedule_mode=("cron" if use_cron else "interval"),
-                next_run_at=_app()._format_scheduler_ts(next_run_ts),
-            )
+            state_updates = {
+                "enabled": True,
+                "schedule_mode": ("cron" if use_cron else "interval"),
+                "next_run_at": _app()._format_scheduler_ts(next_run_ts),
+            }
+            if not item_task_running:
+                state_updates["running"] = False
+            _app()._set_emby_gap_fill_scheduler_state(**state_updates)
             _app()._EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.wait(min(5, max(1, int(next_run_ts - now))))
             continue
 
@@ -370,6 +385,7 @@ def _emby_gap_fill_scheduler_loop():
             last_message=message,
             last_summary=summary_state,
             last_missing_items=missing_items_state,
+            last_submitted_items=submitted_items_state,
             schedule_mode=("cron" if use_cron else "interval"),
             next_run_at=_app()._format_scheduler_ts(next_run_ts),
         )
@@ -404,6 +420,7 @@ def _emby_role_localization_auto_scheduler_loop():
         library_ids = _app()._parse_emby_library_ids(emby_cfg.get("library_ids"))
         excluded_library_ids = set(_app()._parse_emby_library_ids(role_cfg.get("auto_excluded_library_ids")))
         auto_library_ids = [lib_id for lib_id in library_ids if lib_id not in excluded_library_ids]
+        all_libraries_excluded = bool(excluded_library_ids and library_ids and not auto_library_ids)
         signature = (
             enabled,
             interval_minutes,
@@ -412,6 +429,7 @@ def _emby_role_localization_auto_scheduler_loop():
             bool(emby_cfg.get("api_key")),
             str(emby_cfg.get("user_id") or ""),
             ",".join(auto_library_ids),
+            ",".join(sorted(excluded_library_ids)),
         )
         if signature != last_signature:
             last_signature = signature
@@ -424,6 +442,17 @@ def _emby_role_localization_auto_scheduler_loop():
                 next_check_at="未启用",
             )
             _app()._EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(2)
+            continue
+
+        if all_libraries_excluded:
+            _app()._set_emby_role_localization_auto_state(
+                enabled=True,
+                running=False,
+                last_status="skipped",
+                last_message="全部媒体库均已排除，自动角色中文化已跳过",
+                next_check_at="全部已排除",
+            )
+            _app()._EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(10)
             continue
 
         now = _app().time.time()
@@ -477,11 +506,32 @@ def _emby_role_localization_auto_scheduler_loop():
             _app()._EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.wait(2)
             continue
 
+        effective_library_ids = list(auto_library_ids)
+        if excluded_library_ids and not library_ids:
+            try:
+                all_libs, _ = _app()._emby_fetch_library_items(base_url, api_key, user_id, timeout=8)
+                discovered_ids = [
+                    str((lib or {}).get("id") or "").strip()
+                    for lib in (all_libs or [])
+                    if isinstance(lib, dict) and str((lib or {}).get("id") or "").strip()
+                ]
+            except Exception:
+                discovered_ids = []
+            if discovered_ids:
+                effective_library_ids = [lib_id for lib_id in discovered_ids if lib_id not in excluded_library_ids]
+                if not effective_library_ids:
+                    _app()._set_emby_role_localization_auto_state(
+                        running=False,
+                        last_status="skipped",
+                        last_message="全部媒体库均已排除，自动角色中文化已跳过",
+                    )
+                    continue
+
         recent_items, fetch_err = _app()._emby_fetch_recent_role_localization_items(
             base_url,
             api_key,
             user_id,
-            auto_library_ids,
+            effective_library_ids,
             recent_limit,
         )
         with _app()._EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK:
@@ -593,11 +643,13 @@ def _emby_library_notify_scheduler_loop():
             next_check_ts = _app().time.time() + 5 if enabled else 0
 
         if not enabled:
-            _app()._set_emby_library_notify_scheduler_state(
-                enabled=False,
-                running=False,
-                next_check_at="未启用",
-            )
+            notify_updates = {
+                "enabled": False,
+                "next_check_at": "未启用",
+            }
+            if not _app()._EMBY_LIBRARY_NOTIFY_RUN_LOCK.locked():
+                notify_updates["running"] = False
+            _app()._set_emby_library_notify_scheduler_state(**notify_updates)
             _app()._EMBY_LIBRARY_NOTIFY_STOP_EVENT.wait(2)
             continue
 
@@ -605,12 +657,18 @@ def _emby_library_notify_scheduler_loop():
         if next_check_ts <= 0:
             next_check_ts = now + 5
         if now < next_check_ts:
-            _app()._set_emby_library_notify_scheduler_state(
-                enabled=True,
-                running=False,
-                next_check_at=_app()._format_scheduler_ts(next_check_ts),
-            )
+            notify_updates = {
+                "enabled": True,
+                "next_check_at": _app()._format_scheduler_ts(next_check_ts),
+            }
+            if not _app()._EMBY_LIBRARY_NOTIFY_RUN_LOCK.locked():
+                notify_updates["running"] = False
+            _app()._set_emby_library_notify_scheduler_state(**notify_updates)
             _app()._EMBY_LIBRARY_NOTIFY_STOP_EVENT.wait(min(5, max(1, int(next_check_ts - now))))
+            continue
+
+        if not _app()._EMBY_LIBRARY_NOTIFY_RUN_LOCK.acquire(blocking=False):
+            _app()._EMBY_LIBRARY_NOTIFY_STOP_EVENT.wait(2)
             continue
 
         next_check_ts = _app().time.time() + interval_seconds
@@ -639,6 +697,8 @@ def _emby_library_notify_scheduler_loop():
                     err=f"{type(e).__name__}: {e}",
                 )
             ])
+        finally:
+            _app()._EMBY_LIBRARY_NOTIFY_RUN_LOCK.release()
         summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
         _app()._set_emby_library_notify_scheduler_state(
             enabled=True,

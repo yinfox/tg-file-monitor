@@ -262,7 +262,11 @@ class EmbyManageOptimizationTestCase(unittest.TestCase):
         with patch.object(app_module, "load_config", return_value={}), \
              patch.object(app_module, "_build_emby_manage_context", return_value=low_ctx):
             low_body = self.client.get("/emby_manage?tab=low_rating&scan=duplicates").get_data(as_text=True)
-        self.assertIn("data-emby-version-row", low_body)
+        self.assertIn('data-emby-low-rating-lazy="1"', low_body)
+        self.assertIn('id="embyLowRatingSearch"', low_body)
+        self.assertIn('id="embyLowRatingTypeFilter"', low_body)
+        self.assertIn('id="embyLowRatingPagination"', low_body)
+        self.assertIn('id="embyScanStopForm"', low_body)
         self.assertIn('name="action" value="save_emby_delete_auth"', low_body)
         self.assertIn('name="tab" value="low_rating"', low_body)
 
@@ -287,6 +291,492 @@ class EmbyManageOptimizationTestCase(unittest.TestCase):
         self.assertEqual(resp.status_code, 302)
         with app_module._WATCH_CALENDAR_CACHE_LOCK:
             self.assertEqual(len(app_module._WATCH_CALENDAR_CACHE), 0)
+
+    def test_duplicate_page_ssr_is_lightweight_and_strips_groups_from_boot_data(self):
+        import json as _json
+        import re as _re
+
+        groups = []
+        for g in range(80):
+            items = []
+            for e in range(30):
+                sources = [
+                    {
+                        "id": f"s{g}_{e}_{v}",
+                        "name": f"版本 {v + 1}",
+                        "path": f"/CloudNAS/115open/剧集/示例剧集{g} (2025)/Season 01/S01E{e + 1:02d}.v{v + 1}.mkv",
+                        "resolution": "3840x2160",
+                        "video_codec": "HEVC",
+                        "audio_codec": "EAC3",
+                        "audio_channels": "5.1",
+                        "container": "mkv",
+                        "size": "4.25 GB",
+                        "size_bytes": 4563402752,
+                        "bitrate": "12.4 Mbps",
+                        "flags": ["HDR", "Dolby Vision"],
+                        "is_primary": v == 0,
+                        "action": "item",
+                        "item_id": f"item_{g}_{e}_{v}",
+                        "source_id": f"src_{g}_{e}_{v}",
+                    }
+                    for v in range(2)
+                ]
+                items.append({
+                    "id": f"item_{g}_{e}_0",
+                    "name": f"示例剧集{g} S01E{e + 1:02d}",
+                    "year": "2025",
+                    "type": "Episode",
+                    "path": sources[0]["path"],
+                    "paths": [s["path"] for s in sources],
+                    "sources": sources,
+                    "version_count": 2,
+                })
+            groups.append({
+                "key": f"episode-season:s{g}:s01",
+                "title": f"示例剧集{g} S01",
+                "year": "2025",
+                "type": "Season",
+                "count": 60,
+                "item_count": 30,
+                "items": items,
+            })
+
+        state = {
+            "status": "success",
+            "matches": True,
+            "groups": groups,
+            "scanned_count": 12000,
+            "message": "扫描完成",
+            "updated_at": 1700000000,
+        }
+        with patch.object(app_module, "_get_matching_emby_duplicate_scan_state", return_value=state), \
+             patch.object(app_module, "_emby_resolve_user_id", return_value=("u1", "")), \
+             patch.object(app_module, "_emby_fetch_library_items", return_value=([{"id": "1", "name": "剧集", "type": "tvshows"}], "")):
+            resp = self.client.get("/emby_manage?tab=duplicates&scan=duplicates")
+
+        self.assertEqual(resp.status_code, 200)
+        html = resp.get_data(as_text=True)
+        self.assertLess(len(html.encode("utf-8")), 150 * 1024)
+        self.assertIn('data-emby-dup-lazy="1"', html)
+        self.assertNotIn("data-emby-version-row", html)
+        self.assertNotIn("data-emby-delete-form", html)
+
+        m = _re.search(r'<script id="embyManageBootData" type="application/json">\s*(.*?)\s*</script>', html, _re.S)
+        self.assertIsNotNone(m)
+        boot = _json.loads(m.group(1))
+        self.assertNotIn("groups", boot["duplicateScanState"])
+        self.assertEqual(boot["duplicateScanState"]["group_count"], 80)
+        self.assertEqual(boot["duplicateScanState"]["status"], "success")
+        self.assertTrue(boot["duplicateGroupsUrl"].endswith("/api/emby/duplicate_scan/groups"))
+        self.assertTrue(boot["duplicateGroupDetailUrl"].endswith("/api/emby/duplicate_scan/group_detail"))
+        self.assertTrue(boot["duplicateRuleMatchUrl"].endswith("/api/emby/duplicate_scan/match"))
+
+    def test_duplicate_scan_lazy_groups_detail_match_and_prune_apis(self):
+        import json as _json
+        import tempfile as _tempfile
+        from pathlib import Path as _Path
+        from app.services import emby_duplicate_service
+
+        scan_key = app_module._emby_duplicate_scan_key("duplicates", [], {}, {})
+        groups = [
+            {
+                "key": "g-alpha",
+                "title": "Alpha Movie",
+                "year": "2025",
+                "type": "Movie",
+                "count": 2,
+                "item_count": 1,
+                "items": [{
+                    "id": "m1",
+                    "name": "Alpha Movie",
+                    "year": "2025",
+                    "type": "Movie",
+                    "version_count": 2,
+                    "sources": [
+                        {
+                            "name": "115 HDR",
+                            "path": "/CloudNAS/115open/Alpha.4k.mkv",
+                            "resolution": "3840x2160",
+                            "video_codec": "HEVC",
+                            "container": "mkv",
+                            "size": "4.00 GB",
+                            "size_bytes": 4000,
+                            "flags": ["HDR"],
+                            "action": "item",
+                            "item_id": "m1_a",
+                            "source_id": "s1_a",
+                        },
+                        {
+                            "name": "123 1080p",
+                            "path": "/CloudNAS/123/Alpha.1080p.mp4",
+                            "resolution": "1920x1080",
+                            "video_codec": "H264",
+                            "container": "mp4",
+                            "size": "2.00 GB",
+                            "size_bytes": 2000,
+                            "flags": [],
+                            "action": "item",
+                            "item_id": "m1_b",
+                            "source_id": "s1_b",
+                        },
+                    ],
+                }],
+            },
+            {
+                "key": "g-beta",
+                "title": "Beta Movie",
+                "year": "2025",
+                "type": "Movie",
+                "count": 1,
+                "item_count": 1,
+                "items": [{
+                    "id": "m2",
+                    "name": "Beta Movie",
+                    "year": "2025",
+                    "type": "Movie",
+                    "version_count": 1,
+                    "sources": [{
+                        "name": "115 4K",
+                        "path": "/CloudNAS/115open/Beta.4k.mkv",
+                        "resolution": "3840x2160",
+                        "video_codec": "HEVC",
+                        "container": "mkv",
+                        "size": "4.00 GB",
+                        "size_bytes": 4000,
+                        "flags": ["Dolby"],
+                        "action": "item",
+                        "item_id": "m2_a",
+                        "source_id": "s2_a",
+                    }],
+                }],
+            },
+            {
+                "key": "g-gamma",
+                "title": "Gamma Movie",
+                "year": "2024",
+                "type": "Movie",
+                "count": 1,
+                "item_count": 1,
+                "items": [{
+                    "id": "m3",
+                    "name": "Gamma Movie",
+                    "year": "2024",
+                    "type": "Movie",
+                    "version_count": 1,
+                    "sources": [{
+                        "name": "123 720p",
+                        "path": "/CloudNAS/123/Gamma.mp4",
+                        "resolution": "1280x720",
+                        "video_codec": "H264",
+                        "container": "mp4",
+                        "size": "1.00 GB",
+                        "size_bytes": 1000,
+                        "flags": [],
+                        "action": "item",
+                        "item_id": "m3_a",
+                        "source_id": "s3_a",
+                    }],
+                }],
+            },
+        ]
+
+        with _tempfile.TemporaryDirectory() as tmpdir:
+            state_path = _Path(tmpdir) / "emby_duplicate_scan_state.json"
+            state_path.write_text(
+                _json.dumps({
+                    "key": scan_key,
+                    "status": "success",
+                    "active_tab": "duplicates",
+                    "groups": groups,
+                    "scanned_count": 3,
+                    "updated_at": 1700000000,
+                }),
+                encoding="utf-8",
+            )
+            with patch.object(app_module, "EMBY_DUPLICATE_SCAN_STATE_FILE", str(state_path)):
+                # 1) 分页 + 搜索 + duplicate-size 过滤（摘要中不含 items/sources）
+                r_page = self.client.post(
+                    "/api/emby/duplicate_scan/groups?tab=duplicates",
+                    json={"page": 1, "page_size": 2},
+                )
+                self.assertEqual(r_page.status_code, 200)
+                p = r_page.get_json()
+                self.assertTrue(p["success"])
+                self.assertEqual(p["total_groups"], 3)
+                self.assertEqual(p["total_pages"], 2)
+                self.assertEqual([g["key"] for g in p["groups"]], ["g-alpha", "g-beta"])
+                self.assertNotIn("items", p["groups"][0])
+
+                r_search = self.client.post(
+                    "/api/emby/duplicate_scan/groups?tab=duplicates",
+                    json={"q": "gamma", "page": 1, "page_size": 10},
+                )
+                self.assertEqual([g["key"] for g in r_search.get_json()["groups"]], ["g-gamma"])
+
+                r_dup_size = self.client.post(
+                    "/api/emby/duplicate_scan/groups?tab=duplicates",
+                    json={"filter": {"features": ["duplicate-size"]}, "page": 1, "page_size": 10},
+                )
+                dp = r_dup_size.get_json()
+                self.assertEqual([g["key"] for g in dp["groups"]], ["g-alpha", "g-beta"])
+                self.assertEqual(dp["filtered_versions"], 2)
+
+                # 2) 单组及批量明细（尊重 filter）
+                r_detail = self.client.post(
+                    "/api/emby/duplicate_scan/group_detail?tab=duplicates",
+                    json={"group_keys": ["g-alpha", "g-beta"], "filter": {"features": ["duplicate-size"]}},
+                )
+                self.assertEqual(r_detail.status_code, 200)
+                gd = r_detail.get_json()["groups"]
+                self.assertEqual([r["target_item_id"] for r in gd["g-alpha"]], ["m1_a"])
+                self.assertEqual([r["target_item_id"] for r in gd["g-beta"]], ["m2_a"])
+
+                # 3) 全局与单组规则勾选（跨组 duplicate-size + active_filter）
+                r_match_all = self.client.post(
+                    "/api/emby/duplicate_scan/match?tab=duplicates",
+                    json={
+                        "rule": {"features": ["duplicate-size"]},
+                        "active_filter": {"sources": ["/CloudNAS/115open"]},
+                    },
+                )
+                self.assertEqual(r_match_all.status_code, 200)
+                self.assertEqual(
+                    sorted(s["item_id"] for s in r_match_all.get_json()["selections"]),
+                    ["m1_a", "m2_a"],
+                )
+
+                r_match_group = self.client.post(
+                    "/api/emby/duplicate_scan/match?tab=duplicates",
+                    json={"rule": {"minHeight": 2160}, "group_key": "g-alpha"},
+                )
+                self.assertEqual(
+                    [s["item_id"] for s in r_match_group.get_json()["selections"]],
+                    ["m1_a"],
+                )
+
+                # 4) 删除后裁剪状态文件：删除单个版本保留组，清空整组自动移除空组
+                with patch.object(app_module, "_delete_emby_version_via_emby", return_value=(True, "")), \
+                     patch.object(app_module, "_append_emby_gap_fill_log"), \
+                     patch.object(app_module, "_append_emby_manage_log"):
+                    r_del_one = self.client.post(
+                        "/emby_manage",
+                        data={"action": "delete_emby_item", "tab": "duplicates", "item_id": "m1_a", "item_name": "Alpha"},
+                        headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+                    )
+                    self.assertEqual(r_del_one.status_code, 200)
+                    self.assertTrue(r_del_one.get_json()["success"])
+
+                    r_del_bulk = self.client.post(
+                        "/emby_manage",
+                        data={
+                            "action": "bulk_delete_emby_versions",
+                            "tab": "duplicates",
+                            "selected_version": [_json.dumps({"action": "item", "item_id": "m2_a", "label": "Beta"})],
+                        },
+                        headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+                    )
+                    self.assertEqual(r_del_bulk.status_code, 200)
+
+                r_after = self.client.post(
+                    "/api/emby/duplicate_scan/groups?tab=duplicates",
+                    json={"page": 1, "page_size": 10},
+                )
+                after_groups = r_after.get_json()["groups"]
+                self.assertEqual([g["key"] for g in after_groups], ["g-alpha", "g-gamma"])
+                self.assertEqual(after_groups[0]["count"], 1)
+
+                r_after_detail = self.client.post(
+                    "/api/emby/duplicate_scan/group_detail?tab=duplicates",
+                    json={"group_key": "g-alpha"},
+                )
+                self.assertEqual(
+                    [r["target_item_id"] for r in r_after_detail.get_json()["groups"]["g-alpha"]],
+                    ["m1_b"],
+                )
+                # 验证直接调用裁剪函数清理缓存一致
+                self.assertTrue(emby_duplicate_service._prune_deleted_items_from_emby_duplicate_scan_state({"m3_a"}))
+                r_final = self.client.post(
+                    "/api/emby/duplicate_scan/groups?tab=duplicates",
+                    json={"page": 1, "page_size": 10},
+                )
+                self.assertEqual([g["key"] for g in r_final.get_json()["groups"]], ["g-alpha"])
+
+    def test_batch1_merged_source_guard_and_stable_row_key(self):
+        from app.services import emby_duplicate_service, emby_manage_service, self_service_service
+
+        merged_item = {
+            "Id": "movie-100",
+            "Name": "Merged Movie",
+            "MediaSources": [
+                {"Id": "src-a", "Name": "4K", "Path": "/media/a.mkv"},
+                {"Id": "src-b", "Name": "1080p", "Path": "/media/b.mkv"},
+            ],
+        }
+        details = emby_manage_service._emby_media_source_details(merged_item)
+        self.assertEqual([d["action"] for d in details], ["merged_source", "merged_source"])
+        ok, err = self_service_service._delete_emby_version_via_emby(
+            {"drama_calendar": {"emby_gap_fill": {"base_url": "http://emby:8096", "api_key": "secret", "user_id": "u1"}}},
+            action="merged_source",
+            item_id="movie-100",
+            source_id="src-a",
+        )
+        self.assertFalse(ok)
+        self.assertTrue(err)
+
+        split_item = {
+            "Id": "movie-200",
+            "Name": "Split Movie",
+            "MediaSources": [
+                {"Id": "src-1", "ItemId": "child-1", "Name": "4K", "Path": "/media/1.mkv"},
+                {"Id": "src-2", "ItemId": "child-2", "Name": "1080p", "Path": "/media/2.mkv"},
+            ],
+        }
+        split_details = emby_manage_service._emby_media_source_details(split_item)
+        self.assertEqual([d["action"] for d in split_details], ["item", "item"])
+        self.assertEqual([d["item_id"] for d in split_details], ["child-1", "child-2"])
+
+        group_before = {
+            "key": "g-stable",
+            "items": [
+                {"id": "i1", "name": "A", "sources": [{"item_id": "i1", "source_id": "s1", "path": "/m/1.mkv"}]},
+                {"id": "i2", "name": "B", "sources": [{"item_id": "i2", "source_id": "s2", "path": "/m/2.mkv"}]},
+            ],
+        }
+        group_after = {"key": "g-stable", "items": [group_before["items"][1]]}
+        keys_before = emby_duplicate_service._iter_emby_group_version_rows(group_before)
+        keys_after = emby_duplicate_service._iter_emby_group_version_rows(group_after)
+        self.assertEqual(keys_before[1]["row_key"], keys_after[0]["row_key"])
+
+    def test_batch1_ultrawide_low_rating_api_and_partial_bulk_delete(self):
+        import json as _json
+        import tempfile as _tempfile
+        from pathlib import Path as _Path
+        from app.services import emby_duplicate_service, self_service_service
+
+        self.assertEqual(emby_duplicate_service._parse_emby_resolution_height("3840x1600"), 2160)
+        self.assertEqual(emby_duplicate_service._parse_emby_resolution_height("1920x800"), 1080)
+        self.assertEqual(emby_duplicate_service._parse_emby_resolution_height("1280x534"), 720)
+
+        calls = []
+
+        class FakeResp:
+            status_code = 403
+            text = "Forbidden"
+
+        def fake_delete(_method, url, **kwargs):
+            calls.append(url)
+            return FakeResp()
+
+        with patch.object(app_module, "_requests_request", side_effect=fake_delete):
+            ok, err = self_service_service._emby_delete_item("http://emby:8096/emby", "k", "id-403")
+        self.assertFalse(ok)
+        self.assertEqual(len(calls), 1)
+        self.assertNotIn("/emby/emby/", calls[0])
+        self.assertIn("403", err)
+
+        scan_key = app_module._emby_duplicate_scan_key("low_rating", [], {}, {"max_rating": 6.0, "include_unrated": False})
+        rows = [
+            {"id": f"m{i}", "name": f"电影{i}", "original_title": f"Movie {i}", "type": "Movie" if i % 2 == 0 else "Series", "year": "2024", "rating": 4.0}
+            for i in range(60)
+        ]
+        with _tempfile.TemporaryDirectory() as tmp:
+            state_path = _Path(tmp) / "dup_state.json"
+            state_path.write_text(_json.dumps({
+                "key": scan_key,
+                "status": "success",
+                "active_tab": "low_rating",
+                "groups": rows,
+                "scanned_count": 60,
+            }), encoding="utf-8")
+            with patch.object(app_module, "EMBY_DUPLICATE_SCAN_STATE_FILE", str(state_path)):
+                r_page = self.client.post(
+                    "/api/emby/duplicate_scan/low_rating_items?tab=low_rating",
+                    json={"page": 2, "page_size": 50},
+                )
+                self.assertEqual(r_page.status_code, 200)
+                data = r_page.get_json()
+                self.assertEqual(data["total_items"], 60)
+                self.assertEqual(len(data["items"]), 10)
+                r_filter = self.client.post(
+                    "/api/emby/duplicate_scan/low_rating_items?tab=low_rating",
+                    json={"q": "Movie 12", "media_type": "Movie", "page": 1, "page_size": 50},
+                )
+                self.assertEqual([x["id"] for x in r_filter.get_json()["items"]], ["m12"])
+
+        def fake_del_ver(_config, *, action="", item_id="", source_id=""):
+            if item_id == "ok-1":
+                return True, ""
+            return False, "权限不足"
+
+        with patch.object(app_module, "_delete_emby_version_via_emby", side_effect=fake_del_ver), \
+             patch.object(emby_duplicate_service, "_prune_deleted_items_from_emby_duplicate_scan_state", return_value=True), \
+             patch.object(app_module, "_append_emby_gap_fill_log"), \
+             patch.object(app_module, "_append_emby_manage_log"):
+            r_bulk = self.client.post(
+                "/emby_manage",
+                data={
+                    "action": "bulk_delete_emby_versions",
+                    "tab": "duplicates",
+                    "selected_version": [
+                        _json.dumps({"action": "item", "item_id": "ok-1", "label": "好片"}),
+                        _json.dumps({"action": "item", "item_id": "bad-2", "label": "坏片"}),
+                    ],
+                },
+                headers={"X-Requested-With": "XMLHttpRequest", "Accept": "application/json"},
+            )
+        payload = r_bulk.get_json()
+        self.assertTrue(payload["partial"])
+        self.assertEqual(payload["deleted"], 1)
+        self.assertIn("权限不足", payload["message"])
+
+    def test_batch1_poster_guard_folder_preview_and_js_guards(self):
+        import tempfile as _tempfile
+        from pathlib import Path as _Path
+        import threading as _threading
+        from app.poster_guard import PosterGuard, PosterPaused
+        from app.routes import emby_routes
+
+        with _tempfile.TemporaryDirectory() as tmp:
+            guard = PosterGuard(
+                str(_Path(tmp) / "pg.json"),
+                _threading.Event(),
+                policy={"failure_threshold": 2},
+                mode="manual",
+            )
+            self.assertIsNone(guard.inspect("/media/ep_405_1080p_429.mkv"))
+            with self.assertRaises(PosterPaused):
+                guard.inspect("HTTP error 405 Method Not Allowed")
+            guard.state["blocked_until"] = 0
+            with self.assertRaises(PosterPaused):
+                guard.inspect("429 Too Many Requests")
+            guard.state["strikes"] = 3
+            guard.state["blocked_until"] = 0
+            guard.finish_item("ok-item", error="")
+            self.assertEqual(guard.state["strikes"], 0)
+
+        with _tempfile.TemporaryDirectory() as tmp_cfg, \
+             patch.object(app_module, "CONFIG_DIR", tmp_cfg), \
+             patch.object(app_module, "_resolve_emby_poster_api_runtime", return_value=({"base_url": "http://emby:8096", "api_key": "k", "user_id": "u1", "emby_cfg": {}}, "")), \
+             patch.object(app_module, "_emby_fetch_poster_item_detail", return_value=({"Id": "f1", "Type": "Folder", "Name": "合集"}, "")), \
+             patch.object(app_module, "_emby_folder_has_image_file", return_value=False), \
+             patch.object(app_module, "_emby_select_folder_poster_source", return_value=({"Id": "v1", "Type": "Movie", "Name": "Video 1"}, "")) as pick_mock, \
+             patch.object(app_module, "_create_emby_poster_preview", return_value=({"source_item_id": "v1", "source_item_type": "Movie", "source_title": "Video 1"}, "媒体读取超时，无法生成任何预览画面")):
+            resp = self.client.post(
+                "/api/emby/poster/preview",
+                json={"item_id": "f1", "image_mode": "primary"},
+            )
+        self.assertEqual(resp.status_code, 422)
+        self.assertEqual(pick_mock.call_count, 0)
+        self.assertEqual(resp.get_json()["delete_item_id"], "v1")
+        self.assertTrue(resp.get_json()["deletable"])
+
+        js_body = _Path("app/static/pages/emby_manage.js").read_text(encoding="utf-8")
+        self.assertIn("getPosterItemRequiredModes(item, state)", js_body)
+        self.assertIn("deferBulkUpdate: true", js_body)
+        self.assertIn("if (payload.code !== 'poster_wait') return response;", js_body)
+        start = js_body.index("function setSelectedPostersDirection")
+        end = js_body.index("setGlobalStatus(", start)
+        self.assertNotIn("getPosterCardForBatch", js_body[start:end])
 
 
 if __name__ == "__main__":

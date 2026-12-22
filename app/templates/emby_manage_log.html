@@ -74,6 +74,7 @@ let autoRefresh = {{ 'true' if auto_refresh else 'false' }};
 let countdown = refreshInterval;
 let countdownId = null;
 let lastKey = "";
+let firstPoll = true;
 
 const logContainer = document.getElementById('logContainer');
 const logContent = document.getElementById('logContent');
@@ -91,35 +92,51 @@ function refreshLog() {
     if (lastKey) {
         url.searchParams.set('last_key', lastKey);
     }
-    fetch(url)
-        .then(response => response.json())
+    fetch(url, { headers: { 'Accept': 'application/json', 'X-Requested-With': 'XMLHttpRequest' }, cache: 'no-store' })
+        .then(response => {
+            if (!response.ok) return null;
+            return response.json().catch(() => null);
+        })
         .then(data => {
-            if (data && data.key) {
+            if (!data || typeof data !== 'object' || !('changed' in data)) return;
+            const nearTop = !logContainer || logContainer.scrollTop < 40;
+            if (data.key) {
                 lastKey = data.key;
             }
-            if (data && data.changed && typeof data.log_output === 'string' && logContent) {
+            if (firstPoll) {
+                firstPoll = false;
+                return;
+            }
+            if (data.changed && typeof data.log_output === 'string' && logContent) {
                 logContent.innerHTML = data.log_output;
-                scrollToTop();
+                if (nearTop) scrollToTop();
             }
         })
         .catch(error => console.error('日志刷新失败:', error));
 }
 
 function updateCountdown() {
+    if (!autoRefresh || document.hidden) return;
     countdown--;
     if (countdown <= 0) {
         countdown = refreshInterval;
-        if (autoRefresh) {
-            refreshLog();
-        }
+        refreshLog();
     }
     if (refreshCountdown) {
         refreshCountdown.textContent = countdown;
     }
 }
 
+function stopAutoRefresh() {
+    if (countdownId) {
+        clearInterval(countdownId);
+        countdownId = null;
+    }
+}
+
 function startAutoRefresh() {
-    if (countdownId) clearInterval(countdownId);
+    stopAutoRefresh();
+    if (!autoRefresh) return;
     countdownId = setInterval(updateCountdown, 1000);
 }
 
@@ -128,7 +145,12 @@ if (autoRefreshToggle) {
         autoRefresh = this.checked;
         countdown = refreshInterval;
         if (refreshCountdown) refreshCountdown.textContent = countdown;
-        if (autoRefresh) refreshLog();
+        if (autoRefresh) {
+            startAutoRefresh();
+            refreshLog();
+        } else {
+            stopAutoRefresh();
+        }
     });
 }
 
@@ -136,9 +158,17 @@ if (manualRefreshBtn) {
     manualRefreshBtn.addEventListener('click', function() {
         countdown = refreshInterval;
         if (refreshCountdown) refreshCountdown.textContent = countdown;
+        firstPoll = false;
         refreshLog();
     });
 }
+
+document.addEventListener('visibilitychange', () => {
+    if (!document.hidden && autoRefresh) {
+        refreshLog();
+    }
+});
+window.addEventListener('pagehide', stopAutoRefresh, { once: true });
 
 scrollToTop();
 startAutoRefresh();

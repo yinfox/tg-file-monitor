@@ -128,14 +128,23 @@ def _fetch_role_localization_items_stage(
                 ),
             }
 
-        new_items = [
+        all_new_items = [
             item for item in recent_items
             if str((item or {}).get("Id") or "").strip() not in seen_set
         ]
-        if max_items > 0:
-            new_items = new_items[:max_items]
-        state_data["seen_item_ids"] = (recent_ids + seen_ids)[:1000]
-        if recent_items:
+        new_items = all_new_items[:max_items] if max_items > 0 else list(all_new_items)
+        processed_new_ids = [
+            str((item or {}).get("Id") or "").strip()
+            for item in new_items
+            if str((item or {}).get("Id") or "").strip()
+        ]
+        kept_seen_ids = [
+            str((item or {}).get("Id") or "").strip()
+            for item in recent_items
+            if str((item or {}).get("Id") or "").strip() in seen_set
+        ]
+        state_data["seen_item_ids"] = (processed_new_ids + kept_seen_ids + seen_ids)[:1000]
+        if recent_items and len(new_items) == len(all_new_items):
             state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip()
         app_mod._save_emby_role_localization_auto_state_data(state_data)
         if not new_items:
@@ -301,7 +310,11 @@ def run_emby_role_localization_once(
     )
     english_role_strategy = str(role_cfg.get("english_role_strategy") or "keep").strip().lower()
     role_prefix_mode = str(role_cfg.get("role_prefix_mode") or "with_prefix").strip().lower()
-    item_delay_ms = max(0, min(int(role_cfg.get("item_delay_ms", 200) or 200), 3000))
+    raw_item_delay = role_cfg.get("item_delay_ms", 200)
+    try:
+        item_delay_ms = max(0, min(200 if raw_item_delay in (None, "") else int(raw_item_delay), 3000))
+    except Exception:
+        item_delay_ms = 200
     mode_label = "全量" if mode == "full" else "增量"
     max_items_label = max_items if max_items > 0 else "all"
     library_ids = app_mod._parse_emby_library_ids(
@@ -364,29 +377,8 @@ def run_emby_role_localization_once(
     for pos, item in enumerate(items, 1):
         app_mod._raise_if_emby_role_localization_cancelled()
         item_id = str(item.get("Id") or "").strip()
-        actor_added, actor_result = app_mod._emby_backfill_domestic_actor(base_url, api_key, item)
-        if actor_added:
-            app_mod._append_emby_manage_log([
-                app_mod._emby_manage_log_line(
-                    "INFO",
-                    "role_localization",
-                    "已从媒体目录补全演员",
-                    title=item.get("Name") or item_id,
-                    actor=actor_result,
-                )
-            ])
-        elif actor_result:
-            app_mod._append_emby_manage_log([
-                app_mod._emby_manage_log_line(
-                    "WARN",
-                    "role_localization",
-                    "媒体目录演员补全失败",
-                    title=item.get("Name") or item_id,
-                    err=actor_result,
-                )
-            ])
 
-        if isinstance(item.get("People"), list):
+        if isinstance(item.get("People"), list) and item.get("People"):
             preview_candidates = app_mod._emby_item_role_candidates(
                 item, mode=mode, role_prefix_mode=role_prefix_mode
             )
@@ -413,7 +405,8 @@ def run_emby_role_localization_once(
                 continue
 
         if detail_requested_items > 0 and item_delay_ms > 0:
-            time.sleep(item_delay_ms / 1000.0)
+            if app_mod._EMBY_ROLE_LOCALIZATION_STOP_EVENT.wait(item_delay_ms / 1000.0):
+                app_mod._raise_if_emby_role_localization_cancelled()
         detail_requested_items += 1
         detail, detail_err = app_mod._emby_fetch_role_item_detail(base_url, api_key, user_id, item_id)
         app_mod._raise_if_emby_role_localization_cancelled()
@@ -444,6 +437,34 @@ def run_emby_role_localization_once(
                         )
                     ])
             continue
+
+        locked_fields = {str(f or "").strip().lower() for f in (detail.get("LockedFields") or [])}
+        if detail.get("LockData") is True or "cast" in locked_fields or "people" in locked_fields:
+            skipped_items += 1
+            continue
+
+        if not (detail.get("People") or []):
+            actor_added, actor_result = app_mod._emby_backfill_domestic_actor(base_url, api_key, detail)
+            if actor_added:
+                app_mod._append_emby_manage_log([
+                    app_mod._emby_manage_log_line(
+                        "INFO",
+                        "role_localization",
+                        "已从媒体目录补全演员",
+                        title=detail.get("Name") or item.get("Name") or item_id,
+                        actor=actor_result,
+                    )
+                ])
+            elif actor_result:
+                app_mod._append_emby_manage_log([
+                    app_mod._emby_manage_log_line(
+                        "WARN",
+                        "role_localization",
+                        "媒体目录演员补全失败",
+                        title=detail.get("Name") or item.get("Name") or item_id,
+                        err=actor_result,
+                    )
+                ])
 
         candidates = app_mod._emby_item_role_candidates(detail, mode=mode, role_prefix_mode=role_prefix_mode)
         if not candidates:
@@ -693,6 +714,26 @@ def run_emby_role_localization_once(
         now = time.time()
         if pos == scanned or pos % 50 == 0 or now - last_progress_ts >= 30:
             last_progress_ts = now
+            app_mod._emby_role_localization_state(
+                running=True,
+                last_status="running",
+                last_message=f"正在处理 {pos}/{scanned}：已更新 {updated_items} 部，中文化 {translated_roles} 个角色",
+                summary=_summary_dict(
+                    scanned=pos,
+                    updated_items=updated_items,
+                    translated_roles=translated_roles,
+                    mode=mode,
+                    trigger=trigger,
+                    skipped_items=skipped_items,
+                    detail_failed=detail_failed,
+                    no_people_or_roles=no_people_or_roles,
+                    douban_matched_items=douban_matched_items,
+                    douban_matched_roles=douban_matched_roles,
+                    ai_failed=ai_failed,
+                    unchanged_items=unchanged_items,
+                    write_failed=write_failed,
+                ),
+            )
             app_mod._append_emby_manage_log([
                 app_mod._emby_manage_log_line(
                     "INFO",

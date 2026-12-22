@@ -30,6 +30,15 @@ function openDirBrowser(inputId) {
     if (dirBrowserModalInstance) dirBrowserModalInstance.show();
 }
 
+function showDirTreeAlert(dirTree, message) {
+    if (!dirTree) return;
+    dirTree.innerHTML = '';
+    const alertEl = document.createElement('div');
+    alertEl.className = 'alert alert-danger';
+    alertEl.textContent = message;
+    dirTree.appendChild(alertEl);
+}
+
 async function loadDirectory(path) {
     const dirTree = document.getElementById('dirTree');
     const selectedDirDisplay = document.getElementById('selectedDirDisplay');
@@ -50,7 +59,7 @@ async function loadDirectory(path) {
 
         if (!dirTree) return;
         if (!response.ok) {
-            dirTree.innerHTML = `<div class="alert alert-danger">${data.error || '加载目录失败'}</div>`;
+            showDirTreeAlert(dirTree, data.error || '加载目录失败');
             return;
         }
 
@@ -109,7 +118,7 @@ async function loadDirectory(path) {
             dirTree.appendChild(listItem);
         });
     } catch (error) {
-        if (dirTree) dirTree.innerHTML = `<div class="alert alert-danger">请求错误: ${error.message}</div>`;
+        showDirTreeAlert(dirTree, `请求错误: ${error.message}`);
     }
 }
 
@@ -122,7 +131,8 @@ function syncForwardTypesVisibility() {
     const hideList = mode === 'forward' && Boolean(forwardAllCb && forwardAllCb.checked);
     typesList.classList.toggle('d-none', hideList);
     typesList.querySelectorAll('input[name="monitor_types"]').forEach((cb) => {
-        cb.disabled = hideList;
+        const hiddenTextInDownload = mode === 'download' && cb.id === 'monitor_text';
+        cb.disabled = hideList || hiddenTextInDownload;
     });
 }
 
@@ -195,10 +205,25 @@ function setEditorMode(mode) {
     if (forceForwardWrap) forceForwardWrap.classList.toggle('d-none', !showForward);
     if (transferFoldWrap) transferFoldWrap.classList.toggle('d-none', !showForward);
     if (monitorTextWrap) monitorTextWrap.classList.toggle('d-none', nextMode === 'download');
+    const monitorTextCb = document.getElementById('monitor_text');
+    if (nextMode === 'download' && monitorTextCb) {
+        monitorTextCb.checked = false;
+    }
     if (targetInput) targetInput.required = showForward;
     if (dirInput) dirInput.required = showDownload;
 
     syncForwardTypesVisibility();
+    if (nextMode === 'download' || nextMode === 'both') {
+        const enabledTypeBoxes = Array.from(
+            document.querySelectorAll('#editorMonitorTypesList input[name="monitor_types"]')
+        ).filter((cb) => !cb.disabled);
+        if (enabledTypeBoxes.length > 0 && enabledTypeBoxes.every((cb) => !cb.checked)) {
+            const videoCb = document.getElementById('monitor_video');
+            if (videoCb && !videoCb.disabled) {
+                videoCb.checked = true;
+            }
+        }
+    }
     updateEditorFoldBadges();
 }
 
@@ -320,20 +345,32 @@ function cancelEdit(keepOpen = false) {
 }
 
 // --- Bulk Action Logic ---
+function isChannelRowVisible(checkbox) {
+    if (!checkbox) return false;
+    const row = checkbox.closest('.channel-item');
+    if (row && row.classList.contains('d-none')) return false;
+    const group = checkbox.closest('.accordion-item');
+    if (group && group.classList.contains('d-none')) return false;
+    return true;
+}
+
+function getVisibleSelectedCheckboxes() {
+    return Array.from(document.querySelectorAll('.item-checkbox:checked')).filter(isChannelRowVisible);
+}
+
 function toggleGroup(checkbox, event) {
     if (event && typeof event.stopPropagation === 'function') event.stopPropagation();
     const groupName = checkbox.dataset.group || '';
     const items = getElementsByGroup('.item-checkbox', groupName);
     items.forEach((item) => {
-        const row = item.closest('.channel-item');
-        if (row && row.classList.contains('d-none')) return;
+        if (!isChannelRowVisible(item)) return;
         item.checked = checkbox.checked;
     });
     updateBulkUI();
 }
 
 function updateBulkUI() {
-    const selected = document.querySelectorAll('.item-checkbox:checked');
+    const selected = getVisibleSelectedCheckboxes();
     const bulkBar = document.getElementById('bulkActionBar');
     const countBadge = document.getElementById('selectedCountBadge');
 
@@ -350,7 +387,7 @@ function updateBulkUI() {
 
     document.querySelectorAll('.group-checkbox').forEach((groupCb) => {
         const groupName = groupCb.dataset.group || '';
-        const groupItems = getElementsByGroup('.item-checkbox', groupName);
+        const groupItems = getElementsByGroup('.item-checkbox', groupName).filter(isChannelRowVisible);
         const checkedCount = groupItems.filter((item) => item.checked).length;
         groupCb.checked = groupItems.length > 0 && checkedCount === groupItems.length;
         groupCb.indeterminate = checkedCount > 0 && checkedCount < groupItems.length;
@@ -358,7 +395,7 @@ function updateBulkUI() {
 }
 
 function confirmBulkDelete() {
-    const selected = document.querySelectorAll('.item-checkbox:checked');
+    const selected = getVisibleSelectedCheckboxes();
     if (selected.length === 0) {
         alert('请先选择要删除的频道。');
         return;
@@ -369,7 +406,7 @@ function confirmBulkDelete() {
 }
 
 function submitBulkMove() {
-    const selected = document.querySelectorAll('.item-checkbox:checked');
+    const selected = getVisibleSelectedCheckboxes();
     if (selected.length === 0) {
         alert('请先选择要移动的频道。');
         return;
@@ -399,7 +436,7 @@ function submitBulkMove() {
 }
 
 function submitBulkAction(subAction) {
-    const selected = document.querySelectorAll('.item-checkbox:checked');
+    const selected = getVisibleSelectedCheckboxes();
     if (selected.length === 0) {
         alert('请先选择要操作的频道。');
         return;
@@ -462,6 +499,10 @@ function applyChannelFilter() {
                 || (activeStatusFilter === 'paused' && row.dataset.enabled === '0');
             const show = matchesQuery && matchesStatus;
             row.classList.toggle('d-none', !show);
+            if (!show) {
+                const rowCheckbox = row.querySelector('.item-checkbox');
+                if (rowCheckbox) rowCheckbox.checked = false;
+            }
             if (show) {
                 groupMatches += 1;
                 visibleTotal += 1;
@@ -485,6 +526,7 @@ function applyChannelFilter() {
     }
     const emptyEl = document.getElementById('channelFilterEmpty');
     if (emptyEl) emptyEl.classList.toggle('d-none', visibleTotal > 0 || totalCount === 0);
+    updateBulkUI();
     updateToggleAllGroupsButton();
 }
 
@@ -591,7 +633,21 @@ document.addEventListener('DOMContentLoaded', function () {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
                     body: `action=reorder_groups&group_order=${encodeURIComponent(JSON.stringify(groups))}`
-                }).catch((err) => console.error('更新分组顺序失败:', err));
+                })
+                    .then(async (response) => {
+                        const contentType = response.headers.get('content-type') || '';
+                        if (!contentType.includes('application/json')) {
+                            throw new Error('服务器返回了非 JSON 格式的内容（可能是登录过期或服务器错误）');
+                        }
+                        const data = await response.json();
+                        if (!response.ok || data.success === false) {
+                            throw new Error(data.error || `HTTP ${response.status}`);
+                        }
+                    })
+                    .catch((err) => {
+                        console.error('更新分组顺序失败:', err);
+                        alert(`更新分组顺序失败: ${err.message || '请刷新页面后重试'}`);
+                    });
             }
         });
     }

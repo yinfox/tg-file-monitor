@@ -266,7 +266,14 @@ def _filter_emby_items_by_year(items: list, year_filter: dict) -> list:
         if not isinstance(item, dict):
             continue
         key = str(item.get("Id") or idx)
-        group = {"key": key, "year": _emby_item_year_text(item)}
+        display_year = _emby_item_display_year_text(item)
+        raw_year = _emby_item_year_text(item)
+        if str(item.get("Type") or "").strip().lower() == "episode" and display_year and raw_year and display_year != raw_year:
+            kept_primary = bool(_filter_emby_duplicate_groups_by_year([{"key": key, "year": display_year}], filt))
+            kept_secondary = bool(_filter_emby_duplicate_groups_by_year([{"key": key, "year": raw_year}], filt))
+            group = {"key": key, "year": display_year if kept_primary else (raw_year if kept_secondary else display_year)}
+        else:
+            group = {"key": key, "year": display_year or raw_year}
         groups.append(group)
         by_key[key] = item
     kept_keys = {str(group.get("key") or "") for group in _filter_emby_duplicate_groups_by_year(groups, filt)}
@@ -443,6 +450,14 @@ def _emby_duplicate_scan_key(active_tab: str, selected_library_ids: list, year_f
     return hashlib.sha1(json.dumps(payload, ensure_ascii=False, sort_keys=True).encode("utf-8")).hexdigest()
 
 
+_EMBY_DUPLICATE_SCAN_STATE_CACHE: dict = {
+    "path": "",
+    "mtime_ns": 0,
+    "size": -1,
+    "state": None,
+}
+
+
 def _load_emby_duplicate_scan_state() -> dict:
     if not os.path.exists(_app().EMBY_DUPLICATE_SCAN_STATE_FILE):
         return {}
@@ -454,9 +469,47 @@ def _load_emby_duplicate_scan_state() -> dict:
         return {}
 
 
+def _load_emby_duplicate_scan_state_cached() -> dict:
+    """Read duplicate scan state with an (path, mtime_ns, size) cache. Callers must treat the return value as read-only."""
+    state_file = _app().EMBY_DUPLICATE_SCAN_STATE_FILE
+    with _app()._EMBY_DUPLICATE_SCAN_LOCK:
+        try:
+            st = os.stat(state_file)
+        except OSError:
+            _EMBY_DUPLICATE_SCAN_STATE_CACHE.update(path="", mtime_ns=0, size=-1, state=None)
+            return {}
+        if (
+            _EMBY_DUPLICATE_SCAN_STATE_CACHE.get("path") == state_file
+            and _EMBY_DUPLICATE_SCAN_STATE_CACHE.get("mtime_ns") == st.st_mtime_ns
+            and _EMBY_DUPLICATE_SCAN_STATE_CACHE.get("size") == st.st_size
+            and isinstance(_EMBY_DUPLICATE_SCAN_STATE_CACHE.get("state"), dict)
+        ):
+            return _EMBY_DUPLICATE_SCAN_STATE_CACHE["state"]
+        data = _load_emby_duplicate_scan_state()
+        _EMBY_DUPLICATE_SCAN_STATE_CACHE.update(
+            path=state_file,
+            mtime_ns=st.st_mtime_ns,
+            size=st.st_size,
+            state=data,
+        )
+        return data
+
+
 def _save_emby_duplicate_scan_state(state: dict) -> None:
+    payload = state if isinstance(state, dict) else {}
+    state_file = _app().EMBY_DUPLICATE_SCAN_STATE_FILE
     try:
-        _app()._atomic_write_json(_app().EMBY_DUPLICATE_SCAN_STATE_FILE, state if isinstance(state, dict) else {}, indent=2)
+        _app()._atomic_write_json(state_file, payload, indent=None)
+        try:
+            st = os.stat(state_file)
+            _EMBY_DUPLICATE_SCAN_STATE_CACHE.update(
+                path=state_file,
+                mtime_ns=st.st_mtime_ns,
+                size=st.st_size,
+                state=payload,
+            )
+        except OSError:
+            _EMBY_DUPLICATE_SCAN_STATE_CACHE.update(path="", mtime_ns=0, size=-1, state=None)
     except Exception as exc:
         _app().app.logger.warning("[EmbyDupScan] 保存重复扫描状态失败: %s", exc)
 
@@ -511,13 +564,23 @@ def _update_emby_duplicate_scan_progress(scan_key: str, message: str, scanned_co
         _save_emby_duplicate_scan_state(state)
 
 
+_EMBY_DUPLICATE_STOP_CHECK_TS = 0.0
+_EMBY_DUPLICATE_STOP_CHECK_LOCK = threading.Lock()
+
+
 def _emby_duplicate_scan_stop_requested(scan_key: str) -> bool:
+    global _EMBY_DUPLICATE_STOP_CHECK_TS
     if _app()._EMBY_DUPLICATE_SCAN_STOP_EVENT.is_set():
         return True
     if not scan_key:
         return False
+    now_ts = time.monotonic()
+    with _EMBY_DUPLICATE_STOP_CHECK_LOCK:
+        if (now_ts - _EMBY_DUPLICATE_STOP_CHECK_TS) < 1.0:
+            return False
+        _EMBY_DUPLICATE_STOP_CHECK_TS = now_ts
     try:
-        state = _load_emby_duplicate_scan_state()
+        state = _load_emby_duplicate_scan_state_cached()
         return str(state.get("key") or "") == scan_key and bool(state.get("stop_requested"))
     except Exception:
         return False
@@ -569,6 +632,18 @@ def _get_matching_emby_duplicate_scan_state(active_tab: str, selected_library_id
     return state
 
 
+def _get_matching_emby_duplicate_scan_state_readonly(active_tab: str, selected_library_ids: list, year_filter: Optional[dict], organize_filter: Optional[dict] = None) -> dict:
+    wanted_key = _emby_duplicate_scan_key(active_tab, selected_library_ids, year_filter, organize_filter)
+    state = _load_emby_duplicate_scan_state_cached()
+    if str(state.get("key") or "") != wanted_key:
+        return {"status": "idle", "matches": False}
+    if state.get("status") == "running" and not _emby_duplicate_scan_thread_alive_for_state(state):
+        return _get_matching_emby_duplicate_scan_state(active_tab, selected_library_ids, year_filter, organize_filter)
+    result = dict(state)
+    result["matches"] = True
+    return result
+
+
 def _parse_emby_human_size_gb(text) -> float:
     raw = str(text or "").strip().lower()
     match = re.search(r"([0-9.]+)\s*(tb|gb|mb|kb|b)?", raw)
@@ -612,9 +687,17 @@ def _parse_emby_resolution_height(text) -> int:
     pair = re.search(r"(\d{3,4})\s*x\s*(\d{3,4})", raw)
     if pair:
         try:
-            return int(pair.group(2) or 0)
+            width = int(pair.group(1) or 0)
+            height = int(pair.group(2) or 0)
         except Exception:
             return 0
+        if width >= 3800:
+            return max(height, 2160)
+        if width >= 1900:
+            return max(height, 1080)
+        if width >= 1200:
+            return max(height, 720)
+        return height
     progressive = re.search(r"(\d{3,4})p", raw)
     if progressive:
         try:
@@ -638,7 +721,11 @@ def _emby_source_matches_organize_filter(source: dict, filt: dict, size_counts: 
     if filt.get("max_height") and (not height or height > int(filt.get("max_height") or 0)):
         return False
 
-    size_gb = _parse_emby_human_size_gb((source or {}).get("size"))
+    try:
+        raw_size_bytes = float((source or {}).get("size_bytes") or 0)
+    except Exception:
+        raw_size_bytes = 0.0
+    size_gb = (raw_size_bytes / (1024 ** 3)) if raw_size_bytes > 0 else _parse_emby_human_size_gb((source or {}).get("size"))
     if filt.get("min_size_gb") and (not size_gb or size_gb < float(filt.get("min_size_gb") or 0)):
         return False
     if filt.get("max_size_gb") and (not size_gb or size_gb > float(filt.get("max_size_gb") or 0)):
@@ -772,32 +859,37 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
         allow_zero=True,
     )
 
-    emby_libraries, library_error = _app()._emby_fetch_library_items(base_url, api_key, user_id)
-    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     scan_library_ids = selected_library_ids or []
     if active_tab == "low_rating":
-        scan_ids = scan_library_ids or []
+        _update_emby_duplicate_scan_progress(scan_key, "正在读取电影/剧集评分数据...")
         media_items, media_err = _app()._emby_fetch_media_items_for_dedupe(
-            base_url, api_key, user_id, scan_ids, limit_total=scan_max_items,
+            base_url, api_key, user_id, scan_library_ids, limit_total=scan_max_items,
             max_scan_seconds=scan_max_seconds, year_filter=None,
             cancel_cb=_cancel_requested, include_item_types="Movie,Series",
         )
         _raise_if_emby_duplicate_scan_cancelled(scan_key)
+        _update_emby_duplicate_scan_progress(scan_key, "正在整理低评分筛选结果...", len(media_items))
         rating = _normalize_emby_organize_filter(organize_filter)
         rows = _app()._build_emby_low_rating_rows(media_items, rating.get("max_rating") or 6.0, rating.get("include_unrated"))
         return {"groups": rows, "scanned_count": len(media_items), "error": media_err or ""}
 
+    emby_libraries, library_error = _app()._emby_fetch_library_items(base_url, api_key, user_id)
+    _raise_if_emby_duplicate_scan_cancelled(scan_key)
     movie_library_ids = _app()._emby_library_ids_by_type(emby_libraries, scan_library_ids, {"movies", "boxsets"})
     tv_library_ids = _app()._emby_library_ids_by_type(emby_libraries, scan_library_ids, {"tvshows"})
-    unknown_library_ids = []
-    if scan_library_ids:
-        known_ids = set(movie_library_ids) | set(tv_library_ids)
-        unknown_library_ids = [lid for lid in scan_library_ids if lid not in known_ids]
+    all_scope_ids = scan_library_ids or [
+        str(lib.get("id") or "").strip()
+        for lib in (emby_libraries or [])
+        if isinstance(lib, dict) and str(lib.get("id") or "").strip()
+    ]
+    known_ids = set(movie_library_ids) | set(tv_library_ids)
+    unknown_library_ids = [lid for lid in all_scope_ids if lid not in known_ids]
 
     warning_parts = []
     generic_items = []
     tv_episode_items = []
-    if movie_library_ids or unknown_library_ids or not scan_library_ids:
+    fallback_full_scan = not movie_library_ids and not tv_library_ids and not unknown_library_ids
+    if movie_library_ids or unknown_library_ids or fallback_full_scan:
         _update_emby_duplicate_scan_progress(scan_key, "正在读取电影/混合媒体库条目...")
         media_items, media_err = _app()._emby_fetch_media_items_for_dedupe(
             base_url,
@@ -851,6 +943,7 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
         candidate_items = _filter_emby_items_by_organize_rules(candidate_items, organize_filter)
     _raise_if_emby_duplicate_scan_cancelled(scan_key)
     scanned_count = len(candidate_items)
+    precomputed_ep_nums = None
     if active_tab == "organize":
         enriched_items = candidate_items
         organize_features = set(_normalize_emby_organize_filter(organize_filter).get("features") or [])
@@ -893,6 +986,16 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             if detail_err:
                 warning_parts.append(detail_err)
     else:
+        precomputed_ep_nums = {}
+        for item in candidate_items:
+            if not isinstance(item, dict):
+                continue
+            group_meta = _emby_episode_group_meta(item)
+            if not group_meta:
+                continue
+            ep_num = _app()._coerce_episode_int(item.get("IndexNumber")) or 0
+            if ep_num > 0:
+                precomputed_ep_nums.setdefault(group_meta["key"], set()).add(ep_num)
         enrich_candidates = candidate_items
         if len(candidate_items) > 300:
             duplicate_candidates = _app()._emby_duplicate_candidate_items(candidate_items)
@@ -937,8 +1040,22 @@ def _build_emby_duplicate_scan_result(config: dict, active_tab: str, selected_li
             warning_parts.append(detail_err)
     _update_emby_duplicate_scan_progress(scan_key, "正在整理扫描结果...", scanned_count)
     _raise_if_emby_duplicate_scan_cancelled(scan_key)
-    duplicate_groups = _app()._build_emby_organize_groups(enriched_items) if active_tab == "organize" else _build_emby_duplicate_groups(enriched_items)
-    duplicate_groups = _filter_emby_duplicate_groups_by_year(duplicate_groups, duplicate_year_filter)
+    if active_tab == "organize":
+        duplicate_groups = _app()._build_emby_organize_groups(enriched_items)
+        duplicate_groups = _filter_emby_duplicate_groups_by_year(duplicate_groups, duplicate_year_filter)
+    else:
+        all_dup_groups = _build_emby_duplicate_groups(
+            enriched_items,
+            max_groups=0,
+            all_episode_numbers_override=precomputed_ep_nums,
+        )
+        all_dup_groups = _filter_emby_duplicate_groups_by_year(all_dup_groups, duplicate_year_filter)
+        dup_max_groups = 500
+        if len(all_dup_groups) > dup_max_groups:
+            warning_parts.append(f"重复媒体超过 {dup_max_groups} 组，当前仅显示前 {dup_max_groups} 组；请按媒体库或年份缩小范围")
+            duplicate_groups = all_dup_groups[:dup_max_groups]
+        else:
+            duplicate_groups = all_dup_groups
     if library_error:
         warning_parts.append(library_error)
     return {
@@ -1082,10 +1199,375 @@ def _emby_media_delete_exception_response(action: str, exc: Exception, **fields)
     return None
 
 
+def _normalize_emby_client_rule_filter(raw: Optional[dict]) -> dict:
+    if not isinstance(raw, dict) or not raw:
+        return _normalize_emby_organize_filter({})
+    normalized_input = {
+        "sources": raw.get("sources") or raw.get("source_paths") or [],
+        "features": raw.get("features") or [],
+        "min_height": raw.get("min_height") if raw.get("min_height") not in (None, "") else raw.get("minHeight"),
+        "max_height": raw.get("max_height") if raw.get("max_height") not in (None, "") else raw.get("maxHeight"),
+        "min_size_gb": raw.get("min_size_gb") if raw.get("min_size_gb") not in (None, "") else raw.get("minSize"),
+        "max_size_gb": raw.get("max_size_gb") if raw.get("max_size_gb") not in (None, "") else raw.get("maxSize"),
+        "max_bitrate_mbps": raw.get("max_bitrate_mbps") if raw.get("max_bitrate_mbps") not in (None, "") else raw.get("maxBitrate"),
+        "video_codec": raw.get("video_codec") if raw.get("video_codec") not in (None, "") else raw.get("videoCodec"),
+        "audio_codec": raw.get("audio_codec") if raw.get("audio_codec") not in (None, "") else raw.get("audioCodec"),
+        "container": raw.get("container") or "",
+        "max_rating": raw.get("max_rating") if raw.get("max_rating") not in (None, "") else raw.get("maxRating"),
+        "include_unrated": raw.get("include_unrated") if raw.get("include_unrated") is not None else raw.get("includeUnrated"),
+    }
+    return _normalize_emby_organize_filter(normalized_input)
+
+
+def _iter_emby_group_version_rows(group: dict) -> list[dict]:
+    if not isinstance(group, dict):
+        return []
+    group_key = str(group.get("key") or "").strip()
+    group_title = str(group.get("title") or "").strip()
+    rows: list[dict] = []
+    seen_keys: dict[str, int] = {}
+    for item_idx, item in enumerate(group.get("items") or []):
+        if not isinstance(item, dict):
+            continue
+        item_id = str(item.get("id") or "").strip()
+        item_name = str(item.get("name") or group_title).strip()
+        item_path = str(item.get("path") or "").strip()
+        raw_sources = item.get("sources") if isinstance(item.get("sources"), list) and item.get("sources") else [
+            {
+                "name": "默认版本",
+                "path": item_path,
+                "resolution": "",
+                "video_codec": "",
+                "audio_codec": "",
+                "audio_channels": "",
+                "container": "",
+                "size": "",
+                "size_bytes": 0,
+                "bitrate": "",
+                "flags": [],
+                "is_primary": True,
+                "action": "item" if item_id else "",
+                "item_id": item_id,
+                "source_id": "",
+            }
+        ]
+        try:
+            version_count = int(item.get("version_count") or len(raw_sources))
+        except Exception:
+            version_count = len(raw_sources)
+        for src_idx, source in enumerate(raw_sources):
+            if not isinstance(source, dict):
+                continue
+            action = str(source.get("action") or "").strip()
+            target_item_id = str(source.get("item_id") or "").strip()
+            source_id = str(source.get("source_id") or "").strip()
+            source_name = str(source.get("name") or f"版本 {src_idx + 1}").strip()
+            path = str(source.get("path") or item_path).strip()
+            flags = [str(f) for f in (source.get("flags") or []) if str(f or "").strip()]
+            try:
+                size_bytes = int(float(source.get("size_bytes") or 0))
+            except Exception:
+                size_bytes = 0
+            selectable = bool(action == "item" and target_item_id)
+            path_sig = hashlib.sha1(path.encode("utf-8", "ignore")).hexdigest()[:10]
+            base_key = f"{group_key}::{item_id}::{target_item_id}::{source_id}::{path_sig}"
+            count = seen_keys.get(base_key, 0) + 1
+            seen_keys[base_key] = count
+            row_key = base_key if count == 1 else f"{base_key}#{count}"
+            rows.append({
+                "row_key": row_key,
+                "group_key": group_key,
+                "item_id": item_id,
+                "item_name": item_name,
+                "version_count": max(1, version_count),
+                "source_name": source_name,
+                "is_primary": bool(source.get("is_primary")),
+                "action": action,
+                "target_item_id": target_item_id,
+                "source_id": source_id,
+                "selectable": selectable,
+                "path": path,
+                "resolution": str(source.get("resolution") or "").strip(),
+                "video_codec": str(source.get("video_codec") or "").strip(),
+                "audio_codec": str(source.get("audio_codec") or "").strip(),
+                "audio_channels": str(source.get("audio_channels") or "").strip(),
+                "container": str(source.get("container") or "").strip(),
+                "size": str(source.get("size") or "").strip(),
+                "size_bytes": size_bytes,
+                "bitrate": str(source.get("bitrate") or "").strip(),
+                "flags": flags,
+                "payload": {
+                    "action": "item",
+                    "item_id": target_item_id,
+                    "path": path,
+                    "label": f"{item_name} / {source_name}",
+                } if selectable else None,
+            })
+    return rows
+
+
+def _compute_emby_groups_size_counts(groups: list) -> dict[int, int]:
+    size_counts: dict[int, int] = {}
+    for group in groups or []:
+        for row in _iter_emby_group_version_rows(group):
+            size_bytes = int(row.get("size_bytes") or 0)
+            if size_bytes > 0:
+                size_counts[size_bytes] = size_counts.get(size_bytes, 0) + 1
+    return size_counts
+
+
+def _build_emby_duplicate_groups_page(
+    groups: list,
+    *,
+    query: str = "",
+    page: int = 1,
+    page_size: int = 30,
+    rule_filter: Optional[dict] = None,
+) -> dict:
+    all_groups = [g for g in (groups or []) if isinstance(g, dict)]
+    q = str(query or "").strip().lower()
+    norm_filter = _normalize_emby_client_rule_filter(rule_filter)
+    filter_active = _emby_organize_filter_active(norm_filter)
+    need_size_counts = filter_active and ("duplicate-size" in (norm_filter.get("features") or []))
+    size_counts = _compute_emby_groups_size_counts(all_groups) if need_size_counts else None
+
+    matched_summaries: list[dict] = []
+    filtered_versions = 0
+    for group in all_groups:
+        title = str(group.get("title") or "")
+        if q and q not in title.lower():
+            continue
+        group_key = str(group.get("key") or "").strip()
+        try:
+            total_count = int(group.get("count") or 0)
+        except Exception:
+            total_count = 0
+        try:
+            item_count = int(group.get("item_count") or len(group.get("items") or []))
+        except Exception:
+            item_count = len(group.get("items") or [])
+        matched_count = total_count
+        if filter_active:
+            rows = _iter_emby_group_version_rows(group)
+            matched_rows = [
+                row for row in rows
+                if _emby_source_matches_organize_filter(row, norm_filter, size_counts)
+            ]
+            if not matched_rows:
+                continue
+            matched_count = len(matched_rows)
+            item_count = len({str(row.get("item_id") or "") for row in matched_rows if row.get("item_id")}) or matched_count
+        filtered_versions += matched_count
+        matched_summaries.append({
+            "key": group_key,
+            "title": title,
+            "year": str(group.get("year") or "").strip(),
+            "type": str(group.get("type") or "").strip(),
+            "item_count": item_count,
+            "count": matched_count,
+            "total_count": total_count,
+            "single_version_episode_numbers": list(group.get("single_version_episode_numbers") or []),
+        })
+
+    try:
+        safe_page_size = max(1, min(100, int(page_size or 30)))
+    except Exception:
+        safe_page_size = 30
+    total_groups = len(matched_summaries)
+    total_pages = max(1, (total_groups + safe_page_size - 1) // safe_page_size)
+    try:
+        safe_page = max(1, min(total_pages, int(page or 1)))
+    except Exception:
+        safe_page = 1
+    start = (safe_page - 1) * safe_page_size
+    end = start + safe_page_size
+    return {
+        "groups": matched_summaries[start:end],
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "total_groups": total_groups,
+        "total_all_groups": len(all_groups),
+        "total_pages": total_pages,
+        "filtered_versions": filtered_versions,
+        "filter_active": filter_active,
+    }
+
+
+def _get_emby_duplicate_group_rows(
+    groups: list,
+    group_keys: list[str],
+    *,
+    rule_filter: Optional[dict] = None,
+) -> dict[str, list[dict]]:
+    wanted_keys = []
+    seen = set()
+    for raw_key in group_keys or []:
+        key = str(raw_key or "").strip()
+        if not key or key in seen:
+            continue
+        seen.add(key)
+        wanted_keys.append(key)
+        if len(wanted_keys) >= 50:
+            break
+    if not wanted_keys:
+        return {}
+    wanted_set = set(wanted_keys)
+    all_groups = [g for g in (groups or []) if isinstance(g, dict)]
+    norm_filter = _normalize_emby_client_rule_filter(rule_filter)
+    filter_active = _emby_organize_filter_active(norm_filter)
+    need_size_counts = filter_active and ("duplicate-size" in (norm_filter.get("features") or []))
+    size_counts = _compute_emby_groups_size_counts(all_groups) if need_size_counts else None
+
+    result: dict[str, list[dict]] = {}
+    for group in all_groups:
+        gkey = str(group.get("key") or "").strip()
+        if gkey not in wanted_set:
+            continue
+        rows = _iter_emby_group_version_rows(group)
+        if filter_active:
+            rows = [
+                row for row in rows
+                if _emby_source_matches_organize_filter(row, norm_filter, size_counts)
+            ]
+        result[gkey] = rows
+    return result
+
+
+def _match_emby_duplicate_rule_selections(
+    groups: list,
+    rule_filter: Optional[dict],
+    *,
+    group_key: str = "",
+    query: str = "",
+    active_client_filter: Optional[dict] = None,
+) -> list[dict]:
+    all_groups = [g for g in (groups or []) if isinstance(g, dict)]
+    norm_rule = _normalize_emby_client_rule_filter(rule_filter)
+    norm_active = _normalize_emby_client_rule_filter(active_client_filter)
+    active_on = _emby_organize_filter_active(norm_active)
+    need_size_counts = (
+        ("duplicate-size" in (norm_rule.get("features") or []))
+        or (active_on and "duplicate-size" in (norm_active.get("features") or []))
+    )
+    size_counts = _compute_emby_groups_size_counts(all_groups) if need_size_counts else None
+    target_group = str(group_key or "").strip()
+    q = str(query or "").strip().lower()
+
+    selections: list[dict] = []
+    for group in all_groups:
+        gkey = str(group.get("key") or "").strip()
+        if target_group and gkey != target_group:
+            continue
+        if not target_group and q and q not in str(group.get("title") or "").lower():
+            continue
+        for row in _iter_emby_group_version_rows(group):
+            if not row.get("selectable") or not row.get("payload"):
+                continue
+            if active_on and not _emby_source_matches_organize_filter(row, norm_active, size_counts):
+                continue
+            if not _emby_source_matches_organize_filter(row, norm_rule, size_counts):
+                continue
+            selections.append({
+                "row_key": row["row_key"],
+                "group_key": gkey,
+                "item_id": row["target_item_id"],
+                "payload": row["payload"],
+            })
+    return selections
+
+
+def _prune_deleted_items_from_emby_duplicate_scan_state(
+    item_ids: set[str],
+    source_ids: Optional[set[str]] = None,
+) -> bool:
+    clean_item_ids = {str(v or "").strip() for v in (item_ids or set()) if str(v or "").strip()}
+    clean_source_ids = {str(v or "").strip() for v in (source_ids or set()) if str(v or "").strip()}
+    if not clean_item_ids and not clean_source_ids:
+        return False
+    with _app()._EMBY_DUPLICATE_SCAN_LOCK:
+        state = _load_emby_duplicate_scan_state()
+        groups = state.get("groups")
+        if not isinstance(groups, list) or not groups:
+            return False
+        changed = False
+        kept_groups = []
+        for group in groups:
+            if not isinstance(group, dict):
+                continue
+            # low_rating 存储的是扁平条目列表（不含 items 字段）
+            if not isinstance(group.get("items"), list):
+                gid = str(group.get("id") or "").strip()
+                if gid and gid in clean_item_ids:
+                    changed = True
+                    continue
+                kept_groups.append(group)
+                continue
+            kept_items = []
+            group_version_count = 0
+            for item in group.get("items") or []:
+                if not isinstance(item, dict):
+                    continue
+                raw_sources = item.get("sources")
+                if isinstance(raw_sources, list) and raw_sources:
+                    kept_sources = []
+                    for source in raw_sources:
+                        if not isinstance(source, dict):
+                            continue
+                        src_item_id = str(source.get("item_id") or "").strip()
+                        src_source_id = str(source.get("source_id") or "").strip()
+                        fallback_item_id = str(item.get("id") or "").strip() if not src_item_id else ""
+                        if (
+                            (src_item_id and src_item_id in clean_item_ids)
+                            or (fallback_item_id and fallback_item_id in clean_item_ids)
+                            or (src_source_id and src_source_id in clean_source_ids)
+                        ):
+                            changed = True
+                            continue
+                        kept_sources.append(source)
+                    if not kept_sources:
+                        changed = True
+                        continue
+                    if len(kept_sources) != len(raw_sources):
+                        updated_item = dict(item)
+                        updated_item["sources"] = kept_sources
+                        updated_item["version_count"] = len(kept_sources)
+                        kept_items.append(updated_item)
+                    else:
+                        kept_items.append(item)
+                    group_version_count += len(kept_sources)
+                else:
+                    iid = str(item.get("id") or "").strip()
+                    if iid and iid in clean_item_ids:
+                        changed = True
+                        continue
+                    kept_items.append(item)
+                    group_version_count += 1
+            if not kept_items:
+                changed = True
+                continue
+            if len(kept_items) != len(group.get("items") or []) or int(group.get("count") or 0) != group_version_count:
+                updated_group = dict(group)
+                updated_group["items"] = kept_items
+                updated_group["item_count"] = len(kept_items)
+                updated_group["count"] = group_version_count
+                kept_groups.append(updated_group)
+                changed = True
+            else:
+                kept_groups.append(group)
+        if not changed:
+            return False
+        state["groups"] = kept_groups
+        state["updated_at"] = time.time()
+        _save_emby_duplicate_scan_state(state)
+        return True
+
+
 def _emby_delete_selected_versions(config: dict, version_payloads: list) -> tuple[int, list]:
     success_count = 0
     errors = []
     fallback_notes = []
+    deleted_item_ids: set[str] = set()
+    deleted_source_ids: set[str] = set()
 
     for raw_payload in version_payloads or []:
         try:
@@ -1108,14 +1590,68 @@ def _emby_delete_selected_versions(config: dict, version_payloads: list) -> tupl
         )
         if ok:
             success_count += 1
+            if action == "alternate" and source_id:
+                deleted_source_ids.add(source_id)
+            elif item_id:
+                deleted_item_ids.add(item_id)
             if err:
                 fallback_notes.append(f"{label}: {err}")
         else:
             errors.append(f"{label}: {err}")
 
-    if fallback_notes:
-        errors[:0] = fallback_notes[:3]
+    if deleted_item_ids or deleted_source_ids:
+        try:
+            _prune_deleted_items_from_emby_duplicate_scan_state(deleted_item_ids, deleted_source_ids)
+        except Exception:
+            pass
+
     return success_count, errors
+
+
+def _build_emby_low_rating_page(
+    rows: list,
+    *,
+    query: str = "",
+    media_type: str = "",
+    page: int = 1,
+    page_size: int = 50,
+) -> dict:
+    all_rows = [r for r in (rows or []) if isinstance(r, dict)]
+    q = str(query or "").strip().lower()
+    mtype = str(media_type or "").strip().lower()
+    filtered = []
+    for row in all_rows:
+        if mtype in ("movie", "series") and str(row.get("type") or "").strip().lower() != mtype:
+            continue
+        if q:
+            haystack = " ".join([
+                str(row.get("name") or ""),
+                str(row.get("original_title") or ""),
+                str(row.get("path") or ""),
+            ]).lower()
+            if q not in haystack:
+                continue
+        filtered.append(row)
+    try:
+        safe_page_size = max(1, min(100, int(page_size or 50)))
+    except Exception:
+        safe_page_size = 50
+    total_items = len(filtered)
+    total_pages = max(1, (total_items + safe_page_size - 1) // safe_page_size)
+    try:
+        safe_page = max(1, min(total_pages, int(page or 1)))
+    except Exception:
+        safe_page = 1
+    start = (safe_page - 1) * safe_page_size
+    end = start + safe_page_size
+    return {
+        "items": filtered[start:end],
+        "page": safe_page,
+        "page_size": safe_page_size,
+        "total_items": total_items,
+        "total_all_items": len(all_rows),
+        "total_pages": total_pages,
+    }
 
 
 def _emby_episode_group_meta(item: dict) -> Optional[dict]:
@@ -1139,9 +1675,17 @@ def _emby_episode_group_meta(item: dict) -> Optional[dict]:
     }
 
 
-def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
+def _build_emby_duplicate_groups(
+    items: list,
+    max_groups: int = 80,
+    all_episode_numbers_override: Optional[dict] = None,
+) -> list:
     groups_by_key = {}
-    all_episode_numbers_by_group = {}
+    all_episode_numbers_by_group = {
+        str(k): set(v)
+        for k, v in (all_episode_numbers_override or {}).items()
+        if v
+    }
     duplicate_episode_numbers_by_group = {}
     logical_items_by_key = {}
     for item in (items or []):
@@ -1273,4 +1817,8 @@ def _build_emby_duplicate_groups(items: list, max_groups: int = 80) -> list:
     for group in groups:
         group.pop("_sort_season", None)
         group.pop("_sort_series", None)
-    return groups[:max(1, int(max_groups or 80))]
+    try:
+        limit_val = int(max_groups)
+    except Exception:
+        limit_val = 80
+    return groups[:limit_val] if limit_val > 0 else groups

@@ -619,19 +619,6 @@ _EMBY_ROLE_LOCALIZATION_STATE = {
     "updated_at": 0,
     "summary": {},
 }
-_EMBY_SUBTITLE_CHECK_LOCK = threading.Lock()
-_EMBY_SUBTITLE_CHECK_THREAD = None
-_EMBY_SUBTITLE_CHECK_STOP_EVENT = threading.Event()
-_EMBY_SUBTITLE_CHECK_STATE = {
-    "running": False,
-    "last_status": "idle",
-    "last_message": "",
-    "last_run_at": "",
-    "updated_at": 0,
-    "summary": {},
-    "series_reports": [],
-    "episode_reports": [],
-}
 _PUBLIC_RATE_LIMIT_CACHE = {}
 _TMDB_SEARCH_CACHE = {}
 _TMDB_TV_DETAIL_CACHE = {}
@@ -740,7 +727,6 @@ from app.services.config_defaults import (
     _default_emby_gap_fill_config,
     _default_emby_library_notify_config,
     _default_emby_role_localization_config,
-    _default_emby_subtitle_check_config,
     _default_huangguo_short_drama_config,
     _default_moviepilot_sync_config,
     _default_playback_proxy_config,
@@ -758,7 +744,6 @@ from app.services.config_defaults import (
     _normalize_emby_poster_path_mappings,
     _normalize_emby_role_localization_config,
     _normalize_emby_role_localization_mode,
-    _normalize_emby_subtitle_check_config,
     _normalize_hdhive_auto_unlock_max_points,
     _normalize_hdhive_open_api_relay_status_interval_minutes,
     _normalize_huangguo_category_urls,
@@ -1425,7 +1410,7 @@ _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT = threading.Event()
 _EMBY_GAP_FILL_SCHEDULER_THREAD = None
 _EMBY_GAP_FILL_SCHEDULER_LOCK = threading.Lock()
 _EMBY_GAP_FILL_RUN_LOCK = threading.Lock()
-_EMBY_GAP_FILL_STATE_LOCK = threading.Lock()
+_EMBY_GAP_FILL_STATE_LOCK = threading.RLock()
 _EMBY_GAP_FILL_PAUSE_EVENT = threading.Event()
 _EMBY_GAP_FILL_PAUSE_LOCK = threading.Lock()
 _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT = threading.Event()
@@ -1435,6 +1420,7 @@ _EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK = threading.Lock()
 _EMBY_LIBRARY_NOTIFY_STOP_EVENT = threading.Event()
 _EMBY_LIBRARY_NOTIFY_THREAD = None
 _EMBY_LIBRARY_NOTIFY_LOCK = threading.Lock()
+_EMBY_LIBRARY_NOTIFY_RUN_LOCK = threading.Lock()
 _EMBY_LIBRARY_NOTIFY_STATE_LOCK = threading.Lock()
 _AVDB_SCHEDULER_STOP_EVENT = threading.Event()
 _AVDB_SCHEDULER_THREAD = None
@@ -1725,19 +1711,21 @@ def _ensure_emby_gap_fill_scheduler_started():
         cron_expr = _normalize_cron_expr(str(emby_cfg.get("auto_sync_cron_expr") or ""))
         if enabled:
             start_emby_gap_fill_scheduler()
-            _set_emby_gap_fill_scheduler_state(
-                enabled=True,
-                running=False,
-                schedule_mode=("cron" if cron_expr else "interval"),
-                next_run_at="即将启动",
-            )
+            gap_state_updates = {
+                "enabled": True,
+                "schedule_mode": ("cron" if cron_expr else "interval"),
+                "next_run_at": "即将启动",
+            }
         else:
-            _set_emby_gap_fill_scheduler_state(
-                enabled=False,
-                running=False,
-                schedule_mode="interval",
-                next_run_at="未启用",
-            )
+            gap_state_updates = {
+                "enabled": False,
+                "schedule_mode": "interval",
+                "next_run_at": "未启用",
+            }
+        with _EMBY_GAP_FILL_SCHEDULER_LOCK:
+            if not _EMBY_GAP_FILL_RUN_LOCK.locked() and str(_EMBY_GAP_FILL_SCHEDULER_STATE.get("task_kind") or "") != "item":
+                gap_state_updates["running"] = False
+            _EMBY_GAP_FILL_SCHEDULER_STATE.update(gap_state_updates)
     except Exception:
         pass
 
@@ -1783,17 +1771,12 @@ def _ensure_emby_library_notify_scheduler_started():
         notify_cfg = _normalize_emby_library_notify_config(drama_cfg.get("emby_library_notify"))
         if bool(notify_cfg.get("enabled", False)):
             start_emby_library_notify_scheduler()
-            _set_emby_library_notify_scheduler_state(
-                enabled=True,
-                running=False,
-                next_check_at="即将启动",
-            )
+            notify_updates = {"enabled": True, "next_check_at": "即将启动"}
         else:
-            _set_emby_library_notify_scheduler_state(
-                enabled=False,
-                running=False,
-                next_check_at="未启用",
-            )
+            notify_updates = {"enabled": False, "next_check_at": "未启用"}
+        if not _EMBY_LIBRARY_NOTIFY_RUN_LOCK.locked():
+            notify_updates["running"] = False
+        _set_emby_library_notify_scheduler_state(**notify_updates)
     except Exception:
         pass
 
@@ -1823,7 +1806,10 @@ def _ensure_emby_poster_scheduler_started():
         if cfg.get('poster_scheduler_enabled'):
             start_emby_poster_scheduler()
         else:
-            _set_emby_poster_scheduler_state(enabled=False, running=False, next_run_at='未启用')
+            poster_updates = {'enabled': False, 'next_run_at': '未启用'}
+            if not _EMBY_POSTER_RUN_LOCK.locked():
+                poster_updates['running'] = False
+            _set_emby_poster_scheduler_state(**poster_updates)
     except Exception as exc:
         app.logger.warning("[Scheduler] 检查 Emby 海报定时任务状态失败: %s", exc)
 
@@ -2262,6 +2248,7 @@ from app.services.emby_gap_service import (
     _cleanup_emby_gap_fill_state,
     _load_emby_gap_fill_state_data,
     _save_emby_gap_fill_state_data,
+    _update_emby_gap_fill_state_data,
     _parse_emby_datetime,
     _extract_emby_missing_seasons,
     _extract_emby_missing_seasons_by_index_gap,
@@ -2367,9 +2354,6 @@ from app.services.emby_role_localization_service import (
     _match_douban_roles_to_emby_candidates,
     _emby_role_localization_state,
     get_emby_role_localization_state,
-    _emby_subtitle_check_state,
-    _stop_emby_subtitle_check,
-    _raise_if_emby_subtitle_check_cancelled,
     _stop_emby_role_localization,
     _raise_if_emby_role_localization_cancelled,
     _load_emby_role_localization_auto_state_data,
@@ -2511,10 +2495,10 @@ def _start_emby_role_localization_background(
         default="incremental",
     )
     mode_label = "全量" if effective_mode == "full" else "增量"
-    _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
     with _EMBY_ROLE_LOCALIZATION_LOCK:
         if _EMBY_ROLE_LOCALIZATION_THREAD and _EMBY_ROLE_LOCALIZATION_THREAD.is_alive():
             return False
+        _EMBY_ROLE_LOCALIZATION_STOP_EVENT.clear()
         _EMBY_ROLE_LOCALIZATION_STATE.update({
             "running": True,
             "last_status": "running",
@@ -2651,7 +2635,6 @@ from app.services.emby_manage_service import (
     _wxpusher_cfg_from_form,
     _emby_library_notify_cfg_from_form,
     _danmu_auto_download_cfg_from_form,
-    _emby_subtitle_check_cfg_from_form,
     _emby_gap_fill_cfg_from_form,
     _emby_role_localization_cfg_from_form,
     _form_has_emby_role_localization_settings,
@@ -2669,146 +2652,6 @@ from app.services.emby_manage_service import (
     _emby_reporting_days_from_request,
     _build_emby_manage_context,
 )
-
-_EMBY_SUBTITLE_IMAGE_CODECS = {
-    "pgs",
-    "hdmv_pgs_subtitle",
-    "dvdsub",
-    "dvb_subtitle",
-    "vobsub",
-    "xsub",
-    "sup",
-}
-_EMBY_SUBTITLE_TEXT_CODECS = {
-    "srt",
-    "subrip",
-    "ass",
-    "ssa",
-    "vtt",
-    "webvtt",
-    "ttml",
-    "dfxp",
-}
-_EMBY_SUBTITLE_CHINESE_LANG_CODES = {
-    "zh",
-    "zh-cn",
-    "zh-sg",
-    "zh-tw",
-    "zh-hk",
-    "chi",
-    "zho",
-    "chs",
-    "cht",
-    "cmn",
-}
-
-
-# Emby subtitle stream inspection, remote subtitle search/download, and batch subtitle check service.
-# (extracted to app/services/emby_subtitle_service.py; re-exported here for compatibility).
-from app.services.emby_subtitle_service import (
-    _parse_emby_subtitle_languages,
-    _emby_collect_subtitle_streams_from_episode,
-    _emby_subtitle_stream_type_label,
-    _emby_is_chinese_subtitle_stream,
-    _emby_episode_subtitle_snapshot,
-    _emby_remote_subtitle_score,
-    _emby_pick_best_remote_subtitle,
-    _emby_request_post,
-    _emby_search_remote_subtitles,
-    _emby_download_remote_subtitle,
-    _emby_episode_label,
-    _run_emby_subtitle_check_once,
-)
-
-def _start_emby_subtitle_check_background(
-    config: dict,
-    *,
-    selected_library_ids: Optional[list] = None,
-    trigger: str = "manual",
-) -> bool:
-    global _EMBY_SUBTITLE_CHECK_THREAD
-    selected_ids = _parse_emby_library_ids(selected_library_ids or [])
-    _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
-    with _EMBY_SUBTITLE_CHECK_LOCK:
-        if _EMBY_SUBTITLE_CHECK_THREAD and _EMBY_SUBTITLE_CHECK_THREAD.is_alive():
-            return False
-        _EMBY_SUBTITLE_CHECK_STATE.update({
-            "running": True,
-            "last_status": "running",
-            "last_message": (
-                f"正在检查电视剧字幕（媒体库：{len(selected_ids)} 个）"
-                if selected_ids
-                else "正在检查电视剧字幕（全部媒体库）"
-            ),
-            "last_run_at": _format_scheduler_ts(time.time()),
-            "updated_at": time.time(),
-            "summary": {},
-            "series_reports": [],
-            "episode_reports": [],
-        })
-
-    def _worker():
-        try:
-            result = _run_emby_subtitle_check_once(
-                copy.deepcopy(config),
-                selected_library_ids=selected_ids,
-                trigger=trigger,
-            )
-            summary = result.get("summary") if isinstance(result.get("summary"), dict) else {}
-            _append_emby_manage_log([
-                _emby_manage_log_line(
-                    "INFO" if result.get("success") else "ERROR",
-                    "subtitle_check",
-                    result.get("message") or "字幕检查完成",
-                    episodes=summary.get("episodes_scanned"),
-                    missing=summary.get("episodes_missing_chinese"),
-                    download_ok=summary.get("downloads_ok"),
-                    download_failed=summary.get("downloads_failed"),
-                )
-            ])
-            _emby_subtitle_check_state(
-                running=False,
-                last_status="stopped" if result.get("stopped") else ("success" if result.get("success") else "error"),
-                last_message=result.get("message") or "",
-                summary=result.get("summary") or {},
-                series_reports=result.get("series_reports") or [],
-                episode_reports=result.get("episode_reports") or [],
-            )
-            _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
-        except EmbyTaskCancelled:
-            _emby_subtitle_check_state(
-                running=False,
-                last_status="stopped",
-                last_message="字幕检查已停止。",
-            )
-            _append_emby_manage_log([
-                _emby_manage_log_line("INFO", "subtitle_check", "字幕检查已停止")
-            ])
-            _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
-        except Exception as e:
-            err = f"{type(e).__name__}: {e}"
-            _append_emby_manage_log([
-                _emby_manage_log_line("ERROR", "subtitle_check", f"后台任务异常 {err}")
-            ])
-            _emby_subtitle_check_state(
-                running=False,
-                last_status="error",
-                last_message=err,
-                summary={},
-                series_reports=[],
-                episode_reports=[],
-            )
-            _EMBY_SUBTITLE_CHECK_STOP_EVENT.clear()
-        finally:
-            _release_python_memory()
-
-    _EMBY_SUBTITLE_CHECK_THREAD = threading.Thread(
-        target=_worker,
-        name="emby-subtitle-check",
-        daemon=True,
-    )
-    _EMBY_SUBTITLE_CHECK_THREAD.start()
-    return True
 
 
 # Emby poster extraction, smart frame scoring, preview, and sidecar service.
@@ -2994,41 +2837,44 @@ def start_drama_scheduler():
 
 def start_emby_gap_fill_scheduler():
     global _EMBY_GAP_FILL_SCHEDULER_THREAD
-    if _EMBY_GAP_FILL_SCHEDULER_THREAD and _EMBY_GAP_FILL_SCHEDULER_THREAD.is_alive():
-        return
-    _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.clear()
-    _EMBY_GAP_FILL_SCHEDULER_THREAD = threading.Thread(
-        target=_emby_gap_fill_scheduler_loop,
-        name="emby-gap-fill-scheduler",
-        daemon=True,
-    )
-    _EMBY_GAP_FILL_SCHEDULER_THREAD.start()
+    with _EMBY_GAP_FILL_SCHEDULER_LOCK:
+        if _EMBY_GAP_FILL_SCHEDULER_THREAD and _EMBY_GAP_FILL_SCHEDULER_THREAD.is_alive():
+            return
+        _EMBY_GAP_FILL_SCHEDULER_STOP_EVENT.clear()
+        _EMBY_GAP_FILL_SCHEDULER_THREAD = threading.Thread(
+            target=_emby_gap_fill_scheduler_loop,
+            name="emby-gap-fill-scheduler",
+            daemon=True,
+        )
+        _EMBY_GAP_FILL_SCHEDULER_THREAD.start()
 
 
 def start_emby_role_localization_auto_scheduler():
     global _EMBY_ROLE_LOCALIZATION_AUTO_THREAD
-    if _EMBY_ROLE_LOCALIZATION_AUTO_THREAD and _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.is_alive():
-        return
-    _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.clear()
-    _EMBY_ROLE_LOCALIZATION_AUTO_THREAD = threading.Thread(
-        target=_emby_role_localization_auto_scheduler_loop,
-        name="emby-role-localization-auto",
-        daemon=True,
-    )
-    _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.start()
+    with _EMBY_ROLE_LOCALIZATION_AUTO_LOCK:
+        if _EMBY_ROLE_LOCALIZATION_AUTO_THREAD and _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.is_alive():
+            return
+        _EMBY_ROLE_LOCALIZATION_AUTO_STOP_EVENT.clear()
+        _EMBY_ROLE_LOCALIZATION_AUTO_THREAD = threading.Thread(
+            target=_emby_role_localization_auto_scheduler_loop,
+            name="emby-role-localization-auto",
+            daemon=True,
+        )
+        _EMBY_ROLE_LOCALIZATION_AUTO_THREAD.start()
 
 
 def start_emby_library_notify_scheduler():
     global _EMBY_LIBRARY_NOTIFY_THREAD
-    if _EMBY_LIBRARY_NOTIFY_THREAD and _EMBY_LIBRARY_NOTIFY_THREAD.is_alive():
-        return
-    _EMBY_LIBRARY_NOTIFY_STOP_EVENT.clear()
-    _EMBY_LIBRARY_NOTIFY_THREAD = threading.Thread(
-        target=_emby_library_notify_scheduler_loop,
-        name="emby-library-notify",
-        daemon=True,
-    )
-    _EMBY_LIBRARY_NOTIFY_THREAD.start()
+    with _EMBY_LIBRARY_NOTIFY_LOCK:
+        if _EMBY_LIBRARY_NOTIFY_THREAD and _EMBY_LIBRARY_NOTIFY_THREAD.is_alive():
+            return
+        _EMBY_LIBRARY_NOTIFY_STOP_EVENT.clear()
+        _EMBY_LIBRARY_NOTIFY_THREAD = threading.Thread(
+            target=_emby_library_notify_scheduler_loop,
+            name="emby-library-notify",
+            daemon=True,
+        )
+        _EMBY_LIBRARY_NOTIFY_THREAD.start()
 
 
 # AVdb child-process runner and scheduler service.
@@ -3127,10 +2973,12 @@ def _ensure_huangguo_short_drama_scheduler_started():
 
 def start_emby_poster_scheduler():
     global _EMBY_POSTER_SCHEDULER_THREAD
-    if _EMBY_POSTER_SCHEDULER_THREAD and _EMBY_POSTER_SCHEDULER_THREAD.is_alive(): return
-    _EMBY_POSTER_SCHEDULER_STOP_EVENT.clear()
-    _EMBY_POSTER_SCHEDULER_THREAD = threading.Thread(target=_emby_poster_scheduler_loop, name='emby-poster-scheduler', daemon=True)
-    _EMBY_POSTER_SCHEDULER_THREAD.start()
+    with _EMBY_POSTER_SCHEDULER_LOCK:
+        if _EMBY_POSTER_SCHEDULER_THREAD and _EMBY_POSTER_SCHEDULER_THREAD.is_alive():
+            return
+        _EMBY_POSTER_SCHEDULER_STOP_EVENT.clear()
+        _EMBY_POSTER_SCHEDULER_THREAD = threading.Thread(target=_emby_poster_scheduler_loop, name='emby-poster-scheduler', daemon=True)
+        _EMBY_POSTER_SCHEDULER_THREAD.start()
 
 
 # Global Telethon client instance for authentication process in Flask
@@ -3658,7 +3506,14 @@ def _manual_poster_protected(operation):
                 item_id = str(body.get('item_id') or '')
                 if operation == 'preview' and item_id:
                     if not guard.before_item(item_id):
-                        raise PosterPaused('该媒体仍在失败冷却期，请稍后重试')
+                        item_retry = float((guard.state.get('items') or {}).get(str(item_id), 0) or 0)
+                        return jsonify(
+                            success=False,
+                            paused=False,
+                            code='poster_item_cooldown',
+                            message='该媒体仍在失败冷却期，请稍后重试',
+                            retry_at=item_retry,
+                        ), 429
                 token = ACTIVE_POSTER_GUARD.set(guard)
                 response = app.make_response(func(*args, **kwargs))
                 payload = response.get_json(silent=True) or {}

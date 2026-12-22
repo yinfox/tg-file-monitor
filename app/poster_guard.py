@@ -119,7 +119,11 @@ class PosterGuard:
 
     def inspect(self, error):
         # A 405 is a stop signal, not proof of either account banning or expiry.
-        if re.search(r'(?<!\d)(405|429)(?!\d)|too many requests|访问频繁|请求频繁|频繁操作|风控', str(error or ''), re.I):
+        if re.search(
+            r'(?:http(?:/\d\.\d)?\s*(?:error\s*)?|server\s+returned\s+|status[\s:=]+|code[\s:=]+)(405|429)(?!\d)|\b(405|429)\s+(?:method not allowed|too many requests)\b|too many requests|访问频繁|请求频繁|频繁操作|风控',
+            str(error or ''),
+            re.I,
+        ):
             strikes = min(16, int(self.state.get('strikes', 0)) + 1)
             self.state['strikes'] = strikes
             self.state['blocked_until'] = self.clock() + 60 * min(self.policy['max_cooldown_minutes'], self.policy['cooldown_minutes'] * self.policy['backoff_multiplier'] ** (strikes - 1))
@@ -134,6 +138,8 @@ class PosterGuard:
         else:
             self.state['items'].pop(str(item_id), None)
             self.consecutive_failures = 0
+            if not error:
+                self.state['strikes'] = 0
         self.state['items'] = {key: until for key, until in self.state['items'].items() if until > self.clock()}
         self.state['consecutive_failures'] = self.consecutive_failures
         if self.consecutive_failures >= self.policy['failure_threshold']:

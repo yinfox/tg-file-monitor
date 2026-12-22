@@ -228,7 +228,7 @@ def _clear_file_and_redirect(app_mod, log_path: str, label: str, redirect_endpoi
         reset_trim_throttle(log_path)
         flash(f"{label}已清除。", "info")
     except Exception:
-        flash(f"{label}清除失败。", "error")
+        flash(f"{label}清除失败。", "danger")
     return redirect(url_for(redirect_endpoint))
 
 
@@ -261,14 +261,27 @@ def _download_file_or_redirect(
                     download_name=download_name,
                     mimetype=mimetype,
                 )
+            return send_file(
+                io.BytesIO(raw_text.encode("utf-8")),
+                as_attachment=True,
+                download_name=download_name,
+                mimetype=mimetype,
+            )
+        # 超大日志文件逐行脱敏流式输出，避免回退直接暴露未脱敏原文。
+        def _iter_sanitized_lines():
+            with open(log_path, "r", encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    yield sanitize_log_text(line).encode("utf-8")
+
+        from flask import Response, stream_with_context
+        return Response(
+            stream_with_context(_iter_sanitized_lines()),
+            mimetype=mimetype,
+            headers={"Content-Disposition": f'attachment; filename="{download_name}"'},
+        )
     except Exception:
-        pass
-    return send_file(
-        log_path,
-        as_attachment=True,
-        download_name=download_name,
-        mimetype=mimetype,
-    )
+        flash(f"{label}读取脱敏失败，请稍后重试。", "danger")
+        return redirect(url_for(redirect_endpoint))
 
 
 def register_logs_routes(flask_app, app_mod) -> None:

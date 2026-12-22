@@ -1,8 +1,9 @@
+import asyncio
 import json
 import tempfile
 import unittest
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import app.app as app_module
 
@@ -425,6 +426,117 @@ class TelegramConfigCenterTestCase(unittest.TestCase):
             self.assertNotIn("download_video", c500)
             self.assertIs(c500["convert_hdhive"], True)
             self.assertEqual(c500["target_user_ids"], ["@new"])
+
+    def test_download_mode_rejects_text_only_and_requires_existing_directory(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            config_path = Path(tmpdir) / "config.json"
+            dl_dir = Path(tmpdir) / "downloads"
+            dl_dir.mkdir()
+            config_path.write_text(json.dumps(_base_config()), encoding="utf-8")
+
+            with patch.object(app_module, "CONFIG_FILE", str(config_path)), \
+                 patch.object(app_module, "get_monitor_status", return_value="未启动"):
+                r_missing_dir = self.client.post(
+                    "/config",
+                    data={
+                        "action": "add_restricted",
+                        "channel_mode": "download",
+                        "restricted_channel_id": "-100701",
+                        "download_directory": str(Path(tmpdir) / "missing"),
+                        "monitor_types": ["text"],
+                    },
+                    follow_redirects=True,
+                )
+                self.assertEqual(r_missing_dir.status_code, 200)
+                self.assertIn("下载模式必须指定已存在的下载目录", r_missing_dir.get_data(as_text=True))
+                saved_after_reject = json.loads(config_path.read_text(encoding="utf-8"))
+                self.assertEqual(saved_after_reject["restricted_channels"], [])
+
+                r_text_with_dir = self.client.post(
+                    "/config",
+                    data={
+                        "action": "add_restricted",
+                        "channel_mode": "download",
+                        "restricted_channel_id": "-100702",
+                        "download_directory": str(dl_dir),
+                        "monitor_types": ["text"],
+                    },
+                )
+                self.assertEqual(r_text_with_dir.status_code, 302)
+                saved = json.loads(config_path.read_text(encoding="utf-8"))
+                self.assertEqual(len(saved["restricted_channels"]), 1)
+                ch = saved["restricted_channels"][0]
+                self.assertEqual(ch["channel_id"], -100702)
+                self.assertEqual(ch["monitor_types"], ["video"])
+                self.assertEqual(ch["download_directory"], str(dl_dir))
+
+    def test_config_js_guards_download_text_bulk_filter_xss_and_reorder_errors(self):
+        js_path = Path(__file__).resolve().parent.parent / "app" / "static" / "pages" / "config.js"
+        js = js_path.read_text(encoding="utf-8")
+
+        # 问题 5：目录浏览器错误提示改用 textContent，避免 innerHTML 拼装 XSS
+        self.assertNotIn('dirTree.innerHTML = `<div class="alert alert-danger">', js)
+        self.assertIn("function showDirTreeAlert(dirTree, message)", js)
+        self.assertIn("alertEl.textContent = message;", js)
+
+        # 问题 1：download 模式禁用并取消勾选 monitor_text，空选兜底勾选 monitor_video
+        self.assertIn("const hiddenTextInDownload = mode === 'download' && cb.id === 'monitor_text';", js)
+        self.assertIn("monitorTextCb.checked = false;", js)
+        self.assertIn("if (nextMode === 'download' || nextMode === 'both')", js)
+        self.assertIn("const videoCb = document.getElementById('monitor_video');", js)
+
+        # 问题 4：筛选隐藏行取消勾选，批量操作与分组复选框仅统计可见行
+        self.assertIn("function isChannelRowVisible(checkbox)", js)
+        self.assertIn("function getVisibleSelectedCheckboxes()", js)
+        self.assertIn("if (rowCheckbox) rowCheckbox.checked = false;", js)
+        self.assertIn("updateBulkUI();\n    updateToggleAllGroupsButton();", js)
+
+        # 问题 7：分组拖拽排序校验 response.ok 与 data.success === false 并提示错误
+        self.assertIn("if (!response.ok || data.success === false)", js)
+        self.assertIn("alert(`更新分组顺序失败:", js)
+
+    def test_api_get_channel_info_validates_id_before_connect_and_always_disconnects(self):
+        with tempfile.TemporaryDirectory() as tmpdir:
+            session_file = Path(tmpdir) / "telegram_monitor.session"
+            session_file.write_bytes(b"")
+            cfg = _base_config()
+
+            with patch.object(app_module, "CONFIG_DIR", tmpdir), \
+                 patch.object(app_module, "load_config", return_value=cfg), \
+                 patch.object(app_module, "_build_telethon_proxy_from_config", return_value=None):
+                # 1) 非整数频道 ID 在构造 TelegramClient 之前直接拦截返回 400
+                with patch.object(app_module, "TelegramClient") as client_cls:
+                    resp = self.client.post(
+                        "/api/get_channel_info",
+                        json={"channel_id": "not-an-int"},
+                    )
+                self.assertEqual(resp.status_code, 400)
+                self.assertIn("整数", resp.get_json()["error"])
+                client_cls.assert_not_called()
+
+                # 2) connect() 超时仍确保调用 disconnect()
+                timeout_client = MagicMock()
+                timeout_client.connect = AsyncMock(side_effect=asyncio.TimeoutError)
+                timeout_client.disconnect = AsyncMock()
+                with patch.object(app_module, "TelegramClient", return_value=timeout_client):
+                    resp_timeout = self.client.post(
+                        "/api/get_channel_info",
+                        json={"channel_id": "-100123456"},
+                    )
+                self.assertEqual(resp_timeout.status_code, 504)
+                timeout_client.disconnect.assert_awaited_once()
+
+                # 3) connect() 抛 database is locked 仍确保调用 disconnect()
+                locked_client = MagicMock()
+                locked_client.connect = AsyncMock(side_effect=RuntimeError("database is locked"))
+                locked_client.disconnect = AsyncMock()
+                with patch.object(app_module, "TelegramClient", return_value=locked_client):
+                    resp_locked = self.client.post(
+                        "/api/get_channel_info",
+                        json={"channel_id": "-100123456"},
+                    )
+                self.assertEqual(resp_locked.status_code, 503)
+                locked_client.disconnect.assert_awaited_once()
 
 
 if __name__ == "__main__":

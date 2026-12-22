@@ -78,7 +78,7 @@ def _parse_year_from_text(value: str) -> Optional[int]:
     return _app()._coerce_year_int(match.group(1))
 
 
-def _coerce_progress_percent(value) -> Optional[float]:
+def _coerce_progress_percent(value, *, allow_fraction: bool = False) -> Optional[float]:
     if value in (None, ""):
         return None
     try:
@@ -87,7 +87,7 @@ def _coerce_progress_percent(value) -> Optional[float]:
         return None
     if progress < 0:
         return None
-    if progress <= 1:
+    if allow_fraction and 0 < progress <= 1:
         progress *= 100.0
     if progress > 100:
         return None
@@ -112,17 +112,21 @@ def _extract_danmu_progress_percent(payload: dict, item: dict) -> Optional[float
         "progress",
         "percent",
     )
-    for source in (payload, item):
+    playback_info = payload.get("PlaybackInfo") if isinstance((payload or {}).get("PlaybackInfo"), dict) else {}
+    session_obj = payload.get("Session") if isinstance((payload or {}).get("Session"), dict) else {}
+    play_state = session_obj.get("PlayState") if isinstance(session_obj.get("PlayState"), dict) else {}
+    sources = (payload, playback_info, play_state, item)
+    for source in sources:
         if not isinstance(source, dict):
             continue
         for key in percent_keys:
-            progress = _app()._coerce_progress_percent(source.get(key))
+            progress = _app()._coerce_progress_percent(source.get(key), allow_fraction=(key == "progress"))
             if progress is not None:
                 return progress
 
     position_ticks = 0
     runtime_ticks = 0
-    for source in (payload, item):
+    for source in sources:
         if not isinstance(source, dict):
             continue
         if not position_ticks:
@@ -150,6 +154,8 @@ def _parse_webhook_payload(req) -> Tuple[Optional[dict], str]:
     raw_body = req.get_data(cache=True)
     if not raw_body:
         return None, "请求体为空"
+    if len(raw_body) > 256 * 1024:
+        return None, "Webhook 请求体过大（上限 256KB）"
 
     content_type = str(req.headers.get("content-type") or "").strip().lower()
     parsed = None
@@ -347,10 +353,14 @@ def _extract_danmu_media_info_from_webhook(payload: dict, source_hint: str = "")
 def _classify_danmu_trigger_kind(event_name: str, danmu_cfg: dict) -> str:
     default_detail = "item.viewed,itemviewed,iteminfoviewed,detail.opened"
     default_play = "playback.start,playbackstart,playbackstarted,PlaybackStart"
-    default_progress = "playback.progress,playbackprogress,progress"
-    detail_tokens = _app()._event_token_set((danmu_cfg or {}).get("danmu_trigger_detail_events") or default_detail)
-    play_tokens = _app()._event_token_set((danmu_cfg or {}).get("danmu_trigger_play_events") or default_play)
-    progress_tokens = _app()._event_token_set((danmu_cfg or {}).get("danmu_trigger_progress_events") or default_progress)
+    default_progress = "playback.progress,playbackprogress"
+    cfg_dict = danmu_cfg if isinstance(danmu_cfg, dict) else {}
+    raw_detail = cfg_dict.get("danmu_trigger_detail_events")
+    raw_play = cfg_dict.get("danmu_trigger_play_events")
+    raw_progress = cfg_dict.get("danmu_trigger_progress_events")
+    detail_tokens = _app()._event_token_set(default_detail if raw_detail is None else raw_detail)
+    play_tokens = _app()._event_token_set(default_play if raw_play is None else raw_play)
+    progress_tokens = _app()._event_token_set(default_progress if raw_progress is None else raw_progress)
 
     if _app()._event_name_matches_tokens(event_name, progress_tokens):
         return "progress"
@@ -360,11 +370,11 @@ def _classify_danmu_trigger_kind(event_name: str, danmu_cfg: dict) -> str:
         return "detail"
 
     normalized = _app()._normalize_event_token(event_name)
-    if normalized and "playback" in normalized and "start" in normalized:
+    if raw_play is None and normalized and "playback" in normalized and "start" in normalized:
         return "play"
-    if normalized and ("progress" in normalized or "timeupdate" in normalized):
+    if raw_progress is None and normalized and ("playbackprogress" in normalized or "playback.progress" in str(event_name or "").lower() or "timeupdate" in normalized):
         return "progress"
-    if normalized and ("itemview" in normalized or "detail" in normalized):
+    if raw_detail is None and normalized and ("itemview" in normalized or "detail" in normalized):
         return "detail"
     return ""
 
@@ -715,13 +725,12 @@ def _trigger_danmu_auto_download(danmu_cfg: dict, emby_cfg: dict, media_info: di
     cooldown_minutes = max(0, min(cooldown_minutes, 30 * 24 * 60))
 
     cooldown_key = _app()._build_danmu_cooldown_key(media_info)
+    source_cooldown_key = ""
     if media_type == "tv_series":
         if trigger_kind == "progress":
-            cooldown_key = _app()._build_danmu_tv_episode_cooldown_key(
-                media_info,
-                season_number or 1,
-                episode_number or 1,
-            )
+            identity = _app()._build_danmu_tv_identity_key(media_info)
+            source_cooldown_key = f"tv:next_from:{identity}:s{int(season_number or 1):02d}:e{int(episode_number or 1):02d}"
+            cooldown_key = source_cooldown_key
         elif tv_scope == "current_season":
             cooldown_key = _app()._build_danmu_tv_season_cooldown_key(media_info, season_number or 1)
         elif tv_scope == "single_episode":
@@ -839,6 +848,8 @@ def _trigger_danmu_auto_download(danmu_cfg: dict, emby_cfg: dict, media_info: di
 
             next_season, next_episode, next_note = _app()._resolve_next_episode_for_danmu(emby_cfg, media_info)
             if next_note and not (next_season and next_episode):
+                if source_cooldown_key:
+                    _app()._danmu_cooldown_mark_success(source_cooldown_key)
                 return {
                     "ok": True,
                     "status": "skipped",
@@ -848,9 +859,12 @@ def _trigger_danmu_auto_download(danmu_cfg: dict, emby_cfg: dict, media_info: di
                 }
 
             if next_season and next_episode:
-                cooldown_key = _app()._build_danmu_tv_episode_cooldown_key(media_info, next_season, next_episode)
+                target_cooldown_key = _app()._build_danmu_tv_episode_cooldown_key(media_info, next_season, next_episode)
+                cooldown_key = target_cooldown_key
                 skip_next, remain_minutes = _app()._danmu_cooldown_should_skip(cooldown_key, cooldown_minutes)
                 if skip_next:
+                    if source_cooldown_key:
+                        _app()._danmu_cooldown_mark_success(source_cooldown_key)
                     return {
                         "ok": True,
                         "status": "skipped",
@@ -906,6 +920,8 @@ def _trigger_danmu_auto_download(danmu_cfg: dict, emby_cfg: dict, media_info: di
 
     if success_count > 0:
         _app()._danmu_cooldown_mark_success(cooldown_key)
+        if source_cooldown_key and source_cooldown_key != cooldown_key:
+            _app()._danmu_cooldown_mark_success(source_cooldown_key)
         if media_type == "tv_series" and trigger_kind == "progress" and success_count > 0 and tasks:
             last_task = tasks[-1] if isinstance(tasks[-1], dict) else {}
             target_season = _app()._coerce_season_int(last_task.get("season"))
@@ -995,7 +1011,7 @@ def _match_danmu_excluded_library(danmu_cfg: dict, emby_cfg: dict, media_info: d
     if not (base_url and api_key and item_id):
         return ""
 
-    ok, payload, _err = _app()._emby_request_json_cached(
+    ok, payload, anc_err = _app()._emby_request_json_cached(
         base_url,
         api_key,
         f"/Items/{quote(item_id, safe='')}/Ancestors",
@@ -1003,6 +1019,15 @@ def _match_danmu_excluded_library(danmu_cfg: dict, emby_cfg: dict, media_info: d
         ttl_seconds=300,
     )
     if not ok:
+        _app()._append_emby_manage_log([
+            _app()._emby_manage_log_line(
+                "WARN",
+                "danmu_auto",
+                "查询条目所属媒体库失败，跳过排除库校验",
+                item_id=item_id,
+                err=anc_err or "请求失败",
+            )
+        ])
         return ""
     ancestors = payload if isinstance(payload, list) else []
     for ancestor in ancestors:

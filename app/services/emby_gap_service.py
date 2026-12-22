@@ -202,6 +202,17 @@ def _save_emby_gap_fill_state_data(data: dict) -> None:
             pass
 
 
+def _update_emby_gap_fill_state_data(mutator) -> dict:
+    with _app()._EMBY_GAP_FILL_STATE_LOCK:
+        state = _app()._load_emby_gap_fill_state_data()
+        if not isinstance(state, dict):
+            state = {"requested": {}, "last_run": {}}
+        if callable(mutator):
+            mutator(state)
+        _app()._save_emby_gap_fill_state_data(state)
+        return state
+
+
 def _parse_emby_datetime(raw) -> Optional[datetime.datetime]:
     text = str(raw or "").strip()
     if not text:
@@ -504,7 +515,10 @@ def _extract_emby_missing_episode_numbers_by_index_gap(items: list, *, only_aire
     for item in (items or []):
         if not isinstance(item, dict):
             continue
-        season = _app()._coerce_season_int(item.get("ParentIndexNumber"))
+        raw_season = item.get("ParentIndexNumber")
+        if raw_season is not None and str(raw_season).strip() == "0":
+            continue
+        season = _app()._coerce_season_int(raw_season)
         if not season:
             season = _app()._coerce_season_int(_app()._extract_season_request(str(item.get("Name") or "")))
         if not season:
@@ -622,7 +636,10 @@ def _count_emby_present_episode_numbers_by_season(items: list, *, only_aired: bo
             premiere = _app()._parse_emby_datetime(item.get("PremiereDate"))
             if premiere and premiere > now_utc:
                 continue
-        season = _app()._coerce_season_int(item.get("ParentIndexNumber"))
+        raw_season = item.get("ParentIndexNumber")
+        if raw_season is not None and str(raw_season).strip() == "0":
+            continue
+        season = _app()._coerce_season_int(raw_season)
         if not season:
             season = _app()._coerce_season_int(_app()._extract_season_request(str(item.get("Name") or "")))
         episode = _app()._coerce_episode_int(item.get("IndexNumber"))
@@ -779,7 +796,10 @@ def _count_emby_present_episodes_by_season(items: list, *, only_aired: bool = Tr
         location_type = str(item.get("LocationType") or "").strip().lower()
         if is_missing is True or location_type in ("virtual", "missing"):
             continue
-        season = _app()._coerce_season_int(item.get("ParentIndexNumber"))
+        raw_season = item.get("ParentIndexNumber")
+        if raw_season is not None and str(raw_season).strip() == "0":
+            continue
+        season = _app()._coerce_season_int(raw_season)
         if not season:
             season = _app()._coerce_season_int(_app()._extract_season_request(str(item.get("Name") or "")))
         if not season:
@@ -941,11 +961,12 @@ def _emby_request_json_impl(
         return False, None, "Emby 路径为空"
 
     candidate_paths = [normalized_path]
+    base_has_emby_suffix = base.lower().endswith("/emby")
     if normalized_path.startswith("/emby/"):
         fallback = normalized_path[len("/emby"):]
         if fallback and fallback not in candidate_paths:
             candidate_paths.append(fallback)
-    else:
+    elif not base_has_emby_suffix:
         fallback = "/emby" + normalized_path
         if fallback not in candidate_paths:
             candidate_paths.append(fallback)
@@ -971,7 +992,7 @@ def _emby_request_json_impl(
             )
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
-            continue
+            break
 
         status = int(getattr(resp, "status_code", 0) or 0)
         try:
@@ -1082,11 +1103,12 @@ def _emby_post_json(
         return False, None, "Emby 路径为空"
 
     candidate_paths = [normalized_path]
+    base_has_emby_suffix = base.lower().endswith("/emby")
     if normalized_path.startswith("/emby/"):
         fallback = normalized_path[len("/emby"):]
         if fallback and fallback not in candidate_paths:
             candidate_paths.append(fallback)
-    else:
+    elif not base_has_emby_suffix:
         fallback = "/emby" + normalized_path
         if fallback not in candidate_paths:
             candidate_paths.append(fallback)
@@ -1114,7 +1136,7 @@ def _emby_post_json(
             )
         except Exception as e:
             last_error = f"{type(e).__name__}: {e}"
-            continue
+            break
 
         status = int(getattr(resp, "status_code", 0) or 0)
         try:
@@ -2122,6 +2144,7 @@ def _update_emby_gap_fill_state_from_result(result: dict) -> tuple[str, str]:
         last_message=message,
         last_summary=summary_state,
         last_missing_items=missing_items_state,
+        last_submitted_items=submitted_items_state,
         schedule_mode=current_state.get("schedule_mode", "interval"),
         next_run_at=current_state.get("next_run_at", "未启用"),
         enabled=current_state.get("enabled", False),
@@ -2133,26 +2156,28 @@ def _update_emby_gap_fill_state_from_result(result: dict) -> tuple[str, str]:
     return status, message
 
 
-def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = False) -> None:
+def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = False) -> bool:
     trigger_label = str(trigger or "manual").strip().lower() or "manual"
     run_mode = "preview" if preview_only else "apply"
     now_str = _app()._format_scheduler_ts(_app().time.time())
-    current_state = _app().get_emby_gap_fill_scheduler_state()
-    if current_state.get("running"):
-        return
-    _app()._EMBY_GAP_FILL_PAUSE_EVENT.clear()
-    running_message = "后台执行中：Emby 查漏预览..." if preview_only else "后台执行中：Emby 自动补缺..."
-    _app()._set_emby_gap_fill_scheduler_state(
-        enabled=current_state.get("enabled", False),
-        running=True,
-        paused=False,
-        pause_requested=False,
-        task_kind=run_mode,
-        last_status="running",
-        last_message=running_message,
-        schedule_mode=current_state.get("schedule_mode", "interval"),
-        next_run_at=current_state.get("next_run_at", "未启用"),
-    )
+    _app()._ensure_emby_gap_fill_scheduler_started()
+    with _app()._EMBY_GAP_FILL_SCHEDULER_LOCK:
+        current_state = dict(_app()._EMBY_GAP_FILL_SCHEDULER_STATE)
+        if current_state.get("running") or _app()._EMBY_GAP_FILL_RUN_LOCK.locked():
+            return False
+        _app()._EMBY_GAP_FILL_PAUSE_EVENT.clear()
+        running_message = "后台执行中：Emby 查漏预览..." if preview_only else "后台执行中：Emby 自动补缺..."
+        _app()._EMBY_GAP_FILL_SCHEDULER_STATE.update(
+            enabled=current_state.get("enabled", False),
+            running=True,
+            paused=False,
+            pause_requested=False,
+            task_kind=run_mode,
+            last_status="running",
+            last_message=running_message,
+            schedule_mode=current_state.get("schedule_mode", "interval"),
+            next_run_at=current_state.get("next_run_at", "未启用"),
+        )
     _app()._append_emby_gap_fill_log([
         f"[{now_str}] [INFO] trigger={trigger_label} mode={run_mode} 后台任务已启动"
     ])
@@ -2203,6 +2228,7 @@ def _start_emby_gap_fill_background_task(*, trigger: str, preview_only: bool = F
         name=f"emby-gap-fill-{trigger_label}",
         daemon=True,
     ).start()
+    return True
 
 
 def _pause_emby_gap_fill_task() -> tuple[bool, str]:
@@ -2253,7 +2279,7 @@ def _start_emby_gap_item_background_task(
     missing_episode_numbers=None,
     year: str = "",
     trigger: str = "manual_item",
-) -> None:
+) -> bool:
     sid = str(series_id or "").strip()
     show_title = str(title or "").strip()
     season_num = _app()._coerce_season_int(season) or 0
@@ -2267,19 +2293,23 @@ def _start_emby_gap_item_background_task(
     season_label = f"S{season_num:02d}" if season_num > 0 else ""
     now_str = _app()._format_scheduler_ts(_app().time.time())
 
-    current_state = _app().get_emby_gap_fill_scheduler_state()
+    _app()._ensure_emby_gap_fill_scheduler_started()
     running_message = f"后台执行中：提交 {show_title} {season_label} 补缺..." if show_title and season_label else "后台执行中：提交补缺..."
-    _app()._set_emby_gap_fill_scheduler_state(
-        enabled=current_state.get("enabled", False),
-        running=True,
-        paused=False,
-        pause_requested=False,
-        task_kind="item",
-        last_status="running",
-        last_message=running_message,
-        schedule_mode=current_state.get("schedule_mode", "interval"),
-        next_run_at=current_state.get("next_run_at", "未启用"),
-    )
+    with _app()._EMBY_GAP_FILL_SCHEDULER_LOCK:
+        current_state = dict(_app()._EMBY_GAP_FILL_SCHEDULER_STATE)
+        if current_state.get("running") or _app()._EMBY_GAP_FILL_RUN_LOCK.locked():
+            return False
+        _app()._EMBY_GAP_FILL_SCHEDULER_STATE.update(
+            enabled=current_state.get("enabled", False),
+            running=True,
+            paused=False,
+            pause_requested=False,
+            task_kind="item",
+            last_status="running",
+            last_message=running_message,
+            schedule_mode=current_state.get("schedule_mode", "interval"),
+            next_run_at=current_state.get("next_run_at", "未启用"),
+        )
     _app()._append_emby_gap_fill_log([
         f"[{now_str}] [INFO] trigger={trigger_label} mode=item 后台单项补缺任务已启动 title={show_title} season={season_label} miss={miss_count} episodes={missing_episode_label or '-'}"
     ])
@@ -2336,6 +2366,7 @@ def _start_emby_gap_item_background_task(
         name=f"emby-gap-item-{trigger_label}",
         daemon=True,
     ).start()
+    return True
 
 
 def _run_emby_poster_scheduler_once(config: dict) -> dict:
@@ -2465,6 +2496,8 @@ def _is_terminal_poster_candidate_error(error: str) -> bool:
         re.IGNORECASE,
     ):
         return True
+    if re.search(r'(?:超时|timed?\s*out)', text, re.IGNORECASE):
+        return False
     # 媒体源已失效（404 流、容器损坏、无可用流等）时重试永远不会成功，
     # 按终态处理，避免每轮扫描都反复失败并触发连续失败暂停。
     return _app()._emby_poster_error_is_unplayable(text)
@@ -2481,10 +2514,21 @@ def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
         _app()._append_emby_manage_log([_app()._emby_manage_log_line('WARN', 'poster_scheduler', '媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
         return False
     spec = _app()._emby_poster_image_spec(cfg.get('poster_scheduler_image_mode'))
+    replace_existing = bool(cfg.get('poster_scheduler_replace_existing'))
     # Pending candidates can acquire posters from Emby or a manual job between runs.
-    if _app()._emby_item_has_image_type(item, spec['image_type']):
-        guard.finish_item(candidate.get('id'))
-        return True
+    if not replace_existing:
+        if str(item.get('Type') or '').strip() == 'Folder':
+            has_existing = _app()._emby_folder_has_image_file(
+                item,
+                runtime.get('emby_cfg') or {},
+                cfg.get('poster_scheduler_image_mode') or 'auto',
+                allow_cloud_mounts=False,
+            )
+        else:
+            has_existing = _app()._emby_item_has_image_type(item, spec['image_type'])
+        if has_existing:
+            guard.finish_item(candidate.get('id'))
+            return True
     preview = {}; preview_err = ''
     for attempt in range(1):
         preview, preview_err = _app()._create_emby_poster_preview(runtime['base_url'], runtime['api_key'], runtime['user_id'], item,
@@ -2547,9 +2591,20 @@ def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
             )
             if not item:
                 _app()._append_emby_manage_log([_app()._emby_manage_log_line('WARN', 'poster_scheduler', '保存前媒体详情查询失败', item_id=candidate.get('id'), err=detail_err or '未知错误')])
+                candidate['retry_at'] = max(float(candidate.get('retry_at') or 0), time.time() + int(guard.policy.get('item_failure_minutes') or 360) * 60)
                 return False
-            if _app()._emby_item_has_image_type(item, spec['image_type']):
-                return True
+            if not replace_existing:
+                if str(item.get('Type') or '').strip() == 'Folder':
+                    already_has = _app()._emby_folder_has_image_file(
+                        item,
+                        runtime.get('emby_cfg') or {},
+                        cfg.get('poster_scheduler_image_mode') or 'auto',
+                        allow_cloud_mounts=False,
+                    )
+                else:
+                    already_has = _app()._emby_item_has_image_type(item, spec['image_type'])
+                if already_has:
+                    return True
             with open(_app()._emby_poster_preview_paths(preview['token'])[0], 'rb') as handle:
                 image_bytes = handle.read(12 * 1024 * 1024 + 1)
             spec = _app()._emby_poster_image_spec(preview.get('image_mode') or
@@ -2565,6 +2620,7 @@ def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
                 uploaded, upload_err = _app()._emby_upload_primary_image(runtime['base_url'], runtime['api_key'], item['Id'], image_bytes, image_type=spec['image_type'])
                 if not uploaded:
                     _app()._append_emby_manage_log([_app()._emby_manage_log_line('WARN', 'poster_scheduler', '媒体封面写回失败', item_id=item.get('Id'), title=item.get('Name'), err=upload_err or '未知错误')])
+                    candidate['retry_at'] = max(float(candidate.get('retry_at') or 0), time.time() + int(guard.policy.get('item_failure_minutes') or 360) * 60)
                     return False
                 primary_image_info, image_info_err = _app()._emby_fetch_primary_image_info(
                     runtime['base_url'], runtime['api_key'], item['Id'],
@@ -2582,6 +2638,7 @@ def _process_scheduled_poster_candidate(runtime, cfg, guard, candidate):
                 )
             if sidecar_err and '已经存在' not in sidecar_err:
                 _app()._append_emby_manage_log([_app()._emby_manage_log_line('WARN', 'poster_scheduler', '媒体目录海报保存失败', item_id=item.get('Id'), title=item.get('Name'), err=sidecar_err)])
+                candidate['retry_at'] = max(float(candidate.get('retry_at') or 0), time.time() + int(guard.policy.get('item_failure_minutes') or 360) * 60)
                 return False
             return True
     except Exception as exc:
@@ -2628,9 +2685,21 @@ def _emby_poster_scheduler_loop():
                cfg.get('poster_scheduler_retry_count'), cfg.get('poster_scheduler_scan_limit'),
                cfg.get('poster_scheduler_review_hours'))
         if sig != signature:
-            signature = sig; next_run_ts = _app().time.time() + 5 if enabled else 0
+            signature = sig
+            if enabled:
+                if cron_expr and _app()._cron_expr_valid(cron_expr):
+                    next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time())
+                else:
+                    next_run_ts = _app().time.time() + 5
+            else:
+                next_run_ts = 0
         if not enabled:
-            _app()._set_emby_poster_scheduler_state(enabled=False, running=False, next_run_at='未启用'); _app()._EMBY_POSTER_SCHEDULER_STOP_EVENT.wait(2); continue
+            poster_updates = {'enabled': False, 'next_run_at': '未启用'}
+            if not _app()._EMBY_POSTER_RUN_LOCK.locked():
+                poster_updates['running'] = False
+            _app()._set_emby_poster_scheduler_state(**poster_updates)
+            _app()._EMBY_POSTER_SCHEDULER_STOP_EVENT.wait(2)
+            continue
         use_cron = bool(cron_expr)
         if use_cron and not _app()._cron_expr_valid(cron_expr):
             _app()._set_emby_poster_scheduler_state(enabled=True, last_status='error', last_message=f'Cron 表达式无效: {cron_expr}', next_run_at='Cron 表达式无效'); _app()._EMBY_POSTER_SCHEDULER_STOP_EVENT.wait(5); continue
@@ -2656,7 +2725,8 @@ def _emby_poster_scheduler_loop():
                 detail=result.get('message', ''),
             )
         ])
-        next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time()) if use_cron else _app().time.time() + int(cfg.get('poster_scheduler_interval_minutes') or 360) * 60
+        interval_mins = max(1, min(int(cfg.get('poster_scheduler_interval_minutes') or 360), 525600))
+        next_run_ts = _app()._next_run_by_cron(cron_expr, _app().time.time()) if use_cron else _app().time.time() + interval_mins * 60
         next_run_ts = max(next_run_ts, float(result.get('retry_at') or 0))
         _app()._set_emby_poster_scheduler_state(enabled=True, running=False, last_run_at=_app()._format_scheduler_ts(_app().time.time()), last_status='paused' if result.get('paused') else ('success' if not result.get('failed') else 'warning'), last_message=result.get('message'), last_summary=result, schedule_mode='cron' if use_cron else 'interval', next_run_at=_app()._format_scheduler_ts(next_run_ts))
     _app()._set_emby_poster_scheduler_state(running=False, next_run_at='已停止')
@@ -2718,6 +2788,7 @@ __all__ = [
     "_run_emby_poster_scheduler_once",
     "_run_emby_poster_scheduler_protected",
     "_save_emby_gap_fill_state_data",
+    "_update_emby_gap_fill_state_data",
     "_should_preserve_previous_emby_missing_items",
     "_start_emby_gap_fill_background_task",
     "_start_emby_gap_item_background_task",

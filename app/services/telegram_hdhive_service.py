@@ -1641,7 +1641,7 @@ async def _notify_hdhive_retry_result(entry: dict, *, success: bool, real_url: s
         )
     for uid in targets:
         try:
-            target_entity = await _tm().client.get_entity(uid)
+            target_entity = await _tm().client.get_entity(_tm()._coerce_telegram_entity_target(uid))
             await _tm().client.send_message(target_entity, text)
             _tm().log_message(f"[HDHive重试] 重试结果已发送到 {uid}（success={success}）")
         except Exception as e:

@@ -13,7 +13,12 @@ capture_output = True
 loglevel = os.getenv("GUNICORN_LOG_LEVEL", "info")
 preload_app = False
 
-_QUIET_ACCESS_PATHS = frozenset({"/api/avdb/status"})
+_QUIET_ACCESS_PATHS = frozenset({
+    "/api/avdb/status",
+    "/api/emby/gap_fill/status",
+    "/api/emby/duplicate_scan/status",
+    "/api/emby/role_localization/status",
+})
 
 
 def should_log_access(environ) -> bool:

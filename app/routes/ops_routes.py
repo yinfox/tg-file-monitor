@@ -486,8 +486,12 @@ def register_ops_routes(flask_app, app_mod) -> None:
             if not data:
                 return jsonify({"error": "无效的 JSON 请求"}), 400
             channel_id = data.get("channel_id")
-            if not channel_id:
+            if channel_id is None or str(channel_id).strip() == "":
                 return jsonify({"error": "缺少频道 ID"}), 400
+            try:
+                cid = int(str(channel_id).strip())
+            except (TypeError, ValueError):
+                return jsonify({"error": "频道 ID 必须是整数"}), 400
 
             config = app_mod.load_config()
             api_id = os.environ.get("TELEGRAM_API_ID") or config["telegram"].get("api_id")
@@ -514,16 +518,12 @@ def register_ops_routes(flask_app, app_mod) -> None:
             try:
                 await asyncio.wait_for(client.connect(), timeout=10)
                 if not await client.is_user_authorized():
-                    await client.disconnect()
                     return jsonify({"error": "Telegram 未认证，请重新登录"}), 401
                 try:
-                    cid = int(channel_id)
                     entity = await client.get_entity(cid)
                     title = getattr(entity, "title", None) or getattr(entity, "username", None) or str(cid)
-                    await client.disconnect()
                     return jsonify({"success": True, "title": title})
                 except Exception as exc:
-                    await client.disconnect()
                     return jsonify({"error": f"获取频道信息失败: {exc}"}), 500
             except asyncio.TimeoutError:
                 return jsonify(
@@ -536,6 +536,11 @@ def register_ops_routes(flask_app, app_mod) -> None:
                         {"error": "数据库已锁定。请先停止监控主程序，然后再获取名称 (同一个会话不能同时被两个进程打开)"}
                     ), 503
                 return jsonify({"error": f"Telegram 连接错误: {error_msg}"}), 500
+            finally:
+                try:
+                    await client.disconnect()
+                except Exception:
+                    pass
         except Exception as exc:
             return jsonify({"error": f"服务器内部错误: {exc}"}), 500
 

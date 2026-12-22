@@ -554,6 +554,16 @@ def _emby_library_notify_cover_item_id(item: dict) -> str:
     return str(item.get("Id") or "").strip()
 
 
+def _emby_library_notify_date_sort_key(item: dict) -> float:
+    parsed = _app()._parse_emby_datetime(str((item or {}).get("DateCreated") or "").strip())
+    if parsed:
+        try:
+            return float(parsed.timestamp())
+        except Exception:
+            return 0.0
+    return 0.0
+
+
 def _emby_library_notify_cover_url(
     item: dict,
     *,
@@ -571,13 +581,20 @@ def _emby_library_notify_cover_url(
     ).strip().rstrip("/")
     api_key = str(normalized_emby.get("api_key") or "").strip()
     item_id = _emby_library_notify_cover_item_id(item)
-    if not base_url or not api_key or not item_id:
+    if not base_url or not item_id:
         return ""
-    params = urlencode({
-        "api_key": api_key,
+    include_api_key = normalized_notify.get("cover_include_api_key", True) is not False
+    if "/api/emby/" in base_url.lower():
+        include_api_key = False
+    query_params = {
         "maxHeight": "720",
         "quality": "90",
-    })
+    }
+    if include_api_key:
+        if not api_key:
+            return ""
+        query_params = {"api_key": api_key, **query_params}
+    params = urlencode(query_params)
     return f"{base_url}/Items/{quote(item_id, safe='')}/Images/Primary?{params}"
 
 
@@ -699,7 +716,7 @@ def _emby_library_notify_group_title(group: dict) -> str:
         items.sort(
             key=lambda item: (
                 _emby_library_notify_episode_number(item) or 999999,
-                str((item or {}).get("DateCreated") or ""),
+                _emby_library_notify_date_sort_key(item),
             )
         )
     if not items:
@@ -740,17 +757,24 @@ def _emby_library_notify_group_items(items: list) -> list:
                     "key": group_key,
                     "items": [],
                     "first_date": str(item.get("DateCreated") or ""),
+                    "first_date_ts": _emby_library_notify_date_sort_key(item),
                 }
                 episode_order.append(group_key)
             episode_groups[group_key]["items"].append(item)
-            if str(item.get("DateCreated") or "") < str(episode_groups[group_key].get("first_date") or ""):
+            item_ts = _emby_library_notify_date_sort_key(item)
+            prev_ts = float(episode_groups[group_key].get("first_date_ts") or 0)
+            if (item_ts > 0 and (prev_ts <= 0 or item_ts < prev_ts)) or (
+                item_ts <= 0 and prev_ts <= 0 and str(item.get("DateCreated") or "") < str(episode_groups[group_key].get("first_date") or "")
+            ):
                 episode_groups[group_key]["first_date"] = str(item.get("DateCreated") or "")
+                episode_groups[group_key]["first_date_ts"] = item_ts
             continue
         groups.append({
             "kind": "item",
             "key": _emby_library_notify_item_key(item),
             "items": [item],
             "first_date": str(item.get("DateCreated") or ""),
+            "first_date_ts": _emby_library_notify_date_sort_key(item),
         })
     groups.extend(episode_groups[key] for key in episode_order)
     for group in groups:
@@ -758,10 +782,10 @@ def _emby_library_notify_group_items(items: list) -> list:
             group["items"].sort(
                 key=lambda item: (
                     _emby_library_notify_episode_number(item) or 999999,
-                    str((item or {}).get("DateCreated") or ""),
+                    _emby_library_notify_date_sort_key(item),
                 )
             )
-    groups.sort(key=lambda group: str(group.get("first_date") or ""))
+    groups.sort(key=lambda group: (float(group.get("first_date_ts") or 0), str(group.get("first_date") or "")))
     return groups
 
 
@@ -784,8 +808,8 @@ def _emby_library_notify_group_date_text(items: list) -> str:
     end_text = _app()._format_scheduler_ts(end.timestamp())
     if start_text == end_text:
         return start_text
-    if start.date() == end.date():
-        return f"{start_text} - {end.strftime('%H:%M:%S')}"
+    if len(start_text) >= 19 and len(end_text) >= 19 and start_text[:10] == end_text[:10]:
+        return f"{start_text} - {end_text[11:]}"
     return f"{start_text} - {end_text}"
 
 
@@ -801,7 +825,7 @@ def _format_emby_library_notify_group_message(
         items.sort(
             key=lambda item: (
                 _emby_library_notify_episode_number(item) or 999999,
-                str((item or {}).get("DateCreated") or ""),
+                _emby_library_notify_date_sort_key(item),
             )
         )
     if len(items) == 1 and str((group or {}).get("kind") or "") != "episode_group":
@@ -1022,6 +1046,14 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         pending_ids = _emby_library_notify_pending_item_ids(pending_groups)
         pending_logical_keys = _emby_library_notify_pending_logical_keys(pending_groups)
         if not state_data.get("initialized") and bool(notify_cfg.get("startup_baseline_only", True)):
+            if fetch_err:
+                return {
+                    "ok": False,
+                    "status": "warning",
+                    "message": f"首次建立入库通知基线失败，已保留未初始化状态等待重试：{fetch_err}",
+                    "summary": summary,
+                    "items": [],
+                }
             state_data["initialized"] = True
             state_data["seen_item_ids"] = recent_ids
             state_data["seen_logical_keys"] = recent_logical_keys
@@ -1029,11 +1061,9 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
             state_data["pending_episode_groups"] = {}
             _app()._save_emby_library_notify_state_data(state_data)
             message = f"已建立入库通知基线：{len(recent_ids)} 个最近条目"
-            if fetch_err:
-                message = f"{message}；{fetch_err}"
             return {
                 "ok": True,
-                "status": "success" if not fetch_err else "warning",
+                "status": "success",
                 "message": message,
                 "summary": summary,
                 "items": [],
@@ -1041,6 +1071,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
 
         now_ts = time.time()
         group_delay_seconds = int(notify_cfg.get("episode_group_delay_seconds") or 0)
+        max_group_wait_seconds = max(group_delay_seconds, min(group_delay_seconds * 3, 1800)) if group_delay_seconds > 0 else 0
         new_items = []
         immediate_items = []
         for item in recent_items:
@@ -1054,7 +1085,8 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 or (logical_key and logical_key in seen_logical_set)
                 or (legacy_title_key and legacy_title_key in notified_title_keys)
             ):
-                if logical_key:
+                if logical_key and logical_key not in seen_logical_set:
+                    seen_logical_keys.append(logical_key)
                     seen_logical_set.add(logical_key)
                 continue
             group_key = _emby_library_notify_episode_group_key(item)
@@ -1069,6 +1101,8 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                         "logical_keys": [],
                         "first_seen_at": now_ts,
                         "last_seen_at": now_ts,
+                        "retry_count": 0,
+                        "next_retry_at": 0,
                     }
                     pending_groups[group_key] = group
                 group_item_ids = {
@@ -1100,8 +1134,8 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
             immediate_items.append(item)
             new_items.append(item)
 
-        new_items.sort(key=lambda item: str((item or {}).get("DateCreated") or ""))
-        immediate_items.sort(key=lambda item: str((item or {}).get("DateCreated") or ""))
+        new_items.sort(key=_emby_library_notify_date_sort_key)
+        immediate_items.sort(key=_emby_library_notify_date_sort_key)
         ready_pending_groups = []
         remaining_pending_groups = {}
         for group_key, group in pending_groups.items():
@@ -1111,10 +1145,22 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
             if not group_items:
                 continue
             try:
-                last_seen_at = float(group.get("last_seen_at") or group.get("first_seen_at") or now_ts)
+                next_retry_at = float(group.get("next_retry_at") or 0)
             except Exception:
-                last_seen_at = now_ts
-            if group_delay_seconds <= 0 or (now_ts - last_seen_at) >= group_delay_seconds:
+                next_retry_at = 0.0
+            if next_retry_at > now_ts:
+                remaining_pending_groups[group_key] = group
+                continue
+            try:
+                first_seen_at = float(group.get("first_seen_at") or now_ts)
+            except Exception:
+                first_seen_at = now_ts
+            try:
+                last_seen_at = float(group.get("last_seen_at") or first_seen_at)
+            except Exception:
+                last_seen_at = first_seen_at
+            waited_max = max_group_wait_seconds > 0 and (now_ts - first_seen_at) >= max_group_wait_seconds
+            if group_delay_seconds <= 0 or (now_ts - last_seen_at) >= group_delay_seconds or waited_max:
                 group["items"] = group_items
                 ready_pending_groups.append(group)
             else:
@@ -1128,70 +1174,82 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         summary["pending_groups"] = len(remaining_pending_groups)
         summary["pending_items"] = len(_emby_library_notify_pending_item_ids(remaining_pending_groups))
         summary["notifications"] = len(notification_groups)
-        notified_records = []
-        successful_ids = []
-        successful_logical_keys = []
-        failed_ids = []
-        failed_logical_keys = []
-        failed_messages = []
-        for group in notification_groups:
-            group_items = [item for item in (group.get("items") or []) if isinstance(item, dict)]
-            group_ids = [
-                _emby_library_notify_item_key(item)
-                for item in group_items
-                if _emby_library_notify_item_key(item)
-            ]
-            group_logical_keys = _emby_library_notify_logical_keys_for_items(group_items)
-            if not group_ids:
-                continue
-            title = _emby_library_notify_group_title(group)
-            content, wx_summary = _format_emby_library_notify_group_message(
-                group,
-                prefix=str(notify_cfg.get("summary_prefix") or "Emby 新入库"),
-                emby_cfg=emby_cfg,
-                notify_cfg=notify_cfg,
-            )
-            ok, send_msg = _app()._wxpusher_send_message(
-                wxpusher_cfg,
-                content,
-                wx_summary,
-                config=cfg,
-                content_type=2,
-            )
-            if ok:
-                successful_ids.extend(group_ids)
-                successful_logical_keys.extend(group_logical_keys)
-                notified_records.insert(0, {
-                    "item_id": ",".join(group_ids[:20]),
-                    "title": title,
-                    "notified_at": _app()._format_scheduler_ts(time.time()),
-                })
-                _app()._append_emby_manage_log([
-                    _app()._emby_manage_log_line(
-                        "INFO",
-                        "library_notify",
-                        "Emby 入库微信通知成功",
-                        title=title,
-                        count=len(group_ids),
-                    )
-                ])
-            else:
-                failed_ids.extend(group_ids)
-                failed_logical_keys.extend(group_logical_keys)
-                group_key = str(group.get("key") or "").strip()
-                if group_key and str(group.get("kind") or "") == "episode_group":
-                    remaining_pending_groups[group_key] = group
-                failed_messages.append(f"{title}: {send_msg}")
-                _app()._append_emby_manage_log([
-                    _app()._emby_manage_log_line(
-                        "ERROR",
-                        "library_notify",
-                        "Emby 入库微信通知失败",
-                        title=title,
-                        count=len(group_ids),
-                        err=send_msg,
-                    )
-                ])
+
+    notified_records = []
+    successful_ids = []
+    successful_logical_keys = []
+    failed_ids = []
+    failed_logical_keys = []
+    failed_messages = []
+    retry_groups_to_store = {}
+    for group in notification_groups:
+        group_items = [item for item in (group.get("items") or []) if isinstance(item, dict)]
+        group_ids = [
+            _emby_library_notify_item_key(item)
+            for item in group_items
+            if _emby_library_notify_item_key(item)
+        ]
+        group_logical_keys = _emby_library_notify_logical_keys_for_items(group_items)
+        if not group_ids:
+            continue
+        title = _emby_library_notify_group_title(group)
+        content, wx_summary = _format_emby_library_notify_group_message(
+            group,
+            prefix=str(notify_cfg.get("summary_prefix") or "Emby 新入库"),
+            emby_cfg=emby_cfg,
+            notify_cfg=notify_cfg,
+        )
+        ok, send_msg = _app()._wxpusher_send_message(
+            wxpusher_cfg,
+            content,
+            wx_summary,
+            config=cfg,
+            content_type=2,
+        )
+        if ok:
+            successful_ids.extend(group_ids)
+            successful_logical_keys.extend(group_logical_keys)
+            notified_records.insert(0, {
+                "item_id": ",".join(group_ids[:20]),
+                "title": title,
+                "notified_at": _app()._format_scheduler_ts(time.time()),
+            })
+            _app()._append_emby_manage_log([
+                _app()._emby_manage_log_line(
+                    "INFO",
+                    "library_notify",
+                    "Emby 入库微信通知成功",
+                    title=title,
+                    count=len(group_ids),
+                )
+            ])
+        else:
+            failed_ids.extend(group_ids)
+            failed_logical_keys.extend(group_logical_keys)
+            group_key = str(group.get("key") or "").strip()
+            if group_key and str(group.get("kind") or "") == "episode_group":
+                retry_count = int(group.get("retry_count") or 0) + 1
+                if retry_count <= 5:
+                    backoff = (60, 300, 900, 1800, 3600)[min(retry_count - 1, 4)]
+                    group["retry_count"] = retry_count
+                    group["next_retry_at"] = time.time() + backoff
+                    retry_groups_to_store[group_key] = group
+            failed_messages.append(f"{title}: {send_msg}")
+            _app()._append_emby_manage_log([
+                _app()._emby_manage_log_line(
+                    "ERROR",
+                    "library_notify",
+                    "Emby 入库微信通知失败",
+                    title=title,
+                    count=len(group_ids),
+                    err=send_msg,
+                )
+            ])
+
+    with _app()._EMBY_LIBRARY_NOTIFY_STATE_LOCK:
+        latest_state = _app()._load_emby_library_notify_state_data()
+        for group_key, group in retry_groups_to_store.items():
+            remaining_pending_groups[group_key] = group
         successful_set = set(successful_ids)
         failed_set = set(failed_ids)
         failed_logical_set = set(failed_logical_keys)
@@ -1209,9 +1267,11 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
         next_seen_set = set()
         next_seen_logical = []
         next_seen_logical_set = set()
+        latest_seen_ids = [str(v or "").strip() for v in latest_state.get("seen_item_ids") or [] if str(v or "").strip()]
+        latest_seen_logical = [str(v or "").strip() for v in latest_state.get("seen_logical_keys") or [] if str(v or "").strip()]
         pending_ids_after = _emby_library_notify_pending_item_ids(remaining_pending_groups)
         pending_logical_after = _emby_library_notify_pending_logical_keys(remaining_pending_groups)
-        for raw_id in successful_ids + recent_ids + seen_ids:
+        for raw_id in successful_ids + recent_ids + seen_ids + latest_seen_ids:
             item_id = str(raw_id or "").strip()
             if (
                 not item_id
@@ -1222,7 +1282,7 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 continue
             next_seen.append(item_id)
             next_seen_set.add(item_id)
-        for raw_key in successful_logical_keys + recent_logical_keys + list(seen_logical_set):
+        for raw_key in successful_logical_keys + recent_logical_keys + seen_logical_keys + latest_seen_logical:
             logical_key = str(raw_key or "").strip()
             if (
                 not logical_key
@@ -1233,14 +1293,14 @@ def _run_emby_library_notify_once(config: dict, trigger: str = "scheduler") -> d
                 continue
             next_seen_logical.append(logical_key)
             next_seen_logical_set.add(logical_key)
-        state_data["initialized"] = True
-        state_data["seen_item_ids"] = next_seen[:3000]
-        state_data["seen_logical_keys"] = next_seen_logical[:3000]
-        state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else str(state_data.get("last_seen_date_created") or "")
-        previous_notified = state_data.get("last_notified_items") if isinstance(state_data.get("last_notified_items"), list) else []
-        state_data["last_notified_items"] = (notified_records + previous_notified)[:50]
-        state_data["pending_episode_groups"] = remaining_pending_groups
-        _app()._save_emby_library_notify_state_data(state_data)
+        latest_state["initialized"] = True
+        latest_state["seen_item_ids"] = next_seen[:3000]
+        latest_state["seen_logical_keys"] = next_seen_logical[:3000]
+        latest_state["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else str(latest_state.get("last_seen_date_created") or "")
+        previous_notified = latest_state.get("last_notified_items") if isinstance(latest_state.get("last_notified_items"), list) else []
+        latest_state["last_notified_items"] = (notified_records + previous_notified)[:50]
+        latest_state["pending_episode_groups"] = remaining_pending_groups
+        _app()._save_emby_library_notify_state_data(latest_state)
 
     item_titles = [_emby_library_notify_group_title(group) for group in notification_groups[:10]]
     if failed_messages and successful_ids:

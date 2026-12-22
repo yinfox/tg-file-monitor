@@ -953,6 +953,7 @@ def _moviepilot_pack_file_selection_worker(
     解析不了的、非视频的、缺集本身一律保持下载。
     """
     label = str(torrent_title or "")[:60]
+    session = None
     try:
         qb, err = _app()._moviepilot_qb_downloader_config(base_url, token, downloader_name)
         if err:
@@ -1046,6 +1047,12 @@ def _moviepilot_pack_file_selection_worker(
         _app()._append_emby_gap_fill_log([
             f"[{_app()._format_scheduler_ts(_app().time.time())}] [WARN] 拆包异常 {label}：{type(exc).__name__}"
         ])
+    finally:
+        if session is not None:
+            try:
+                session.close()
+            except Exception:
+                pass
 
 
 def _moviepilot_maybe_start_pack_file_selection(
@@ -1132,31 +1139,34 @@ def _track_moviepilot_gap_download(
     torrent_title = str(first.get("title") or "").strip()
     if not torrent_title:
         return
-    state = _app()._load_emby_gap_fill_state_data()
-    downloads = state.get("downloads")
-    if not isinstance(downloads, dict):
-        downloads = {}
-    excluded = []
-    existing = downloads.get(_app()._build_emby_gap_key(series_id, season))
-    if isinstance(existing, dict):
-        excluded = [str(token) for token in (existing.get("excluded") or []) if str(token or "").strip()]
-    downloads[_app()._build_emby_gap_key(series_id, season)] = {
-        "series_id": str(series_id or "").strip(),
-        "title": str(title or "").strip(),
-        "season": int(season or 0),
-        "year": str(year or "").strip(),
-        "missing_episode_numbers": _app()._normalize_episode_numbers(missing_episode_numbers or []),
-        "tmdb_id": str(tmdb_id or "").strip(),
-        "original_title": str(original_title or "").strip(),
-        "torrent_title": torrent_title,
-        "enclosure": str(first.get("enclosure") or "").strip(),
-        "excluded": excluded,
-        "added_at": _app().time.time(),
-        "below_since": None,
-        "swap_count": int((existing or {}).get("swap_count") or 0) if isinstance(existing, dict) else 0,
-    }
-    state["downloads"] = downloads
-    _app()._save_emby_gap_fill_state_data(state)
+    gap_key = _app()._build_emby_gap_key(series_id, season)
+
+    def _record_download(state: dict) -> None:
+        downloads = state.get("downloads")
+        if not isinstance(downloads, dict):
+            downloads = {}
+        excluded = []
+        existing = downloads.get(gap_key)
+        if isinstance(existing, dict):
+            excluded = [str(token) for token in (existing.get("excluded") or []) if str(token or "").strip()]
+        downloads[gap_key] = {
+            "series_id": str(series_id or "").strip(),
+            "title": str(title or "").strip(),
+            "season": int(season or 0),
+            "year": str(year or "").strip(),
+            "missing_episode_numbers": _app()._normalize_episode_numbers(missing_episode_numbers or []),
+            "tmdb_id": str(tmdb_id or "").strip(),
+            "original_title": str(original_title or "").strip(),
+            "torrent_title": torrent_title,
+            "enclosure": str(first.get("enclosure") or "").strip(),
+            "excluded": excluded,
+            "added_at": _app().time.time(),
+            "below_since": None,
+            "swap_count": int((existing or {}).get("swap_count") or 0) if isinstance(existing, dict) else 0,
+        }
+        state["downloads"] = downloads
+
+    _app()._update_emby_gap_fill_state_data(_record_download)
 
 
 def _moviepilot_stall_watchdog(drama_cfg: dict) -> None:
@@ -1229,6 +1239,12 @@ def _moviepilot_stall_watchdog(drama_cfg: dict) -> None:
                     active = active_item
                     break
         if active is None:
+            try:
+                added_at = float(entry.get("added_at") or 0)
+            except Exception:
+                added_at = 0.0
+            if added_at > 0 and (now_ts - added_at) < 600:
+                continue
             # 任务已不在下载列表（完成或被手动处理）→ 停止跟踪；若仍缺集，
             # 下一轮查漏会重新发现并走正常补缺流程。
             downloads.pop(key, None)
@@ -1281,14 +1297,25 @@ def _moviepilot_stall_watchdog(drama_cfg: dict) -> None:
         # 删除死种（连已下载的残文件一起），再把旧资源加进排除清单重搜。
         hash_value = str(active.get("hash") or "").strip()
         if hash_value:
+            del_params = {"token": token, "delete_file": "true"}
+            downloader_name = str(gap_cfg.get("moviepilot_downloader") or "").strip()
+            if downloader_name and downloader_name != "__default__":
+                del_params["name"] = downloader_name
             try:
-                _app().requests.delete(
+                del_resp = _app().requests.delete(
                     f"{base_url}/api/v1/download/{hash_value}",
-                    params={"token": token, "delete_file": "true"},
+                    params=del_params,
                     timeout=timeout,
                 )
-            except Exception:
-                pass
+                del_status = int(getattr(del_resp, "status_code", 200) or 200)
+                if del_status >= 400:
+                    _app()._append_emby_gap_fill_log([
+                        f"[{now_str}] [WARN] trigger=stall_watchdog delete_failed title={title_label} season={season_label} http={del_status}"
+                    ])
+            except Exception as del_exc:
+                _app()._append_emby_gap_fill_log([
+                    f"[{now_str}] [WARN] trigger=stall_watchdog delete_error title={title_label} season={season_label} err={type(del_exc).__name__}"
+                ])
         excluded = [str(token) for token in (entry.get("excluded") or []) if str(token or "").strip()]
         for token_value in (torrent_title, str(entry.get("enclosure") or "").strip()):
             if token_value and token_value not in excluded:
@@ -1324,8 +1351,12 @@ def _moviepilot_stall_watchdog(drama_cfg: dict) -> None:
                 f"[{now_str}] [WARN] trigger=stall_watchdog swap_failed title={title_label} season={season_label} err={mp_result.get('message') or '未知错误'}"
             ])
     if changed:
-        state["downloads"] = downloads
-        _app()._save_emby_gap_fill_state_data(state)
+        updated_downloads = dict(downloads)
+
+        def _write_downloads(latest_state: dict) -> None:
+            latest_state["downloads"] = updated_downloads
+
+        _app()._update_emby_gap_fill_state_data(_write_downloads)
 
 
 def _is_moviepilot_tv_type(raw_type: str) -> bool:

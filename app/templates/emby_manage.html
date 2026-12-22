@@ -330,7 +330,7 @@
                             src="{{ url_for('emby_item_primary_image', item_id=row.item_id, tag=row.image_tag or '', h=420) }}"
                             alt="{{ row.label }} 海报"
                             loading="lazy"
-                            onerror="this.remove();">
+                            data-remove-on-error="1">
                         {% endif %}
                         <span class="emby-media-index">{{ loop.index }}</span>
                         <span class="emby-media-count">{{ row.count }}次</span>
@@ -685,7 +685,7 @@
                             </div>
                             <div class="col-md-6">
                                 <label class="form-label small" for="drama_emby_api_key">Emby API Key</label>
-                                <input type="text" class="form-control form-control-sm" id="drama_emby_api_key" name="drama_emby_api_key"
+                                <input type="password" autocomplete="new-password" class="form-control form-control-sm" id="drama_emby_api_key" name="drama_emby_api_key"
                                     value="{{ emby_cfg.get('api_key', '') }}" placeholder="Emby API Key">
                             </div>
                             <div class="col-md-6">
@@ -727,6 +727,7 @@
                                         {% if library_notify_cfg.get('include_cover', True) %}checked{% endif %}>
                                     <label class="form-check-label small" for="drama_emby_library_notify_include_cover">推送封面图</label>
                                 </div>
+                                <div class="form-text text-muted">提示：直连 Emby 封面 URL 会附带 API Key 给 WxPusher，建议仅使用只读权限或反向代理路径。</div>
                             </div>
                             </div>
                             <details class="emby-advanced">
@@ -810,7 +811,7 @@
                                     <div class="col-md-6">
                                         <label class="form-label small" for="wxpusher_app_token">WxPusher AppToken</label>
                                         <input type="password" class="form-control form-control-sm" id="wxpusher_app_token" name="wxpusher_app_token"
-                                            value="{{ wxpusher_cfg.get('app_token', '') }}" autocomplete="off">
+                                            value="{{ wxpusher_cfg.get('app_token', '') }}" autocomplete="new-password">
                                     </div>
                                     <div class="col-md-6">
                                         <label class="form-label small" for="wxpusher_uids">WxPusher UID</label>
@@ -964,7 +965,7 @@
                                 </div>
                                 <div class="col-md-6">
                                     <label class="form-label small" for="drama_danmu_webhook_api_key">Webhook 鉴权 Key（本项目）</label>
-                                    <input type="text" class="form-control form-control-sm" id="drama_danmu_webhook_api_key" name="drama_danmu_webhook_api_key"
+                                    <input type="password" autocomplete="new-password" class="form-control form-control-sm" id="drama_danmu_webhook_api_key" name="drama_danmu_webhook_api_key"
                                         value="{{ danmu_cfg.get('danmu_webhook_api_key', '') }}" placeholder="用于 Emby/Jellyfin 回调鉴权">
                                 </div>
                                 <div class="col-md-6">
@@ -982,7 +983,8 @@
                                     <div class="input-group input-group-sm mb-2">
                                         <span class="input-group-text">Emby</span>
                                         <input type="text" class="form-control" id="danmuWebhookEmbyUrl"
-                                            value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='emby') }}{% if webhook_key %}?api_key={{ webhook_key }}{% endif %}" readonly>
+                                            data-base-url="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='emby') }}"
+                                            value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='emby') }}{% if webhook_key %}?api_key={{ webhook_key|urlencode }}{% endif %}" readonly>
                                         <button type="button" class="btn btn-outline-secondary" data-copy-target="danmuWebhookEmbyUrl">
                                             <i class="bi bi-clipboard me-1"></i>复制
                                         </button>
@@ -990,7 +992,8 @@
                                     <div class="input-group input-group-sm">
                                         <span class="input-group-text">Jellyfin</span>
                                         <input type="text" class="form-control" id="danmuWebhookJellyfinUrl"
-                                            value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='jellyfin') }}{% if webhook_key %}?api_key={{ webhook_key }}{% endif %}" readonly>
+                                            data-base-url="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='jellyfin') }}"
+                                            value="{{ request.url_root.rstrip('/') }}{{ url_for('api_danmu_webhook', source='jellyfin') }}{% if webhook_key %}?api_key={{ webhook_key|urlencode }}{% endif %}" readonly>
                                         <button type="button" class="btn btn-outline-secondary" data-copy-target="danmuWebhookJellyfinUrl">
                                             <i class="bi bi-clipboard me-1"></i>复制
                                         </button>
@@ -1385,6 +1388,11 @@
                             </div>
                             {% endfor %}
                         </div>
+                        <div class="d-flex align-items-center justify-content-between gap-2 mt-2 d-none" id="embyGapMissingPager">
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="embyGapMissingPrev">上一页</button>
+                            <span class="small text-muted" id="embyGapMissingPageInfo">第 1 / 1 页</span>
+                            <button type="button" class="btn btn-outline-secondary btn-sm" id="embyGapMissingNext">下一页</button>
+                        </div>
                     </div>
                     {% endif %}
                 </div>
@@ -1416,7 +1424,7 @@
                                         {% if emby_libraries %}
                                             {% for library in emby_libraries %}
                                             <label class="emby-library-option">
-                                                <input class="form-check-input" type="checkbox" name="role_library_id" value="{{ library['id'] }}">
+                                                <input class="form-check-input" type="checkbox" name="role_library_id" value="{{ library['id'] }}" data-library-name="{{ library['name'] }}">
                                                 <span>
                                                     {{ library['name'] }}
                                                     {% if library['type'] %}<small>· {{ library['type'] }}</small>{% endif %}
@@ -1688,6 +1696,16 @@
                         <i class="bi bi-search me-1" data-emby-scan-icon></i><span data-emby-scan-label>开始筛选</span>
                     </button>
                 </form>
+                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2{% if duplicate_scan_status != 'running' %} d-none{% endif %}" id="embyScanStopForm" data-emby-scan-stop-form data-confirm-text="确认停止当前 Emby 筛选吗？">
+                    <input type="hidden" name="action" value="stop_emby_scan">
+                    <input type="hidden" name="tab" value="low_rating">
+                    {% for library_id in selected_duplicate_library_ids %}<input type="hidden" name="library_id" value="{{ library_id }}">{% endfor %}
+                    <input type="hidden" name="max_rating" value="{{ low_rating_filter.max_rating or 6.0 }}">
+                    {% if low_rating_filter.include_unrated %}<input type="hidden" name="include_unrated" value="on">{% endif %}
+                    <button type="submit" class="btn btn-outline-danger btn-sm">
+                        <i class="bi bi-stop-circle me-1"></i>停止
+                    </button>
+                </form>
             </div>
 
             <div class="emby-scan-status {% if duplicate_scan_status == 'running' %}is-visible is-loading{% elif duplicate_scan_status == 'success' %}is-visible is-success{% elif duplicate_scan_status in ['stopped', 'error'] %}is-visible is-danger{% endif %}" id="embyScanStatus" role="status" aria-live="polite">
@@ -1723,49 +1741,38 @@
                 {% for library_id in selected_duplicate_library_ids %}<input type="hidden" name="library_id" value="{{ library_id }}">{% endfor %}
                 <div class="d-flex flex-wrap align-items-center gap-2 mt-3 mb-2">
                     <div class="form-check mb-0">
-                        <input class="form-check-input" type="checkbox" id="embyLowRatingSelectAll">
-                        <label class="form-check-label small" for="embyLowRatingSelectAll">全选结果</label>
+                        <input class="form-check-input" type="checkbox" id="embyLowRatingSelectAll" {% if not delete_auth_configured %}disabled{% endif %}>
+                        <label class="form-check-label small" for="embyLowRatingSelectAll">全选本页</label>
                     </div>
                     <span class="text-muted small">已选择 <strong id="embyLowRatingSelectedCount">0</strong> 部</span>
+                    <input type="search" class="form-control form-control-sm emby-dup-search" id="embyLowRatingSearch" placeholder="按片名/原名/路径搜索…" aria-label="搜索低评分结果">
+                    <select class="form-select form-select-sm" id="embyLowRatingTypeFilter" aria-label="筛选媒体类型" style="width: auto;">
+                        <option value="">全部类型</option>
+                        <option value="Movie">仅电影</option>
+                        <option value="Series">仅剧集</option>
+                    </select>
                     <button type="submit" class="btn btn-outline-danger btn-sm" id="embyLowRatingBulkDeleteButton" disabled {% if not delete_auth_configured %}title="请先配置 Emby 删除认证"{% endif %}>
                         <i class="bi bi-trash me-1"></i>批量删除所选
                     </button>
                 </div>
             </form>
+            <nav class="emby-poster-pagination d-none" id="embyLowRatingPagination" aria-label="低评分结果分页">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="embyLowRatingPagePrevious">
+                    <i class="bi bi-chevron-left me-1"></i>上一页
+                </button>
+                <div class="emby-poster-pagination-status" aria-live="polite">
+                    <span id="embyLowRatingPageInfo">第 1 / 1 页</span>
+                    <span class="emby-poster-pagination-range" id="embyLowRatingPageRange">每页最多 50 部</span>
+                </div>
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="embyLowRatingPageNext">
+                    下一页<i class="bi bi-chevron-right ms-1"></i>
+                </button>
+            </nav>
             <div class="table-responsive mt-3">
                 <table class="table table-sm align-middle mb-0">
                     <thead><tr><th style="width:2rem;"></th><th>媒体</th><th>类型</th><th>年份</th><th>社区评分</th><th>影评人评分</th><th>路径</th><th class="text-end">操作</th></tr></thead>
-                    <tbody>
-                    {% for item in duplicate_groups %}
-                    <tr data-emby-version-row>
-                        <td><input class="form-check-input" type="checkbox" form="embyLowRatingBulkDeleteForm" name="selected_version" value='{{ {"action": "item", "item_id": item.id, "label": item.name}|tojson }}' data-low-rating-checkbox {% if not delete_auth_configured %}disabled{% endif %}></td>
-                        <td>
-                            <div class="d-flex align-items-center gap-2">
-                                {% if item.image_tag %}<img src="{{ url_for('emby_item_primary_image', item_id=item.id, h=96, tag=item.image_tag) }}" alt="" width="40" height="60" style="object-fit:cover;border-radius:4px;" loading="lazy">{% endif %}
-                                <div><div class="fw-semibold">{{ item.name }}</div>{% if item.original_title and item.original_title != item.name %}<div class="text-muted small">{{ item.original_title }}</div>{% endif %}</div>
-                            </div>
-                        </td>
-                        <td><span class="badge text-bg-light">{{ item.type_label }}</span></td>
-                        <td>{{ item.year or '-' }}</td>
-                        <td>{% if item.rating is none %}<span class="text-muted">未评分</span>{% else %}<strong class="text-danger">{{ '%.1f'|format(item.rating) }}</strong>{% endif %}</td>
-                        <td>{{ item.critic_rating if item.critic_rating is not none else '-' }}</td>
-                        <td><div class="emby-path" title="{{ item.path }}">{{ item.path or '-' }}</div></td>
-                        <td class="text-end">
-                            <form method="post" action="{{ url_for('emby_manage') }}" class="d-inline" data-emby-delete-form data-confirm-text="确认从 Emby 删除“{{ item.name }}”吗？此操作不可撤销，请先确认媒体名称和路径。">
-                                <input type="hidden" name="action" value="delete_emby_item">
-                                <input type="hidden" name="tab" value="low_rating">
-                                <input type="hidden" name="item_id" value="{{ item.id }}">
-                                <input type="hidden" name="item_name" value="{{ item.name }}">
-                                <input type="hidden" name="max_rating" value="{{ low_rating_filter.max_rating or 6.0 }}">
-                                {% if low_rating_filter.include_unrated %}<input type="hidden" name="include_unrated" value="on">{% endif %}
-                                {% for library_id in selected_duplicate_library_ids %}<input type="hidden" name="library_id" value="{{ library_id }}">{% endfor %}
-                                <button type="submit" class="btn btn-outline-danger btn-sm" {% if not delete_auth_configured %}disabled title="请先配置 Emby 删除认证"{% endif %}>
-                                    <i class="bi bi-trash me-1"></i>删除
-                                </button>
-                            </form>
-                        </td>
-                    </tr>
-                    {% endfor %}
+                    <tbody id="embyLowRatingTbody" data-emby-low-rating-lazy="1" data-total-items="{{ duplicate_groups|length }}" data-delete-auth="{{ '1' if delete_auth_configured else '0' }}">
+                        <tr><td colspan="8" class="text-center text-muted py-4"><span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>正在加载筛选结果…</td></tr>
                     </tbody>
                 </table>
             </div>
@@ -1857,8 +1864,7 @@
                         <i class="bi bi-arrow-clockwise me-1" data-emby-scan-icon></i><span data-emby-scan-label>{% if active_tab == 'organize' %}搜索媒体{% else %}重新扫描{% endif %}</span>
                     </button>
                 </form>
-                {% if duplicate_scan_status == 'running' %}
-                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2" data-confirm-text="确认停止当前 Emby 扫描吗？">
+                <form method="post" action="{{ url_for('emby_manage') }}" class="d-flex align-items-start gap-2{% if duplicate_scan_status != 'running' %} d-none{% endif %}" id="embyScanStopForm" data-emby-scan-stop-form data-confirm-text="确认停止当前 Emby 扫描吗？">
                     <input type="hidden" name="action" value="stop_emby_scan">
                     <input type="hidden" name="tab" value="{{ active_tab }}">
                     <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode or '' }}">
@@ -1889,7 +1895,6 @@
                         <i class="bi bi-stop-circle me-1"></i>停止
                     </button>
                 </form>
-                {% endif %}
             </div>
 
             <div class="emby-scan-status {% if duplicate_scan_status == 'running' %}is-visible is-loading{% elif duplicate_scan_status == 'success' %}is-visible is-success{% elif duplicate_scan_status == 'stopped' %}is-visible is-danger{% elif duplicate_scan_status == 'error' %}is-visible is-danger{% endif %}" id="embyScanStatus" role="status" aria-live="polite">
@@ -2086,173 +2091,30 @@
                     </div>
                     <div class="d-flex align-items-center gap-2 flex-wrap">
                         <input type="search" class="form-control form-control-sm emby-dup-search" id="embyDuplicateSearch" placeholder="按片名/剧名快速搜索…" aria-label="搜索结果组">
-                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupExpandAll">全部展开</button>
-                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupCollapseAll">全部收起</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupExpandAll">展开本页</button>
+                        <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupCollapseAll">收起本页</button>
                         <button type="submit" class="btn btn-outline-danger btn-sm" id="embyBulkDeleteButton" disabled>
                             <i class="bi bi-trash me-1"></i>批量删除所选
                         </button>
                     </div>
                 </div>
             </form>
-	            <div class="accordion mt-3" id="embyDuplicateAccordion">
-                {% for group in duplicate_groups %}
-                <div class="accordion-item" data-emby-group-title="{{ (group['title'] or '')|lower }}">
-                    <h2 class="accordion-header" id="dupHeading{{ loop.index }}">
-                        <button class="accordion-button collapsed" type="button" data-bs-toggle="collapse" data-bs-target="#dupCollapse{{ loop.index }}" aria-expanded="false" aria-controls="dupCollapse{{ loop.index }}">
-                            <span class="fw-bold me-2">{{ group['title'] }}</span>
-	                            <span class="text-muted small">
-	                                {{ group['year'] or '年份未知' }} · {{ group['type'] or 'Media' }} ·
-	                                {% if active_tab != 'organize' and (group['type'] or '') == 'Season' %}
-	                                {{ group['item_count'] }} 集 · {{ group['count'] }} 个版本
-	                                {% if group.single_version_episode_numbers %}
-	                                · 未列出 E{{ group.single_version_episode_numbers|join('、E') }}
-	                                {% endif %}
-	                                {% else %}
-	                                {{ group['count'] }} {% if active_tab == 'organize' %}个媒体源{% else %}个版本{% endif %}
-	                                {% endif %}
-                            </span>
-                        </button>
-                    </h2>
-	                    <div id="dupCollapse{{ loop.index }}" class="accordion-collapse collapse" aria-labelledby="dupHeading{{ loop.index }}">
-	                        <div class="accordion-body">
-	                            <div class="d-flex justify-content-between align-items-center gap-2 mb-2 flex-wrap">
-	                                <div class="d-flex gap-2 align-items-center flex-wrap">
-	                                    <span class="small text-muted">
-	                                        当前{% if (group['type'] or '') == 'Season' %}电视剧/季{% else %}媒体{% endif %}：
-	                                    </span>
-	                                    {% if duplicate_source_rules %}
-	                                    {% for rule in duplicate_source_rules %}
-	                                    <button type="button" class="btn btn-outline-primary btn-sm" data-emby-group-source-apply="{{ rule.path }}">
-	                                        勾选 {{ rule.label }}
-	                                    </button>
-	                                    {% endfor %}
-	                                    {% endif %}
-	                                </div>
-	                                <div class="d-flex gap-2">
-	                                    <button type="button" class="btn btn-outline-secondary btn-sm" data-emby-group-clear>
-	                                        清空本组
-	                                    </button>
-	                                    <button type="button" class="btn btn-outline-primary btn-sm" data-emby-group-rule-apply>
-	                                        按上方规则勾选本组
-	                                    </button>
-	                                    <button type="button" class="btn btn-outline-danger btn-sm" data-emby-group-delete>
-	                                        <i class="bi bi-trash me-1"></i>删除本组勾选
-	                                    </button>
-	                                </div>
-	                            </div>
-	                            <div class="table-responsive">
-	                                <table class="table table-sm align-middle mb-0">
-                                    <thead>
-                                        <tr>
-                                            <th class="emby-select-cell"></th>
-                                            <th>媒体</th>
-                                            <th>版本信息</th>
-                                            <th>路径</th>
-                                            <th class="text-end">操作</th>
-                                        </tr>
-                                    </thead>
-                                    <tbody>
-                                        {% for item in group['items'] %}
-                                        {% set sources = item.sources if item.sources else [{'name': '默认版本', 'path': item.path, 'resolution': '', 'video_codec': '', 'audio_codec': '', 'audio_channels': '', 'container': '', 'size': '', 'bitrate': '', 'flags': [], 'is_primary': true}] %}
-                                        {% for source in sources %}
-                                        <tr data-emby-version-row>
-                                            <th class="emby-select-cell">
-                                                {% if source.action == 'item' and source.item_id %}
-                                                <input class="form-check-input" type="checkbox" form="embyBulkDeleteForm" name="selected_version"
-                                                    value='{{ {"action": "item", "item_id": source.item_id, "path": (source.path or item.path or ""), "label": (item.name or group["title"]) ~ " / " ~ (source.name or "版本")}|tojson }}'
-                                                    data-path="{{ source.path or item.path or '' }}"
-	                                                    data-resolution="{{ source.resolution or '' }}"
-	                                                    data-size="{{ source.size or '' }}"
-	                                                    data-size-bytes="{{ source.size_bytes or 0 }}"
-	                                                    data-bitrate="{{ source.bitrate or '' }}"
-	                                                    data-flags="{{ source.flags|join(' ') }}"
-	                                                    data-video-codec="{{ source.video_codec or '' }}"
-	                                                    data-audio-codec="{{ source.audio_codec or '' }}"
-	                                                    data-audio-channels="{{ source.audio_channels or '' }}"
-	                                                    data-container="{{ source.container or '' }}"
-	                                                    data-emby-version-checkbox>
-                                                {% endif %}
-                                            </th>
-                                            <td>
-                                                <div class="fw-semibold">{{ item.name or group['title'] }}</div>
-                                                <div class="text-muted small">
-                                                    {{ source.name or ('版本 ' ~ loop.index) }}{% if source.is_primary %} · 主版本{% endif %} · {{ item.id }}
-                                                </div>
-                                            </td>
-                                            <td>
-                                                <div class="emby-version-specs">
-                                                    {% if source.resolution %}<span class="emby-version-spec">{{ source.resolution }}</span>{% endif %}
-                                                    {% if source.video_codec %}<span class="emby-version-spec">{{ source.video_codec }}</span>{% endif %}
-                                                    {% for flag in source.flags %}
-                                                    <span class="emby-version-spec">{{ flag }}</span>
-                                                    {% endfor %}
-                                                    {% if source.audio_codec %}<span class="emby-version-spec is-soft">{{ source.audio_codec }}{% if source.audio_channels %} {{ source.audio_channels }}{% endif %}</span>{% endif %}
-                                                    {% if source.container %}<span class="emby-version-spec is-soft">{{ source.container }}</span>{% endif %}
-                                                    {% if source.size %}<span class="emby-version-spec is-soft">{{ source.size }}</span>{% endif %}
-                                                    {% if source.bitrate %}<span class="emby-version-spec is-soft">{{ source.bitrate }}</span>{% endif %}
-                                                    {% if not source.resolution and not source.video_codec and not source.audio_codec and not source.size %}
-                                                    <span class="text-muted small">暂无媒体流详情</span>
-                                                    {% endif %}
-                                                </div>
-                                            </td>
-                                            <td>
-                                                <div class="emby-path" title="{{ source.path or item.path }}">{{ source.path or item.path or '-' }}</div>
-                                            </td>
-                                            <td class="text-end">
-                                                {% if item.version_count > 1 %}
-                                                    {% if source.action == 'item' and source.item_id %}
-                                                    <form method="post" action="{{ url_for('emby_manage') }}" class="d-inline" data-emby-delete-form data-confirm-text="确认删除这个拆分版本对应的 Emby 条目吗？请先核对该版本路径。">
-                                                        <input type="hidden" name="action" value="delete_emby_item">
-                                                        <input type="hidden" name="tab" value="{{ active_tab }}">
-                                                        <input type="hidden" name="item_id" value="{{ source.item_id }}">
-                                                        <input type="hidden" name="item_name" value="{{ item.name or group['title'] }}">
-                                                        {% for library_id in selected_duplicate_library_ids %}
-                                                        <input type="hidden" name="library_id" value="{{ library_id }}">
-                                                        {% endfor %}
-                                                        <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode }}">
-                                                        <input type="hidden" name="duplicate_year" value="{{ duplicate_year_filter.year }}">
-                                                        <input type="hidden" name="duplicate_year_from" value="{{ duplicate_year_filter.year_from }}">
-                                                        <input type="hidden" name="duplicate_year_to" value="{{ duplicate_year_filter.year_to }}">
-                                                        <input type="hidden" name="duplicate_exclude_years" value="{{ duplicate_year_filter.exclude_years_text }}">
-                                                        <button type="submit" class="btn btn-outline-danger btn-sm">
-                                                            <i class="bi bi-trash me-1"></i>删除此版本
-                                                        </button>
-                                                    </form>
-                                                    {% else %}
-                                                    <button type="button" class="btn btn-outline-secondary btn-sm" disabled title="这个版本缺少 MediaSource ID，无法安全定位删除。">
-                                                        <i class="bi bi-shield-lock me-1"></i>无法定位
-                                                    </button>
-                                                    {% endif %}
-                                                {% else %}
-                                                <form method="post" action="{{ url_for('emby_manage') }}" class="d-inline" data-emby-delete-form data-confirm-text="确认从 Emby 删除这个媒体条目吗？请先确认路径无误。">
-                                                    <input type="hidden" name="action" value="delete_emby_item">
-                                                    <input type="hidden" name="tab" value="{{ active_tab }}">
-                                                    <input type="hidden" name="item_id" value="{{ item.id }}">
-                                                    <input type="hidden" name="item_name" value="{{ item.name or group['title'] }}">
-                                                    {% for library_id in selected_duplicate_library_ids %}
-                                                    <input type="hidden" name="library_id" value="{{ library_id }}">
-                                                    {% endfor %}
-                                                    <input type="hidden" name="duplicate_year_mode" value="{{ duplicate_year_filter.mode }}">
-                                                    <input type="hidden" name="duplicate_year" value="{{ duplicate_year_filter.year }}">
-                                                    <input type="hidden" name="duplicate_year_from" value="{{ duplicate_year_filter.year_from }}">
-                                                    <input type="hidden" name="duplicate_year_to" value="{{ duplicate_year_filter.year_to }}">
-                                                    <input type="hidden" name="duplicate_exclude_years" value="{{ duplicate_year_filter.exclude_years_text }}">
-                                                    <button type="submit" class="btn btn-outline-danger btn-sm">
-                                                        <i class="bi bi-trash me-1"></i>删除
-                                                    </button>
-                                                </form>
-                                                {% endif %}
-                                            </td>
-                                        </tr>
-                                        {% endfor %}
-                                        {% endfor %}
-                                    </tbody>
-                                </table>
-                            </div>
-                        </div>
-                    </div>
+            <nav class="emby-poster-pagination d-none" id="embyDupPagination" aria-label="媒体去重结果分页">
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupPagePrevious">
+                    <i class="bi bi-chevron-left me-1"></i>上一页
+                </button>
+                <div class="emby-poster-pagination-status" aria-live="polite">
+                    <span id="embyDupPageInfo">第 1 / 1 页</span>
+                    <span class="emby-poster-pagination-range" id="embyDupPageRange">每页最多 30 组</span>
                 </div>
-                {% endfor %}
+                <button type="button" class="btn btn-outline-secondary btn-sm" id="embyDupPageNext">
+                    下一页<i class="bi bi-chevron-right ms-1"></i>
+                </button>
+            </nav>
+            <div class="accordion mt-3" id="embyDuplicateAccordion" data-emby-dup-lazy="1" data-total-groups="{{ duplicate_groups|length }}">
+                <div class="text-center text-muted py-4" data-emby-dup-loading>
+                    <span class="spinner-border spinner-border-sm me-2" role="status" aria-hidden="true"></span>正在加载分组列表…
+                </div>
             </div>
             {% elif scan_duplicates and duplicate_scan_status == 'running' %}
             <div class="text-center text-muted py-5">
@@ -2277,6 +2139,9 @@
 {% endblock %}
 
 {% block scripts %}
+{% set _dup_state = duplicate_scan_state if duplicate_scan_state is defined and duplicate_scan_state else {} %}
+{% set _dup_groups_count = (duplicate_groups|length) if (duplicate_groups is defined and duplicate_groups) else 0 %}
+{% set _dup_source_rules = duplicate_source_rules if duplicate_source_rules is defined and duplicate_source_rules else [] %}
 <script id="embyManageBootData" type="application/json">
 {{ {
   "initialRunning": (scheduler_state.get('running', False) if active_tab == 'gap_fill' else False),
@@ -2286,7 +2151,19 @@
   "roleLocalizationTestAiUrl": url_for('api_test_emby_role_localization_ai'),
   "testConnectionUrl": url_for('api_emby_test_connection'),
   "activeTab": active_tab,
-  "duplicateScanState": duplicate_scan_state or {},
+  "duplicateScanState": {
+    "status": _dup_state.get('status', 'idle'),
+    "message": _dup_state.get('message', ''),
+    "updated_at": _dup_state.get('updated_at', 0),
+    "scanned_count": _dup_state.get('scanned_count', 0),
+    "group_count": _dup_groups_count,
+  },
+  "duplicateGroupsUrl": url_for('api_emby_duplicate_scan_groups'),
+  "duplicateGroupDetailUrl": url_for('api_emby_duplicate_scan_group_detail'),
+  "duplicateRuleMatchUrl": url_for('api_emby_duplicate_scan_match'),
+  "lowRatingItemsUrl": url_for('api_emby_low_rating_items'),
+  "deleteAuthConfigured": (delete_auth_configured if delete_auth_configured is defined else False),
+  "duplicateSourceRules": _dup_source_rules,
   "embyManageUrl": url_for('emby_manage'),
   "embyScanStatusUrl": url_for('emby_scan_status'),
   "duplicateScanStatusUrl": duplicate_scan_status_url or '',
