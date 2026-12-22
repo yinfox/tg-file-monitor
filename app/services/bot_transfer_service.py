@@ -506,14 +506,14 @@ def _schedule_guangya_transfer_recheck(client_guangya, config: dict, link: str,
 
 
 def _get_115_share_snap_max_attempts(config: dict) -> int:
-    """分享列表读取的最大尝试次数（含首次），超时/连接抖动才重试，默认 2（重试 1 次）。"""
+    """分享列表读取的最大尝试次数（含首次），超时/连接抖动才重试，默认 3（重试 2 次）。"""
     try:
         value = int((config or {}).get("115_share_snap_max_attempts") or 0)
     except Exception:
         value = 0
     if value > 0:
         return max(1, min(4, value))
-    return 2
+    return 3
 
 
 def _get_share_folder_clean_config(config: dict) -> dict:

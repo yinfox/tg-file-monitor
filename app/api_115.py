@@ -35,8 +35,8 @@ _P115_OPERATION_LOCK_FILE = os.environ.get("P115_OPERATION_LOCK_FILE", "/tmp/tg-
 _P115_OPERATION_LOCK_WAIT_SECONDS = max(1, int(os.environ.get("P115_OPERATION_LOCK_WAIT_SECONDS", "120") or "120"))
 _P115_API_CALL_TIMEOUT_SECONDS = max(5, int(os.environ.get("P115_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
 _P115_SHARE_API_CALL_TIMEOUT_SECONDS = max(10, int(os.environ.get("P115_SHARE_API_CALL_TIMEOUT_SECONDS", "30") or "30"))
-_P115_SHARE_SNAP_MAX_ATTEMPTS = max(1, min(4, int(os.environ.get("P115_SHARE_SNAP_MAX_ATTEMPTS", "2") or "2")))
-_P115_SHARE_SNAP_RETRY_DELAY_SECONDS = max(0.0, float(os.environ.get("P115_SHARE_SNAP_RETRY_DELAY_SECONDS", "5") or "5"))
+_P115_SHARE_SNAP_MAX_ATTEMPTS = max(1, min(4, int(os.environ.get("P115_SHARE_SNAP_MAX_ATTEMPTS", "3") or "3")))
+_P115_SHARE_SNAP_RETRY_DELAY_SECONDS = max(0.0, float(os.environ.get("P115_SHARE_SNAP_RETRY_DELAY_SECONDS", "2") or "2"))
 _P115_SHARE_USE_OPERATION_LOCK = os.environ.get("P115_SHARE_USE_OPERATION_LOCK", "").lower() in ("1", "true", "yes", "on")
 _P115_UPLOAD_INIT_RESTRICTED = "UPLOAD_INIT_RESTRICTED"
 _P115_DEFAULT_APP_VERSION = "36.2.28"
@@ -1714,16 +1714,19 @@ class Client115:
     def _share_snap_with_retry(self, snap_payload: dict, api_timeout_seconds: int,
                                max_attempts: int = None):
         """读取分享列表；超时/连接抖动按次数自动重试（指数间隔），重试耗尽后
-        抛出带 attempts 的 P115ShareSnapReadTimeout（超时类）或原异常。"""
+        抛出带 attempts 的 P115ShareSnapReadTimeout（超时类）或原异常。
+        开启重试时单次读取超时收紧到最多 15s，避免单次跨境丢包干等 30s。"""
         attempts_budget = self._coerce_share_snap_max_attempts(max_attempts)
+        # 仅在默认 30s 超时且开启重试时收紧为 15s 快速切换重试；显式自定义超时完整透传
+        per_attempt_timeout = 15 if (attempts_budget > 1 and int(api_timeout_seconds or 0) == 30) else api_timeout_seconds
         attempt = 0
         while True:
             attempt += 1
             try:
                 share_snap = getattr(self.p115_client, "share_snap", None) if self.p115_client else None
                 if callable(share_snap):
-                    return self._call_share_api("share_snap", share_snap, snap_payload, api_timeout_seconds)
-                return self._call_share_api_direct("share_snap", snap_payload, api_timeout_seconds)
+                    return self._call_share_api("share_snap", share_snap, snap_payload, per_attempt_timeout)
+                return self._call_share_api_direct("share_snap", snap_payload, per_attempt_timeout)
             except Exception as e:
                 if attempt >= attempts_budget or not _p115_looks_like_transient_network(e):
                     if _p115_looks_like_timeout(e) and attempts_budget > 1:
@@ -1815,7 +1818,12 @@ class Client115:
         started = time.monotonic()
         try:
             def _invoke():
-                return method(payload, timeout=api_timeout)
+                try:
+                    return method(payload, timeout=api_timeout, retries=False)
+                except TypeError as exc:
+                    if "retries" not in str(exc):
+                        raise
+                    return method(payload, timeout=api_timeout)
 
             try:
                 if _P115_SHARE_USE_OPERATION_LOCK:

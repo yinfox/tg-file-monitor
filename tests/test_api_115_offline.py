@@ -978,3 +978,25 @@ class TestApi115ShareHardening(unittest.TestCase):
         self.assertFalse(res["success"])
         self.assertEqual(res["error"], "SHARE_SNAP_FAILED")
         self.assertIn("重复", res["message"])
+
+
+    def test_share_snap_disables_internal_urllib3_retries_and_caps_timeout(self):
+        captured = []
+
+        class RecordingFake:
+            def share_snap(self, payload, timeout=None, retries=None):
+                captured.append((timeout, retries))
+                return {"state": True, "data": {"count": 1, "list": [{"file_id": "1", "file_name": "a.mp4"}]}}
+
+            def share_receive(self, payload, timeout=None, retries=None):
+                captured.append(("recv", timeout, retries))
+                return {"state": True}
+
+        client = self._make_client(RecordingFake())
+        res = client.receive_share_link(
+            "https://115cdn.com/s/sw3noretry?password=abcd",
+            api_timeout_seconds=30,
+        )
+        self.assertTrue(res["success"])
+        self.assertEqual(captured[0], (15, False))
+        self.assertEqual(captured[1], ("recv", 30, False))
