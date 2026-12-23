@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.85",
+    "date": "2026-12-23",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.85",
+    "changes": [
+      "优化自助观影链路提示、静态资源缓存与公共域名根路径跳转并完善文档"
+    ]
+  },
+  {
     "version": "0.13.83",
     "date": "2026-12-23",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.83",
