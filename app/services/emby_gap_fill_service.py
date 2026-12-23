@@ -1363,7 +1363,7 @@ def _detect_series_missing_seasons(
         if not has_missing_markers:
             series_filter_ignored = False
             verify_items, verify_err = app_mod._emby_fetch_episode_items(
-                base_url=base_url, api_key=api_key, user_id=user_id, series_id=sid, is_missing=False
+                base_url=base_url, api_key=api_key, user_id="" if emby_path_prefixes else user_id, series_id=sid, is_missing=False
             )
             verify_items = app_mod._emby_filter_items_by_path_prefixes(verify_items, emby_path_prefixes)
             if not verify_err:

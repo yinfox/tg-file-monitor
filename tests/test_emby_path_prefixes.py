@@ -105,3 +105,59 @@ def test_app_level_filter_helpers():
     assert kept[0]["Path"].endswith("a.mkv")
     # 未配置白名单时原样返回
     assert len(_emby_filter_items_by_path_prefixes(items, [])) == 3
+
+
+def test_path_prefixes_omit_user_id_to_avoid_emby_multiversion_collapse():
+    """启用路径白名单时，查 Emby 清单与分集不得带 UserId，防止 Emby 折叠 115+光鸭多版本导致 115 副本丢失。"""
+    calls = []
+
+    def fake_request_json(base_url, api_key, path, params=None, timeout=15):
+        calls.append((path, dict(params or {})))
+        if path.endswith("/Items"):
+            return True, {"Items": [{"Id": "s1", "Type": "Series", "Name": "艾米丽在巴黎", "ProviderIds": {"Tmdb": "82596"}}]}, ""
+        if path == "/Shows/s1/Episodes":
+            # 模拟 Emby：若带 UserId 则只返回光鸭主版本；不带 UserId 才返回双盘全部条目
+            if (params or {}).get("UserId"):
+                return True, {"Items": [
+                    {"ParentIndexNumber": 3, "IndexNumber": 1, "Path": "/media/光鸭/S03E01.strm",
+                     "MediaSources": [{"Path": "/CloudNAS/光鸭云盘/S03E01.mkv"}]},
+                ]}, ""
+            return True, {"Items": [
+                {"ParentIndexNumber": 3, "IndexNumber": 1, "Path": "/media/光鸭/S03E01.strm",
+                 "MediaSources": [{"Path": "/CloudNAS/光鸭云盘/S03E01.mkv"}]},
+                {"ParentIndexNumber": 3, "IndexNumber": 1, "Path": "/media/电视剧/S03E01.strm",
+                 "MediaSources": [{"Path": "/CloudNAS/115open/S03E01.mkv"}]},
+            ]}, ""
+        return True, {"Items": []}, ""
+
+    item = {"media_type": "tv", "tmdb_id": 82596, "season": 3, "title": "艾米丽在巴黎", "total_episode": 1}
+    st = drama_subscriptions.emby_library_status(
+        fake_request_json, "http://emby", "k", "uid-1", item, path_prefixes=["/CloudNAS/115open/"]
+    )
+    assert st["state"] == "complete"
+    assert st["count"] == 1
+    assert calls[0][0] == "/Items"
+    ep_calls = [c for c in calls if c[0] == "/Shows/s1/Episodes"]
+    assert ep_calls and "UserId" not in ep_calls[0][1]
+
+
+def test_sync_emby_inventory_and_episodes_omit_user_id_with_path_prefixes():
+    """追剧日历 MP 同步在启用 path_prefixes 时应查全局 /Items 且分集不传 UserId。"""
+    import scripts.update_drama_calendar_env as drama_env
+    from unittest import mock
+
+    seen = []
+
+    def fake_items(base, key, path, params):
+        seen.append((path, dict(params)))
+        if path == "/Items":
+            return [{"Id": "s1", "Type": "Series", "Name": "艾米丽在巴黎", "ProviderIds": {"Tmdb": "82596"}}]
+        return []
+
+    with mock.patch.object(drama_env, "_sync_emby_items", side_effect=fake_items):
+        uid, inv = drama_env._sync_emby_inventory(
+            "http://emby", "k", "60b421357d4d40e59bd2474da8945334", "", include_all_versions=True
+        )
+    assert uid == "60b421357d4d40e59bd2474da8945334"
+    assert len(inv) == 1
+    assert seen[0][0] == "/Items"

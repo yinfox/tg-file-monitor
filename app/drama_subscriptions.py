@@ -234,13 +234,14 @@ def emby_library_status(request_json, base_url, api_key, user_id, item, path_pre
     emby_type = 'Movie' if kind == 'movie' else 'Series'
     try:
         alias_norms = [_norm(a) for a in (item.get('aliases') or []) if _norm(a)]
+        items_endpoint = '/Items' if (path_prefixes or not user_id) else f'/Users/{user_id}/Items'
         if identity:
-            candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
+            candidates = _emby_fetch_all(request_json, base_url, api_key, items_endpoint, {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
                 'AnyProviderIdEquals': f'tmdb.{identity}', 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources',
             })
         else:
-            candidates = _emby_fetch_all(request_json, base_url, api_key, f'/Users/{user_id}/Items' if user_id else '/Items', {
+            candidates = _emby_fetch_all(request_json, base_url, api_key, items_endpoint, {
                 'Recursive': 'true', 'IncludeItemTypes': emby_type,
                 'SearchTerm': title, 'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing,DateCreated,Path,MediaSources',
             })
@@ -289,8 +290,9 @@ def _build_tv_status(request_json, base_url, api_key, user_id, item, kind, match
     filtered_by_path = 0
     whole_series = not season
     for series in matches:
+        # 启用路径白名单时不传 UserId，避免 Emby 按用户视图折叠多网盘合并版本隐藏白名单分集
         params = {
-            **({'UserId': user_id} if user_id else {}),
+            **({'UserId': user_id} if (user_id and not path_prefixes) else {}),
             'Fields': 'ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path,MediaSources',
         }
         if not whole_series:
@@ -389,11 +391,13 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
                     # 解析失败也打标记，避免前端每次刷新都触发重查死循环
                     item['_series_total_missing'] = True
     indexes = {}
+    # 启用路径白名单时改查全局 /Items（不带 /Users/{user_id}），避免 Emby 折叠多网盘合并版本。
+    items_path = '/Items' if (path_prefixes or not user_id) else f'/Users/{user_id}/Items'
     # 剧集库规模可控，全量清单一次拉取本地匹配。
     if any(i.get('media_type') == 'tv' for i in todo):
         try:
             entries = _emby_fetch_all(request_json, base_url, api_key,
-                f'/Users/{user_id}/Items' if user_id else '/Items',
+                items_path,
                 {'Recursive': 'true', 'IncludeItemTypes': 'Series',
                  'Fields': 'ProviderIds,OriginalTitle,LocationType,IsMissing'}, timeout=20)
             indexes['tv'] = [e for e in entries if isinstance(e, dict)]
@@ -404,7 +408,6 @@ def emby_library_status_bulk(request_json, base_url, api_key, user_id, items, se
     # 电影库几万部：整批（如海报墙全量 50+ 条）走大页全量扫一次（Limit=500、上限 400 页=20 万条）
     # 本地匹配；少量条目（如增量失效只重查一两部）直接逐条定向查，不为一部片扫全库；
     # 扫失败也退回逐条定向兜底：有 TMDB ID 走 AnyProviderIdEquals 精确命中，否则 SearchTerm 标题召回后本地归一化过滤。
-    items_path = f'/Users/{user_id}/Items' if user_id else '/Items'
     movie_todo = [i for i in todo if i.get('media_type') == 'movie']
     if movie_todo:
         if len(movie_todo) <= 3:

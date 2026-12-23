@@ -1098,7 +1098,7 @@ def _sync_emby_items(base: str, key: str, path: str, params: dict) -> list:
     raise ValueError("Emby 分页超过限制")
 
 
-def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str):
+def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str, *, include_all_versions: bool = False):
     if not base or not key:
         raise ValueError("Emby 未配置，已阻止自动新增订阅")
     if not re.fullmatch(r"[0-9a-fA-F-]{32,36}", user):
@@ -1111,11 +1111,14 @@ def _sync_emby_inventory(base: str, key: str, user: str, library_ids: str):
         user = str(matches[0]["Id"])
     series, seen = [], set()
     parents = list(dict.fromkeys(value for value in re.split(r"[,;\s]+", library_ids.strip()) if value))
+    # 启用路径白名单时改查全局 /Items（不带 /Users/{user}），避免 Emby 按用户视图折叠
+    # 同影片/同剧多网盘合并版本时只返回非白名单主版本、隐藏白名单网盘（如 115）副本。
+    items_endpoint = "/Items" if include_all_versions else f"/Users/{user}/Items"
     for parent in parents or [""]:
         params = {"Recursive": "true", "IncludeItemTypes": "Series,Movie", "Fields": "ProviderIds,ProductionYear,Path,MediaSources"}
         if parent:
             params["ParentId"] = parent
-        for item in _sync_emby_items(base, key, f"/Users/{user}/Items", params):
+        for item in _sync_emby_items(base, key, items_endpoint, params):
             if str(item["Id"]) not in seen:
                 seen.add(str(item["Id"]))
                 series.append(item)
@@ -1284,7 +1287,12 @@ def _sync_moviepilot_all_seasons(
             movie_history_items = len(movie_history)
         except (ValueError, TypeError, requests.RequestException) as exc:
             movie_history_error = str(exc) or type(exc).__name__
-        user, inventory = _sync_emby_inventory(base, emby_api_key, str(emby_user_id or "").strip(), emby_library_ids)
+        if path_prefixes:
+            user, inventory = _sync_emby_inventory(
+                base, emby_api_key, str(emby_user_id or "").strip(), emby_library_ids, include_all_versions=True
+            )
+        else:
+            user, inventory = _sync_emby_inventory(base, emby_api_key, str(emby_user_id or "").strip(), emby_library_ids)
         if not inventory:
             # An empty (or mis-scoped) Emby inventory would mark every title as
             # missing and re-create every subscription; refuse to act instead.
@@ -1507,9 +1515,13 @@ def _sync_moviepilot_all_seasons(
         movie_matches = matches
         if media_type == "电视剧":
             for item in matches:
-                episodes = _sync_emby_items(base, emby_api_key, f"/Shows/{item['Id']}/Episodes", {
-                    "UserId": user, "Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path,MediaSources",
-                })
+                ep_params = {"Fields": "ParentIndexNumber,IndexNumber,IndexNumberEnd,LocationType,IsMissing,Path,MediaSources"}
+                # 启用路径白名单时不传 UserId：Emby 在带 UserId 查询分集时会按用户视图
+                # 折叠多网盘合并版本（只返回非白名单主版本，且不展开其它网盘 MediaSources），
+                # 会把白名单网盘里早已全齐的剧集误判为缺集并触发 history_reopen 反复重开订阅。
+                if not path_prefixes and user:
+                    ep_params["UserId"] = user
+                episodes = _sync_emby_items(base, emby_api_key, f"/Shows/{item['Id']}/Episodes", ep_params)
                 if path_prefixes:
                     # 入库比对路径白名单：Emby 合并多网盘（115/光鸭等）同一部剧时，
                     # 只统计白名单前缀下的集数，其它盘的文件不算已入库。

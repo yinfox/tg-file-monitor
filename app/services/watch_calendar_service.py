@@ -318,7 +318,7 @@ def _watch_calendar_emby_episode_map(config: dict, subscriptions: list) -> dict:
         series_id = str(series.get("Id") or "").strip()
         if not series_id:
             return {}
-        episodes, _ = _app()._emby_fetch_episode_items(base_url, api_key, user_id, series_id)
+        episodes, _ = _app()._emby_fetch_episode_items(base_url, api_key, "" if path_prefixes else user_id, series_id)
         episodes = _app()._emby_filter_items_by_path_prefixes(episodes, path_prefixes)
         tmdb_id = _app().drama_subscriptions._entry_tmdb_id(series)
         title_norm = _app()._normalize_title_for_match(series.get("Name") or "")

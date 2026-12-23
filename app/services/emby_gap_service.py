@@ -1361,10 +1361,12 @@ def _emby_fetch_episode_items(
     sid = str(series_id or "").strip()
     if not sid:
         return [], "缺少 series_id"
+    uid = str(user_id or "").strip()
     params_base = {
-        "UserId": str(user_id or "").strip(),
         "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,Path,MediaSources",
     }
+    if uid:
+        params_base["UserId"] = uid
     if is_missing is True:
         params_base["IsMissing"] = "true"
     elif is_missing is False:

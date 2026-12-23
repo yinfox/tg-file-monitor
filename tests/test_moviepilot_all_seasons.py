@@ -34,7 +34,7 @@ class AllSeasonsSyncTests(unittest.TestCase):
             return response(getattr(self, "movie_history", []))
         if "api.themoviedb.org" in url:
             return response({"id": 283297, "seasons": self.seasons, "status": "Returning Series"})
-        if "/Users/" in url:
+        if "/Users/" in url or url.endswith("/Items"):
             return response({"Items": self.series, "TotalRecordCount": len(self.series)})
         if "/Shows/" in url:
             items = self.episodes[url.split("/")[-2]]
@@ -438,7 +438,7 @@ class MovieHistoryGuardTests(unittest.TestCase):
             return response([])
         if url.endswith("/subscribe/history/电影"):
             return response(self.movie_history)
-        if "/Users/" in url:
+        if "/Users/" in url or url.endswith("/Items"):
             return response({"Items": self.series, "TotalRecordCount": len(self.series)})
         self.fail(url)
 
