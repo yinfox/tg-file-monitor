@@ -51,7 +51,7 @@ except ImportError:
     import drama_env_utils as _drama_env_utils
 DEFAULT_TMDB_CACHE_FILE = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "config", "tmdb_tv_status_cache.json")
 SHORT_DRAMA_ONLINE_MAX_WORKERS = max(1, min(4, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_WORKERS", "1") or 1)))
-SHORT_DRAMA_ONLINE_MAX_TITLES = max(0, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_TITLES", "80") or 80))
+SHORT_DRAMA_ONLINE_MAX_TITLES = max(0, int(os.environ.get("DRAMA_SHORT_VERIFY_MAX_TITLES", "200") or 200))
 SHORT_DRAMA_MAX_DURATION_MINUTES = 20
 LONG_DRAMA_MIN_DURATION_MINUTES = 25
 FINISH_KEYWORDS = ("完结", "收官", "大结局")
@@ -83,19 +83,42 @@ SHORT_DRAMA_SECTION_KEYWORDS = (
     "短剧",
     "微短剧",
     "短剧场",
+    "微短剧场",
     "小程序剧",
     "竖屏剧",
+    "横屏短剧",
+    "短剧集",
+    "迷你短剧",
+    "爽剧",
     "微剧",
 )
 SHORT_DRAMA_ONLINE_MARKERS = (
     "短剧",
     "微短剧",
+    "微短剧场",
     "短片",
     "短剧版",
+    "短剧集",
+    "横屏短剧",
+    "迷你短剧",
     "竖屏剧",
     "小程序剧",
+    "爽剧",
     "微剧",
 )
+SHORT_DRAMA_INTRO_MARKERS = (
+    "短剧",
+    "微短剧",
+    "微短剧场",
+    "竖屏剧",
+    "竖屏",
+    "横屏短剧",
+    "小程序剧",
+    "短剧集",
+    "迷你短剧",
+    "爽剧",
+)
+_CN_ORIGIN_COUNTRIES = {"CN", "TW", "HK", "MO"}
 SECTION_HEADER_RE = re.compile(r"(【[^】]{2,80}】)")
 _TMDB_CACHE_LOCK = threading.Lock()
 _TMDB_PROXY_URL = (os.environ.get("DRAMA_TMDB_PROXY_URL") or os.environ.get("TMDB_PROXY_URL") or "").strip()
@@ -315,7 +338,8 @@ def _tmdb_enrich_fields(tmdb_id: int, media_type: str, api_key: str, language: s
             "last_air_date": "",
             "air_status": air_status,
         }
-    return {
+    is_short, short_reason = _classify_tmdb_tv_short_drama(detail, category="tv")
+    out = {
         "region": _mp_ranking_region(detail.get("origin_country")),
         "first_air_date": str(detail.get("first_air_date") or "").strip(),
         "last_air_date": str(detail.get("last_air_date") or "").strip(),
@@ -327,6 +351,9 @@ def _tmdb_enrich_fields(tmdb_id: int, media_type: str, api_key: str, language: s
             "last_air_date": detail.get("last_air_date"),
         }),
     }
+    if is_short is True and short_reason:
+        out["short_drama_reason"] = short_reason
+    return out
 
 
 def _mp_ranking_undecided_titles(
@@ -3887,11 +3914,69 @@ def _classify_douban_subject_short_drama(subject: dict, query_title: str = "") -
         if duration_minutes >= LONG_DRAMA_MIN_DURATION_MINUTES:
             return False, f"豆瓣单集片长 {duration_minutes} 分钟"
 
-    intro_marker = next((kw for kw in ("短剧", "微短剧", "竖屏") if kw and kw in intro), "")
+    intro_marker = next((kw for kw in SHORT_DRAMA_INTRO_MARKERS if kw and kw in intro), "")
     if intro_marker:
         return True, f"豆瓣简介命中短剧标记: {intro_marker}"
 
     return None, "豆瓣信息不足"
+
+
+def _classify_tmdb_tv_short_drama(detail: dict, *, category: str = "tv") -> Tuple[Optional[bool], str]:
+    """根据 TMDB TV detail 判定是否为华语短剧（避免误杀日漫/欧美情景喜剧）。"""
+    if not isinstance(detail, dict):
+        return None, "TMDB详情为空"
+    if str(category or "").strip().lower() in ("movie", "animation", "variety"):
+        return False, f"分类 {category} 跳过短剧判定"
+
+    genre_ids = set()
+    for g in (detail.get("genres") or []):
+        if isinstance(g, dict):
+            try:
+                genre_ids.add(int(g.get("id")))
+            except Exception:
+                continue
+    if 16 in genre_ids or 10764 in genre_ids or 10767 in genre_ids:
+        return False, "TMDB 流派为动画/综艺"
+
+    overview = str(detail.get("overview") or "")
+    marker = next((kw for kw in SHORT_DRAMA_INTRO_MARKERS if kw and kw in overview), "")
+    if marker:
+        return True, f"TMDB 简介命中短剧标记: {marker}"
+
+    runtimes: List[int] = []
+    for raw_rt in (detail.get("episode_run_time") or []):
+        try:
+            rt = int(raw_rt)
+            if rt > 0:
+                runtimes.append(rt)
+        except Exception:
+            continue
+    if not runtimes:
+        for ep_key in ("last_episode_to_air", "next_episode_to_air"):
+            ep_obj = detail.get(ep_key)
+            if isinstance(ep_obj, dict):
+                try:
+                    rt = int(ep_obj.get("runtime") or 0)
+                    if rt > 0:
+                        runtimes.append(rt)
+                except Exception:
+                    continue
+
+    origin_countries = {
+        str(c or "").strip().upper()
+        for c in (detail.get("origin_country") or [])
+        if str(c or "").strip()
+    }
+    if runtimes:
+        typical_rt = sorted(runtimes)[len(runtimes) // 2]
+        if typical_rt <= SHORT_DRAMA_MAX_DURATION_MINUTES:
+            if not origin_countries or (origin_countries & _CN_ORIGIN_COUNTRIES):
+                return True, f"TMDB 单集片长 {typical_rt} 分钟（华语短剧阈值<={SHORT_DRAMA_MAX_DURATION_MINUTES}）"
+            return False, f"TMDB 非华语剧集单集片长 {typical_rt} 分钟"
+        if typical_rt >= LONG_DRAMA_MIN_DURATION_MINUTES:
+            return False, f"TMDB 单集片长 {typical_rt} 分钟"
+
+    return None, "TMDB 短剧信息不足"
 
 
 def _fetch_douban_tv_detail(subject_id: str, timeout: int = 8) -> dict:
@@ -5509,6 +5594,24 @@ def _update_drama_library_from_sources(
             except Exception:
                 pass
 
+    # TMDB 短剧剔除：对非手动、非电影/动漫/综艺且被 TMDB 时长/简介判定为短剧的条目直接踢出名单
+    _sd_removed: List[str] = []
+    _sd_kept: List[Dict[str, Any]] = []
+    for _item in (data.get("items") or []):
+        if not isinstance(_item, dict):
+            continue
+        _reason = str(_item.get("short_drama_reason") or "").strip()
+        _srcs = [str(s or "").strip() for s in (_item.get("sources") or []) if str(s or "").strip()]
+        _cat = str(_item.get("category") or "tv").strip().lower()
+        if _reason and "manual" not in _srcs and _cat == "tv":
+            _sd_removed.append(f"{_item.get('title')}（{_reason}）")
+            continue
+        _sd_kept.append(_item)
+    if _sd_removed:
+        data["items"] = _sd_kept
+        summary.setdefault("removed_short_drama", []).extend(_sd_removed)
+        print(f"[INFO] TMDB 短剧剔除: {len(_sd_removed)} 条 — {', '.join(_sd_removed[:10])}")
+
     if not dry_run:
         drama_library.save_library(data, library_path)
     summary["total"] = len(data.get("items") or [])
@@ -6468,10 +6571,17 @@ def main() -> int:
         short_drama_online_confirmed: List[Tuple[str, str]] = []
         final_online_removed_short_drama: List[Tuple[str, str]] = []
         final_online_protected_non_short: List[Tuple[str, str]] = []
-        if calendar_list_norms:
+        # 保护电影/动漫/综艺不被短剧复核误杀；upcoming-tmdb 清单中的电视剧不再一刀切豁免
+        _protected_non_tv_norms = {_normalize_title_for_match(t) for t in movie_source_titles}
+        _protected_non_tv_norms.discard("")
+        for _meta_map in (mp_ranking_meta, calendar_list_meta):
+            for _mk, _mv in (_meta_map or {}).items():
+                if isinstance(_mv, dict) and str(_mv.get("category") or "").strip() in ("movie", "animation", "variety"):
+                    _protected_non_tv_norms.add(_normalize_title_for_match(_mk))
+        if _protected_non_tv_norms:
             calendar_short_drama_titles = [
                 t for t in calendar_short_drama_titles
-                if _normalize_title_for_match(t) not in calendar_list_norms
+                if _normalize_title_for_match(t) not in _protected_non_tv_norms
             ]
         if write_titles and calendar_short_drama_titles:
             (
@@ -6484,25 +6594,31 @@ def main() -> int:
         if (
             write_titles
             and (not bool(args.no_short_drama_online_verify))
-            and (include_all_sources or "calendar" in merge_order or "douban_domestic" in merge_order)
+            and (
+                include_all_sources
+                or "calendar" in merge_order
+                or "douban_domestic" in merge_order
+                or "mp_ranking" in merge_order
+                or "mp_ranking_tv" in merge_order
+            )
         ):
             write_titles_orig_snapshot = list(write_titles)
             write_titles, final_online_removed_short_drama, final_online_protected_non_short = _prune_douban_verified_short_drama_titles(
                 write_titles, subject_hints=douban_domestic_subject_hints, priority_titles=titles,
             )
-            if calendar_list_norms:
+            if _protected_non_tv_norms:
                 removed_norms = {_normalize_title_for_match(t) for t, _r in final_online_removed_short_drama}
                 restored = [
                     t for t in write_titles_orig_snapshot
-                    if _normalize_title_for_match(t) in calendar_list_norms and _normalize_title_for_match(t) in removed_norms
+                    if _normalize_title_for_match(t) in _protected_non_tv_norms and _normalize_title_for_match(t) in removed_norms
                 ]
                 if restored:
                     write_titles = dedupe_titles_normalized(list(write_titles) + restored)
                     final_online_removed_short_drama = [
                         (t, r) for t, r in final_online_removed_short_drama
-                        if _normalize_title_for_match(t) not in calendar_list_norms
+                        if _normalize_title_for_match(t) not in _protected_non_tv_norms
                     ]
-                    print(f"[INFO] 清单条目跳过短剧复核恢复: {len(restored)} 条")
+                    print(f"[INFO] 非电视剧条目跳过短剧复核恢复: {len(restored)} 条")
 
         removed_finished_titles = ctx["removed_finished_titles"]
         finished_map = ctx["finished_map"]

@@ -351,6 +351,66 @@ class DramaCalendarShortDramaFilterTestCase(unittest.TestCase):
         self.assertNotIn("冰淇淋的夏天", joined_lines)
         self.assertIn("野狗骨头", joined_lines)
 
+    def test_tmdb_short_drama_classifier_catches_cn_short_and_protects_anime_and_us(self):
+        from scripts.update_drama_calendar_env import _classify_tmdb_tv_short_drama
+
+        # 华语短剧：单集 20 分钟 + 悬疑流派 -> 拦截
+        dec, reason = _classify_tmdb_tv_short_drama({
+            "episode_run_time": [20],
+            "origin_country": ["CN"],
+            "genres": [{"id": 9648, "name": "悬疑"}],
+            "overview": "DNA鉴定故事",
+        }, category="tv")
+        self.assertTrue(dec)
+        self.assertIn("20", reason)
+
+        # 华语短剧：episode_run_time 为空但 last_episode_to_air.runtime=12 -> 拦截
+        dec, reason = _classify_tmdb_tv_short_drama({
+            "episode_run_time": [],
+            "last_episode_to_air": {"runtime": 12},
+            "origin_country": ["CN"],
+            "genres": [{"id": 18, "name": "剧情"}],
+            "overview": "",
+        }, category="tv")
+        self.assertTrue(dec)
+        self.assertIn("12", reason)
+
+        # 简介命中爽剧/竖屏标记 -> 拦截
+        dec, _ = _classify_tmdb_tv_short_drama({
+            "episode_run_time": [],
+            "origin_country": ["CN"],
+            "genres": [{"id": 18, "name": "剧情"}],
+            "overview": "一部节奏极快的竖屏爽剧",
+        }, category="tv")
+        self.assertTrue(dec)
+
+        # 国漫（流派 16）即使单集 18 分钟也必须保留
+        dec, _ = _classify_tmdb_tv_short_drama({
+            "episode_run_time": [18],
+            "origin_country": ["CN"],
+            "genres": [{"id": 16, "name": "动画"}],
+            "overview": "",
+        }, category="tv")
+        self.assertFalse(dec)
+
+        # 欧美情景喜剧 20 分钟必须保留
+        dec, _ = _classify_tmdb_tv_short_drama({
+            "episode_run_time": [20],
+            "origin_country": ["US"],
+            "genres": [{"id": 35, "name": "喜剧"}],
+            "overview": "",
+        }, category="tv")
+        self.assertFalse(dec)
+
+        # 正常国产长剧 45 分钟必须保留
+        dec, _ = _classify_tmdb_tv_short_drama({
+            "episode_run_time": [45],
+            "origin_country": ["CN"],
+            "genres": [{"id": 18, "name": "剧情"}],
+            "overview": "",
+        }, category="tv")
+        self.assertFalse(dec)
+
 
 if __name__ == "__main__":
     unittest.main()
