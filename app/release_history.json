@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.83",
+    "date": "2026-12-23",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.83",
+    "changes": [
+      "重构追剧订阅短剧过滤：引入TMDB时长真值识别并取消清单盲目豁免"
+    ]
+  },
+  {
     "version": "0.13.82",
     "date": "2026-12-22",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.82",
