@@ -567,6 +567,7 @@
     }
 
     if (initialResult) {
+        document.getElementById('selfServiceFallbackCard')?.classList.add('d-none');
         renderResult(initialResult);
         stripResultQueryFromUrl();
     } else if (requestId && openResultBtn) {

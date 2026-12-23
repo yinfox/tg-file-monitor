@@ -143,6 +143,9 @@ def apply_self_service_form(app_mod, config: dict) -> None:
     config["self_service_enabled"] = enabled
     config["self_service_public_enabled"] = public_enabled
     config["self_service_public_access_key"] = public_access_key
+    if "self_service_public_hosts" in request.form:
+        norm_hosts = app_mod._normalize_public_host_list(request.form.get("self_service_public_hosts") or "")
+        config["self_service_public_hosts"] = ",".join(norm_hosts)
     config["self_service_public_rate_limit"] = {
         "enabled": public_rate_enabled,
         "window_seconds": public_rate_window,

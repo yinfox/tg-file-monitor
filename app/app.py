@@ -420,6 +420,47 @@ _GZIP_COMPRESSIBLE_MIMETYPES = frozenset({
 _GZIP_MIN_BYTES = 1024
 
 
+
+
+def _normalize_public_host_list(raw_value) -> list[str]:
+    if isinstance(raw_value, (list, tuple, set)):
+        tokens = [str(item or "").strip() for item in raw_value]
+    else:
+        tokens = re.split(r"[\s,;]+", str(raw_value or "").strip())
+    result = []
+    for tok in tokens:
+        if not tok:
+            continue
+        cleaned = re.sub(r"^https?://", "", tok, flags=re.IGNORECASE)
+        cleaned = cleaned.split("/", 1)[0].split("?", 1)[0].split("#", 1)[0].strip().lower()
+        if ":" in cleaned and not cleaned.startswith("["):
+            cleaned = cleaned.split(":", 1)[0].strip()
+        if cleaned and cleaned not in result:
+            result.append(cleaned)
+    return result
+
+
+@app.before_request
+def _redirect_self_service_public_host():
+    """纯公共自助域名访问根路径 / 时，自动 302 跳转至 /self_service_public。"""
+    if request.path != "/" or request.method not in ("GET", "HEAD"):
+        return None
+    try:
+        config = load_config()
+    except Exception:
+        return None
+    if not config.get("self_service_public_enabled", False):
+        return None
+    hosts = _normalize_public_host_list(config.get("self_service_public_hosts"))
+    if not hosts:
+        return None
+    raw_host = (request.headers.get("X-Forwarded-Host") or request.host or "").split(",", 1)[0].strip().lower()
+    req_host = raw_host.split(":", 1)[0].strip() if (":" in raw_host and not raw_host.startswith("[")) else raw_host
+    if req_host in hosts:
+        return redirect(url_for("self_service_public"), code=302)
+    return None
+
+
 @app.after_request
 def _add_no_cache_for_html(response):
     """HTML 页面强制不缓存（避免升级后沿用旧版页面 JS），补充安全响应头与轻量 Gzip 压缩。"""
@@ -428,7 +469,10 @@ def _add_no_cache_for_html(response):
         response.headers["Pragma"] = "no-cache"
         response.headers["Expires"] = "0"
     elif (request.path or "").startswith("/static/") and request.args.get("v"):
-        response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        if (request.path or "").startswith("/static/vendor/"):
+            response.headers["Cache-Control"] = "public, max-age=31536000, immutable"
+        else:
+            response.headers["Cache-Control"] = "public, max-age=3600, must-revalidate"
     response.headers.setdefault("X-Content-Type-Options", "nosniff")
     response.headers.setdefault("X-Frame-Options", "SAMEORIGIN")
     response.headers.setdefault("Referrer-Policy", "same-origin")

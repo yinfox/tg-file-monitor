@@ -178,6 +178,17 @@
                         <button type="button" class="btn btn-outline-primary btn-sm w-100 mt-2 d-none" id="selfServiceOpenResultBtn">查看申请结果</button>
                         <button type="button" class="btn btn-outline-secondary btn-sm w-100 mt-2 d-md-none" data-self-service-clear>清除搜索记录</button>
                     </form>
+                    {% if request_result and request_result.get('status') == 'interactive' and request_result.get('resources') %}
+                    <div class="alert alert-info small mt-3 mb-0" id="selfServiceFallbackCard">
+                        <div class="fw-semibold mb-1">已找到 {{ request_result.get('resources')|length }} 条候选资源</div>
+                        <div class="text-muted mb-2">若弹窗未自动打开，请强刷页面（<code>Cmd/Ctrl + Shift + R</code>）或清除站点缓存。</div>
+                        <ul class="mb-0 ps-3">
+                            {% for res in request_result.get('resources')[:10] %}
+                            <li>{{ res.get('title') or res.get('name') or '未命名资源' }}{% if res.get('note') %} — {{ res.get('note') }}{% endif %}</li>
+                            {% endfor %}
+                        </ul>
+                    </div>
+                    {% endif %}
                     {% elif not emby_logged_in %}
                     <div class="alert alert-secondary small mt-2 mb-0">
                         完成 Emby 登录后才能提交观影申请。

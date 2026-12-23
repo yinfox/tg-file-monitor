@@ -448,7 +448,32 @@
                             </div>
                         </div>
                     </div>
-                    <div class="form-text mb-2">公共入口：<code>/self_service_public</code></div>
+                    {% set ss_cookie_115_ok = ((config.get('115_cookie') or '') | trim) != '' %}
+                    {% set ss_cid_115_ok = ((config.get('115_target_cid') or '') | string | trim) != '' %}
+                    {% set ss_openapi_ok = (((config.get('hdhive_open_api_key') or '') | trim) != '') and config.get('self_service_use_open_api', False) %}
+                    {% set ss_bridge_ok = config.get('hdhive_symedia_bridge_enabled', False) and (((config.get('hdhive_symedia_bridge_base_url') or '') | trim) != '') %}
+                    {% set ss_notify_sender = config.get('self_service_notify_sender', 'telegram_monitor') %}
+                    {% set ss_notify_targets = (config.get('self_service_notify_user_ids') or '').strip() %}
+                    <div class="alert alert-light border py-2 px-3 small mb-2" id="selfServiceChainStatus">
+                        <div class="fw-semibold mb-1">实际转存链路（不依赖 <code>bot.token</code>）</div>
+                        <div class="d-flex flex-wrap gap-2">
+                            <span class="badge {% if ss_bridge_ok or ss_openapi_ok %}text-bg-success{% else %}text-bg-warning{% endif %}">① 搜索/解锁：{% if ss_bridge_ok %}Symedia桥接{% endif %}{% if ss_bridge_ok and ss_openapi_ok %} + {% endif %}{% if ss_openapi_ok %}OpenAPI{% endif %}{% if not ss_bridge_ok and not ss_openapi_ok %}待配置{% endif %}</span>
+                            <span class="badge {% if ss_cookie_115_ok and ss_cid_115_ok %}text-bg-success{% else %}text-bg-warning{% endif %}">② 115转存：115_cookie {% if ss_cookie_115_ok %}已配{% else %}缺失{% endif %} / CID {% if ss_cid_115_ok %}已配{% else %}缺失{% endif %}</span>
+                            <span class="badge text-bg-secondary">③ 通知：{{ ss_notify_sender }} → {{ ss_notify_targets or '未填' }}（仅收通知，无转存功能）</span>
+                        </div>
+                    </div>
+                    <div class="row g-2 mb-2 align-items-end">
+                        <div class="col-md-6">
+                            <div class="form-text">公共入口：<code>/self_service_public</code></div>
+                        </div>
+                        <div class="col-md-6">
+                            <label for="self_service_public_hosts" class="form-label mb-1">公共专属域名（可选，逗号分隔）</label>
+                            <input type="text" class="form-control form-control-sm" id="self_service_public_hosts"
+                                name="self_service_public_hosts"
+                                value="{{ config.get('self_service_public_hosts', '') }}"
+                                placeholder="例如：zizhu.example.com（访问 / 自动跳公共页）">
+                        </div>
+                    </div>
 
                     <div class="row g-2 mb-2">
                         <div class="col-md-6">

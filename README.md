@@ -270,6 +270,35 @@ docker compose up -d --build
 → 回传 GIF 文件，可直接下载
 ```
 
+### 自助观影完整链路说明
+
+> **核心说明**：自助观影的**搜片、解锁、转存入库均不依赖 `bot.token`（Telegram 机器人）**，实际转存直接依赖主配置里的 **115 网盘 Cookie（`115_cookie`，`local_115` 模式）**；Telegram 侧仅负责发送结果通知，通知目标机器人本身没有转存功能。
+
+```
+① 搜索候选（浏览器提交片名）
+   → 通过 Symedia 桥接搜索 / HDHive OpenAPI（可选 Pansou）返回候选列表
+② 解锁 / 解析 115 分享链接
+   → 优先复用同 slug 已解锁缓存
+   → 否则调用 HDHive OpenAPI（中转或直连 hdhive_open_api_key）或 Symedia Bridge 解析
+③ 直接转存进 115 网盘
+   → 由 tg-file-monitor 使用配置的 115_cookie（local_115）直接调用 115 接口保存到 115_target_cid
+   → 全程不经过 Telegram Bot
+④ 归档入库与完成通知
+   → 本地 Symedia 将待归档文件整理进 Emby 媒体库
+   → 完成后按 self_service_notify_sender（默认 telegram_monitor 个人会话）发通知给 self_service_notify_user_ids
+```
+
+关键配置项（`config.json` / 扩展配置页 `#section-self-service`）：
+- `self_service_enabled` / `self_service_public_enabled`：开启自助观影及公开页 `/self_service_public`
+- `self_service_use_open_api` + `hdhive_open_api_key` + `hdhive_open_api_direct_unlock`：影巢 OpenAPI 直连解锁（若走中转则配置 relay 项）
+- `hdhive_symedia_bridge_enabled` + `hdhive_symedia_bridge_base_url` + `hdhive_symedia_bridge_transfer_mode`：本地 Symedia 桥接搜索/解析（`local_115`）
+- `115_cookie` + `115_target_cid`：实际执行 115 转存的网盘凭据与目标目录
+- `self_service_notify_sender` + `self_service_notify_user_ids`：仅控制**完成通知**的发送通道与接收对象，可不填 `bot.token`
+
+双域名部署与常见问题：
+- 若为公共提交页单独绑定域名（如 `zizhu.example.com`），可在反向代理或 `cloudflared` 中仅将根路径 `/` `302` 重定向至 `/self_service_public`，其余路径转发至 `tg-file-monitor` 端口（主后台域名保持直转 `/`）。
+- 若出现**无痕窗口正常、普通窗口提交后不弹出候选区**：由于带 `?v=` 的静态资源开启了 `public, max-age=31536000, immutable` 强缓存，切换隧道/代理或域名后浏览器可能锁定了旧 JS；请在该站点上清站点数据，或打开 `F12` → Network 勾选 Disable cache 后强刷（`Cmd/Ctrl + Shift + R`）。
+
 ## 📁 项目结构（模块化架构）
 
 ```
