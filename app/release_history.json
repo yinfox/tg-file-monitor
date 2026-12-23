@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.88",
+    "date": "2026-12-23",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.88",
+    "changes": [
+      "修复启用路径白名单时 Emby 按用户视图折叠多版本导致误判缺集重开订阅"
+    ]
+  },
+  {
     "version": "0.13.86",
     "date": "2026-12-23",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.86",
