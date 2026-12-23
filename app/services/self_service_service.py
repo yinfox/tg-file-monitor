@@ -2380,7 +2380,7 @@ def _resource_is_dolby(item: dict) -> bool:
     if not isinstance(item, dict):
         return False
     parts = []
-    for key in ("title", "name", "resource_title", "resource_name", "subtitle", "release_name", "description"):
+    for key in ("title", "name", "resource_title", "resource_name", "subtitle", "release_name", "description", "remark", "remarks", "note", "notes", "summary", "overview", "content", "desc", "intro", "introduction", "resource_desc", "resource_description", "resource_summary", "resource_overview", "resource_intro", "resource_note"):
         value = item.get(key)
         if isinstance(value, str) and value.strip():
             parts.append(value.strip())

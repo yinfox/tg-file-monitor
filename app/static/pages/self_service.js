@@ -126,9 +126,9 @@
         const raw = String(text || '').trim();
         if (!raw) return [];
         return raw
-            .split(/[\n\r,，;；|]+|\s+/)
+            .split(/[\n\r,，;；|·•‧・]+|\s+/)
             .map(item => item.trim())
-            .filter(Boolean)
+            .filter(item => item && !/^[·•‧・.\-_|/]+$/.test(item))
             .slice(0, 14);
     }
 

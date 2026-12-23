@@ -96,3 +96,21 @@ def test_self_service_public_fallback_card_rendered():
         assert "selfServiceFallbackCard" in html
         assert "沙丘 (2021)" in html
         assert "沙丘2 (2024)" in html
+
+
+def test_resource_is_dolby_scans_remark_and_note_fields():
+    assert app_mod._resource_is_dolby({"title": "沙丘 (2021)", "remark": "独家杜比视界P8 4K蓝光原盘REMUX"}) is True
+    assert app_mod._resource_is_dolby({"title": "沙丘 (2021)", "note": "保留Dolby Vision 国语双格式"}) is True
+    assert app_mod._resource_is_dolby({"title": "沙丘", "summary": "4K · 蓝光原盘 · REMUX · DV&HDR · TrueHD Atmos"}) is True
+    assert app_mod._resource_is_dolby({"title": "沙丘 (2021)", "notes": "4K REMUX 24FPS DV HDR10"}) is True
+    assert app_mod._resource_is_dolby({"title": "沙丘 (2021)", "remark": "1080P SDR AAC"}) is False
+
+
+def test_dark_badge_contrast_and_bullet_cleanup():
+    pub_css = (APP_DIR / "static" / "pages" / "public_base.css").read_text(encoding="utf-8")
+    assert ".card-body span:not(.badge)" in pub_css
+    ui_css = (APP_DIR / "static" / "ui-theme.css").read_text(encoding="utf-8")
+    assert ".badge.text-bg-dark" in ui_css
+    assert "#1e1b2e" in ui_css
+    js = (APP_DIR / "static" / "pages" / "self_service.js").read_text(encoding="utf-8")
+    assert "·•‧・" in js

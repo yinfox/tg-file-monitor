@@ -691,6 +691,12 @@ textarea.form-control::placeholder {
     color: #fff !important;
 }
 
+.badge.bg-dark,
+.badge.text-bg-dark {
+    background: #1e1b2e !important;
+    color: #fff !important;
+}
+
 .badge.bg-secondary,
 .badge.bg-light,
 .badge.text-bg-light {

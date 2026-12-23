@@ -74,7 +74,7 @@
         .card-body,
         .card-body p,
         .card-body li,
-        .card-body span,
+        .card-body span:not(.badge),
         .card-body div {
             color: #1d3650;
         }
