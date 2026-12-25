@@ -222,5 +222,44 @@ class StartupScanPrefilterTestCase(unittest.TestCase):
         self.assertFalse(drama_hit)  # 标题域不中（大名单路径）
 
 
+    def test_empty_drama_library_fails_closed_when_required(self):
+        """回归：开启追剧大名单但名单被清空时，不得 fail-open 放行全频道消息。"""
+        allowed, drama_hit, missed = telegram_monitor._evaluate_channel_whitelists(
+            "猛攻 (2026) 2160p REMUX",
+            [],
+            [],
+            [],
+            require_drama_library=True,
+        )
+        self.assertFalse(allowed)
+        self.assertFalse(drama_hit)
+        self.assertEqual(missed, "tv")
+
+        # 未开启追剧大名单且无任何白名单时，保持原行为放行
+        allowed_off, _, _ = telegram_monitor._evaluate_channel_whitelists(
+            "猛攻 (2026) 2160p REMUX",
+            [],
+            [],
+            [],
+            require_drama_library=False,
+        )
+        self.assertTrue(allowed_off)
+
+    def test_drama_library_match_terms_ignores_single_char_titles(self):
+        from app import drama_library
+
+        data = {
+            "items": [
+                {"title": "挖", "aliases": ["X"], "status": "ongoing"},
+                {"title": "新聊斋", "aliases": ["聊斋"], "status": "ongoing"},
+            ]
+        }
+        terms = drama_library.match_terms(data)
+        self.assertNotIn("挖", terms)
+        self.assertNotIn("X", terms)
+        self.assertEqual(terms, ["新聊斋", "聊斋"])
+
+
 if __name__ == "__main__":
     unittest.main()
+

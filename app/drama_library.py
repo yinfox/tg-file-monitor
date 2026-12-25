@@ -503,7 +503,7 @@ def match_terms(data: Dict[str, Any], *, categories: Optional[Iterable[str]] = N
         for term in [item.get("title")] + list(item.get("aliases") or []):
             term = str(term or "").strip()
             norm = normalize_title(term)
-            if term and norm and norm not in seen:
+            if term and len(norm) >= 2 and norm not in seen:
                 seen.add(norm)
                 terms.append(term)
     return terms

@@ -248,3 +248,63 @@ class TestSymediaRelayMaxScoreCap(unittest.TestCase):
         cfg = {"hdhive_symedia_bridge_relay_max_score_cap": 4}
         self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"max_score": 9, "allow_uncapped": True}, cfg), 0)
         self.assertEqual(m._resolve_hdhive_symedia_relay_effective_max_score({"allow_uncapped": True}, cfg), 0)
+
+    def test_relay_precheck_blocks_over_cap_and_allows_owned(self):
+        from app.routes import hdhive_relay_routes as routes_mod
+
+        m = self.app_module
+        cfg = {
+            "hdhive_symedia_bridge_relay_max_score_cap": 4,
+            "drama_calendar": {"tmdb_api_key": "fake-key"},
+        }
+        search_resp_blocked = {
+            "success": True,
+            "data": [
+                {"slug": "dd31aa29501547ae9187c0bdfccae134", "unlock_points": 8, "already_owned": False},
+            ],
+        }
+        with patch.object(m, "_get_hdhive_cached_unlocked_url", return_value=""), \
+             patch.object(m, "_tmdb_search_ids", return_value=[1284046]), \
+             patch.object(m, "_symedia_bridge_search_resources", return_value=search_resp_blocked):
+            blocked = routes_mod._precheck_symedia_relay_resource_score(
+                m,
+                cfg,
+                slug="dd31aa29501547ae9187c0bdfccae134",
+                request_title="猛攻 (2026) - ed2k 链接",
+                max_score=4,
+            )
+        self.assertIsNotNone(blocked)
+        self.assertEqual(blocked.get("code"), "MAX_SCORE_EXCEEDED")
+        self.assertEqual(blocked.get("unlock_points"), 8)
+        self.assertTrue(tm._hdhive_is_score_cap_refusal(blocked))
+
+        search_resp_owned = {
+            "success": True,
+            "data": [
+                {"slug": "dd31aa29501547ae9187c0bdfccae134", "unlock_points": 8, "already_owned": True},
+            ],
+        }
+        with patch.object(m, "_get_hdhive_cached_unlocked_url", return_value=""), \
+             patch.object(m, "_tmdb_search_ids", return_value=[1284046]), \
+             patch.object(m, "_symedia_bridge_search_resources", return_value=search_resp_owned):
+            allowed = routes_mod._precheck_symedia_relay_resource_score(
+                m,
+                cfg,
+                slug="dd31aa29501547ae9187c0bdfccae134",
+                request_title="猛攻 (2026) - ed2k 链接",
+                max_score=4,
+            )
+        self.assertIsNone(allowed)
+
+
+class TestTelegramMessagePointsPrecheck(unittest.TestCase):
+    """TG 消息正文标注积分超上限时，本地直接拒绝，不发中转解锁请求。"""
+
+    def test_extract_points_from_message_text(self):
+        from app.services.telegram_hdhive_service import _extract_hdhive_message_unlock_points
+
+        self.assertEqual(_extract_hdhive_message_unlock_points("猛攻 (2026)\n所需积分：8\nhttps://re0.me/resource/abc"), 8)
+        self.assertEqual(_extract_hdhive_message_unlock_points("消耗 10 积分 解锁"), 10)
+        self.assertEqual(_extract_hdhive_message_unlock_points("积分: 0"), 0)
+        self.assertIsNone(_extract_hdhive_message_unlock_points("猛攻 (2026) 2160p REMUX"))
+

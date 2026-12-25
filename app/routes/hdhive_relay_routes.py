@@ -93,6 +93,186 @@ def _resolve_hdhive_symedia_relay_effective_max_score(body: Optional[dict], conf
     return client_max_score
 
 
+_RELAY_TITLE_PREFIX_RE = re.compile(r"^\s*\[([^\]]+)\]\s*")
+_RELAY_TITLE_SUFFIX_RE = re.compile(
+    r"\s*[-–—|｜·]\s*(?:ed2k\s*链接|115\s*网盘|123\s*网盘|夸克网盘|阿里网盘|百度网盘|网盘|磁力链接|RE0|HDHive)\s*$",
+    re.IGNORECASE,
+)
+_RELAY_TITLE_YEAR_RE = re.compile(r"[（(]\s*((?:19|20)\d{2})\s*[)）]")
+_RELAY_TITLE_EPISODE_RE = re.compile(r"\s+(?:S\d{1,2}E\d{1,4}(?:\s*[-~]\s*E?\d{1,4})?|E\d{1,4}\s*[-~]\s*E?\d{1,4}|第\d+季).*$", re.IGNORECASE)
+
+
+def _parse_symedia_relay_title_query(request_title: str) -> tuple[str, str, str]:
+    """从分享解析请求的标题中解析 (clean_title, year, media_type_hint)。"""
+    raw = str(request_title or "").strip()
+    if not raw:
+        return "", "", ""
+    media_type_hint = ""
+    prefix_match = _RELAY_TITLE_PREFIX_RE.match(raw)
+    if prefix_match:
+        prefix = prefix_match.group(1)
+        if any(k in prefix for k in ("剧集", "电视剧", "动漫", "综艺", "番剧")):
+            media_type_hint = "tv"
+        elif "电影" in prefix:
+            media_type_hint = "movie"
+        raw = raw[prefix_match.end():].strip()
+    raw = _RELAY_TITLE_SUFFIX_RE.sub("", raw).strip()
+    year = ""
+    year_match = _RELAY_TITLE_YEAR_RE.search(raw)
+    if year_match:
+        year = year_match.group(1)
+        raw = (raw[:year_match.start()] + " " + raw[year_match.end():]).strip()
+    if not media_type_hint and _RELAY_TITLE_EPISODE_RE.search(raw):
+        media_type_hint = "tv"
+    raw = _RELAY_TITLE_EPISODE_RE.sub("", raw).strip()
+    raw = re.sub(r"\s+", " ", raw).strip(" -–—|｜·")
+    return raw, year, media_type_hint
+
+
+def _is_symedia_relay_score_cap_error(resp: Optional[dict], note: str = "") -> bool:
+    code = str((resp or {}).get("code") or "").strip().upper() if isinstance(resp, dict) else ""
+    if code in {"MAX_SCORE_EXCEEDED", "SCORE_CAP_EXCEEDED", "SCORE_LIMIT_EXCEEDED"}:
+        return True
+    msg = f"{(resp or {}).get('message') or ''} {(resp or {}).get('description') or ''} {note or ''}" if isinstance(resp, dict) else str(note or "")
+    return (
+        "exceeds max_score" in msg
+        or "超过积分上限" in msg
+        or "超出积分上限" in msg
+        or "超过积分封顶" in msg
+        or "超出积分封顶" in msg
+        or "超过中转封顶" in msg
+    )
+
+
+def _precheck_symedia_relay_resource_score(
+    app_mod,
+    config: dict,
+    *,
+    slug: str,
+    request_title: str,
+    body: Optional[dict] = None,
+    max_score: int = 0,
+) -> Optional[dict]:
+    """在调用 Symedia 解锁前，通过只读资源列表接口预检该 slug 实际所需积分。
+
+    背景：影巢上游 `/check/resource` 对 `/resource/<slug>` 恒返回 website=unknown，
+    且 `/resources/unlock` 会忽略客户端传去的 max_score，导致 8/10 分资源穿透 4 分封顶。
+    此处利用只读 `search_resources`（不消耗积分）查出该 slug 真实 `unlock_points`：
+    - 已拥有（already_owned / is_unlocked）直接放行；
+    - 所需积分超过 `max_score` 直接返回拒绝响应，阻止后续解锁扣分。
+    """
+    if not max_score or max_score <= 0 or not slug:
+        return None
+    clean_slug = str(slug or "").strip()
+    if not clean_slug:
+        return None
+
+    # 1. 本地已缓存的解锁链接不消耗积分，直接放行
+    try:
+        cached_getter = getattr(app_mod, "_get_hdhive_cached_unlocked_url", None)
+        if callable(cached_getter) and cached_getter(clean_slug):
+            return None
+    except Exception:
+        pass
+
+    payload = body if isinstance(body, dict) else {}
+    raw_tmdb = str(payload.get("tmdb_id") or payload.get("tmdb") or "").strip()
+    raw_media_type = str(payload.get("media_type") or payload.get("type") or "").strip().lower()
+    if raw_media_type in ("series", "show", "drama", "tvshow"):
+        raw_media_type = "tv"
+    elif raw_media_type in ("film",):
+        raw_media_type = "movie"
+
+    clean_title, year, title_media_hint = _parse_symedia_relay_title_query(request_title)
+    media_type_hint = raw_media_type if raw_media_type in ("movie", "tv") else title_media_hint
+
+    candidates: list[tuple[str, str]] = []
+    if re.fullmatch(r"\d+", raw_tmdb):
+        if media_type_hint in ("movie", "tv"):
+            candidates.append((media_type_hint, raw_tmdb))
+        else:
+            candidates.extend([("movie", raw_tmdb), ("tv", raw_tmdb)])
+
+    # 2. 优先查本地追剧总名单（零网络开销）
+    if not candidates and clean_title:
+        try:
+            from app import drama_library
+            lib_data = drama_library.load_library(drama_library.library_file_path(getattr(app_mod, "CONFIG_DIR", None)))
+            hit = drama_library.find_item_by_title(lib_data, clean_title, media_type_hint or None)
+            if hit is None and media_type_hint:
+                hit = drama_library.find_item_by_title(lib_data, clean_title, None)
+            if isinstance(hit, dict) and hit.get("tmdbid"):
+                mt = str(hit.get("media_type") or media_type_hint or "tv").strip().lower()
+                if mt in ("movie", "tv"):
+                    candidates.append((mt, str(hit["tmdbid"])))
+        except Exception:
+            pass
+
+    # 3. 回退到 TMDB 检索获取 tmdb_id
+    if not candidates and clean_title:
+        drama_cfg = (config or {}).get("drama_calendar") if isinstance(config, dict) else {}
+        tmdb_api_key = str((drama_cfg or {}).get("tmdb_api_key") or "").strip()
+        search_fn = getattr(app_mod, "_tmdb_search_ids", None)
+        if tmdb_api_key and callable(search_fn):
+            search_types = [media_type_hint, ("tv" if media_type_hint == "movie" else "movie")] if media_type_hint in ("movie", "tv") else ["movie", "tv"]
+            for mt in search_types:
+                try:
+                    ids = search_fn(tmdb_api_key, clean_title, year, mt)
+                except Exception:
+                    ids = []
+                if ids:
+                    candidates.append((mt, str(ids[0])))
+                    if media_type_hint in ("movie", "tv") and mt == media_type_hint:
+                        break
+
+    search_resources_fn = getattr(app_mod, "_symedia_bridge_search_resources", None)
+    if not candidates or not callable(search_resources_fn):
+        return None
+
+    seen_pairs = set()
+    for mt, tid in candidates[:2]:
+        pair = (mt, tid)
+        if pair in seen_pairs:
+            continue
+        seen_pairs.add(pair)
+        try:
+            res = search_resources_fn(
+                config,
+                mt,
+                tid,
+                title=clean_title,
+                year=year,
+                max_results=80,
+                base_url=str((config or {}).get("hdhive_base_url") or "https://re0.me").strip() or "https://re0.me",
+            )
+        except Exception:
+            continue
+        if not (isinstance(res, dict) and res.get("success") is True):
+            continue
+        for item in (res.get("data") or []):
+            if not isinstance(item, dict):
+                continue
+            item_slug = str(item.get("slug") or "").strip()
+            if item_slug != clean_slug:
+                continue
+            if bool(item.get("already_owned") or item.get("is_unlocked")):
+                return None
+            pts = _hdhive_openapi.coerce_hdhive_unlock_points(item.get("unlock_points"))
+            if pts is None:
+                pts = _hdhive_openapi.hdhive_open_api_extract_unlock_points(item)
+            if pts is not None and pts > max_score:
+                return {
+                    "success": False,
+                    "code": "MAX_SCORE_EXCEEDED",
+                    "message": f"resource score {pts} exceeds max_score {max_score}",
+                    "unlock_points": pts,
+                    "max_score": max_score,
+                    "slug": clean_slug,
+                }
+            return None
+    return None
+
+
 def build_hdhive_open_api_relay_auth_context(app_mod, required_scope: str = "") -> tuple[dict, str, dict, Optional[tuple]]:
     config = app_mod.load_config()
     if not app_mod._hdhive_open_api_relay_server_enabled(config):
@@ -631,7 +811,34 @@ def register_hdhive_relay_routes(flask_app, app_mod):
         if not slug:
             slug = app_mod._normalize_hdhive_test_slug(target_url)
         direct_payload = app_mod._build_hdhive_symedia_bridge_direct_payload(config)
-        direct_payload["max_score"] = _resolve_hdhive_symedia_relay_effective_max_score(body, config)
+        effective_max_score = _resolve_hdhive_symedia_relay_effective_max_score(body, config)
+        direct_payload["max_score"] = effective_max_score
+        precheck_block = _precheck_symedia_relay_resource_score(
+            app_mod,
+            config,
+            slug=slug,
+            request_title=request_title,
+            body=body,
+            max_score=effective_max_score,
+        )
+        if precheck_block is not None:
+            app_mod._log_relay_bridge_call(
+                "symedia",
+                "resolve",
+                start_ts,
+                403,
+                success=False,
+                token_hash=token_hash,
+                client=client,
+                message="分享解析拦截（积分超封顶）",
+                slug=slug,
+                title=request_title,
+                unlock_points=precheck_block.get("unlock_points"),
+                max_score=effective_max_score,
+                has_url="1" if target_url else "0",
+                err=precheck_block.get("message") or "",
+            )
+            return jsonify(precheck_block), 403
         direct_resp = app_mod._symedia_bridge_resolve_115_share_response(target_url, direct_payload)
         if isinstance(direct_resp, dict) and direct_resp.get("success") is True:
             data = dict(direct_resp.get("data") if isinstance(direct_resp.get("data"), dict) else {})
@@ -691,6 +898,29 @@ def register_hdhive_relay_routes(flask_app, app_mod):
                 err=note,
             )
             return jsonify(direct_resp), 409
+        if _is_symedia_relay_score_cap_error(direct_resp, note):
+            app_mod._log_relay_bridge_call(
+                "symedia",
+                "resolve",
+                start_ts,
+                403,
+                success=False,
+                token_hash=token_hash,
+                client=client,
+                message="分享解析拦截（积分超封顶）",
+                slug=slug,
+                title=request_title,
+                max_score=effective_max_score,
+                has_url="1" if target_url else "0",
+                err=note,
+            )
+            return jsonify({
+                "success": False,
+                "code": "MAX_SCORE_EXCEEDED",
+                "message": note or f"resource score exceeds max_score {effective_max_score}",
+                "max_score": effective_max_score,
+                "slug": slug,
+            }), 403
         open_api_resp = app_mod._hdhive_resolve_115_via_configured_open_api(config, target_url, slug=slug)
         if isinstance(open_api_resp, dict) and open_api_resp.get("success") is True:
             data = open_api_resp.get("data") if isinstance(open_api_resp.get("data"), dict) else {}

@@ -776,6 +776,38 @@ class EmbyRoleLocalizationAiTestCase(unittest.TestCase):
         self.assertEqual(detail_mock.call_count, 0)
         self.assertEqual(save_mock.call_count, 1)
 
+    def test_auto_state_lock_is_reentrant_when_saving_inside_lock(self):
+        import tempfile
+        import threading
+        from pathlib import Path
+
+        with tempfile.TemporaryDirectory() as tmpdir:
+            state_file = Path(tmpdir) / "emby_role_localization_auto_state.json"
+            completed = threading.Event()
+            errors = []
+
+            def _worker():
+                try:
+                    with app_module._EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK:
+                        app_module._save_emby_role_localization_auto_state_data({
+                            "seen_item_ids": ["item-100", "item-101"],
+                            "last_seen_date_created": "2026-12-24T14:07:56.0000000Z",
+                        })
+                    completed.set()
+                except Exception as exc:
+                    errors.append(exc)
+
+            with patch.object(app_module, "CONFIG_DIR", tmpdir),                  patch.object(app_module, "EMBY_ROLE_LOCALIZATION_AUTO_STATE_FILE", str(state_file)):
+                t = threading.Thread(target=_worker, daemon=True)
+                t.start()
+                t.join(timeout=2.0)
+
+                self.assertTrue(completed.is_set(), "持有自动状态锁再保存状态不应发生死锁")
+                self.assertEqual(errors, [])
+                loaded = app_module._load_emby_role_localization_auto_state_data()
+                self.assertEqual(loaded.get("seen_item_ids"), ["item-100", "item-101"])
+                self.assertEqual(loaded.get("last_seen_date_created"), "2026-12-24T14:07:56.0000000Z")
+
 
 if __name__ == "__main__":
     unittest.main()

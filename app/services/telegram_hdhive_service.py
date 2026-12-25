@@ -1222,6 +1222,30 @@ def _resolve_hdhive_115_url_sync(hdhive_url: str) -> Optional[str]:
     return real_url
 
 
+_HDHIVE_MSG_POINTS_PATTERNS = (
+    re.compile(r"(?:解锁|所需|消耗|需要|支付|扣除)?\s*积分\s*[:：=]\s*(\d{1,4})\b"),
+    re.compile(r"(?:解锁|所需|消耗|需要|支付|扣除)\s*(\d{1,4})\s*(?:个)?\s*积分"),
+    re.compile(r"(?:💰|🔒|💎)\s*(\d{1,4})\s*(?:个)?\s*积分"),
+)
+
+
+def _extract_hdhive_message_unlock_points(text: str) -> Optional[int]:
+    """从 TG 频道消息正文提取明确标注的影巢解锁积分（未标注返回 None）。"""
+    raw = str(text or "").strip()
+    if not raw:
+        return None
+    for pat in _HDHIVE_MSG_POINTS_PATTERNS:
+        m = pat.search(raw)
+        if m:
+            try:
+                pts = int(m.group(1))
+                if 0 <= pts <= 10000:
+                    return pts
+            except Exception:
+                continue
+    return None
+
+
 def _resolve_hdhive_115_url_with_note_uncached_sync(
     hdhive_url: str,
     *,
@@ -1384,9 +1408,15 @@ def _resolve_hdhive_115_url_with_note_uncached_sync(
 
         failure_notes: List[str] = []
 
-        # 监控自动解锁积分上限（自助解析不受影响）：>0 时把 max_score 带给
-        # 各解锁通道，积分花费超过上限时由服务端拒绝解锁，避免高额消耗。
+        # 监控自动解锁积分上限（自助解析不受影响）：>0 时先做消息正文积分预检，
+        # 再把 max_score 带给各解锁通道，积分花费超过上限时直接拒绝解锁，避免高额消耗。
         auto_unlock_max_points = _tm()._get_hdhive_auto_unlock_max_points()
+        if auto_unlock_max_points > 0:
+            hint_points = _extract_hdhive_message_unlock_points(episode_hint_text)
+            if hint_points is not None and hint_points > auto_unlock_max_points:
+                return None, _with_reason(
+                    f"消息标注需 {hint_points} 积分，超过自动解锁上限 {auto_unlock_max_points}，放弃解锁"
+                )
 
         if relay_ready:
             resp = _tm()._hdhive_open_api_relay_unlock(

@@ -280,11 +280,15 @@ def _evaluate_channel_whitelists(
     channel_whitelist,
     tv_whitelist,
     tv_drama_whitelist,
+    *,
+    require_drama_library: bool = False,
 ) -> Tuple[bool, bool, str]:
     """Require each configured whitelist source to match independently.
 
     tv_whitelist（全局/频道自定义关键词）走全文匹配；
     tv_drama_whitelist（追剧大名单词条）只在标题域匹配，防短标题误中简介正文。
+    当频道开启了追剧大名单（require_drama_library=True）但大名单为空且没有自定义
+    TV 白名单时，按 fail-closed 拒绝放行，避免空名单把整频道电影全部解锁。
     """
     text = str(message_text or "")
     text_lower = text.lower()
@@ -301,6 +305,8 @@ def _evaluate_channel_whitelists(
     if channel_keywords and not channel_hit:
         # 频道白名单未命中时直接短路，免去 300+ 条追剧大名单扫描
         return False, False, "channel"
+    if require_drama_library and not tv_keywords and not drama_keywords:
+        return False, False, "tv"
     tv_hit = matches_any(tv_keywords, text, text_lower)
     drama_scope = _tm().extract_title_match_scope(text) if drama_keywords else ""
     drama_hit = matches_any(drama_keywords, drama_scope, drama_scope.lower())

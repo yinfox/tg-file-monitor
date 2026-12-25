@@ -3210,6 +3210,7 @@ async def new_message_handler(event, *, backfill: bool = False):
                     restricted_entry.get('whitelist_keywords'),
                     extra_whitelist,
                     tv_drama_whitelist,
+                    require_drama_library=use_drama_library,
                 )
                 if not whitelist_allowed:
                     if getattr(msg, 'media', None):

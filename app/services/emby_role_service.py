@@ -98,55 +98,56 @@ def _fetch_role_localization_items_stage(
             recent_limit,
         )
         app_mod._raise_if_emby_role_localization_cancelled()
-        state_data = app_mod._load_emby_role_localization_auto_state_data()
-        seen_ids = [str(v or "").strip() for v in (state_data.get("seen_item_ids") or []) if str(v or "").strip()]
-        seen_set = set(seen_ids)
-        recent_ids = [
-            str((item or {}).get("Id") or "").strip()
-            for item in recent_items
-            if str((item or {}).get("Id") or "").strip()
-        ]
-        if not seen_ids:
-            state_data["seen_item_ids"] = recent_ids
-            state_data["last_seen_date_created"] = (
-                str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
-            )
-            app_mod._save_emby_role_localization_auto_state_data(state_data)
-            message = f"增量模式首次运行：已建立入库基线（最近 {len(recent_ids)} 条），本次不处理历史条目。"
-            if fetch_err:
-                message += f" 拉取告警：{fetch_err}"
-            app_mod._append_emby_manage_log([
-                app_mod._emby_manage_log_line("INFO", "role_localization", message)
-            ])
-            return [], fetch_err, {
-                "success": True,
-                "message": message,
-                "summary": _summary_dict(
-                    mode=mode,
-                    trigger=trigger,
-                    errors=[fetch_err] if fetch_err else [],
-                ),
-            }
+        with app_mod._EMBY_ROLE_LOCALIZATION_AUTO_STATE_LOCK:
+            state_data = app_mod._load_emby_role_localization_auto_state_data()
+            seen_ids = [str(v or "").strip() for v in (state_data.get("seen_item_ids") or []) if str(v or "").strip()]
+            seen_set = set(seen_ids)
+            recent_ids = [
+                str((item or {}).get("Id") or "").strip()
+                for item in recent_items
+                if str((item or {}).get("Id") or "").strip()
+            ]
+            if not seen_ids:
+                state_data["seen_item_ids"] = recent_ids
+                state_data["last_seen_date_created"] = (
+                    str((recent_items[0] or {}).get("DateCreated") or "").strip() if recent_items else ""
+                )
+                app_mod._save_emby_role_localization_auto_state_data(state_data)
+                message = f"增量模式首次运行：已建立入库基线（最近 {len(recent_ids)} 条），本次不处理历史条目。"
+                if fetch_err:
+                    message += f" 拉取告警：{fetch_err}"
+                app_mod._append_emby_manage_log([
+                    app_mod._emby_manage_log_line("INFO", "role_localization", message)
+                ])
+                return [], fetch_err, {
+                    "success": True,
+                    "message": message,
+                    "summary": _summary_dict(
+                        mode=mode,
+                        trigger=trigger,
+                        errors=[fetch_err] if fetch_err else [],
+                    ),
+                }
 
-        all_new_items = [
-            item for item in recent_items
-            if str((item or {}).get("Id") or "").strip() not in seen_set
-        ]
-        new_items = all_new_items[:max_items] if max_items > 0 else list(all_new_items)
-        processed_new_ids = [
-            str((item or {}).get("Id") or "").strip()
-            for item in new_items
-            if str((item or {}).get("Id") or "").strip()
-        ]
-        kept_seen_ids = [
-            str((item or {}).get("Id") or "").strip()
-            for item in recent_items
-            if str((item or {}).get("Id") or "").strip() in seen_set
-        ]
-        state_data["seen_item_ids"] = (processed_new_ids + kept_seen_ids + seen_ids)[:1000]
-        if recent_items and len(new_items) == len(all_new_items):
-            state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip()
-        app_mod._save_emby_role_localization_auto_state_data(state_data)
+            all_new_items = [
+                item for item in recent_items
+                if str((item or {}).get("Id") or "").strip() not in seen_set
+            ]
+            new_items = all_new_items[:max_items] if max_items > 0 else list(all_new_items)
+            processed_new_ids = [
+                str((item or {}).get("Id") or "").strip()
+                for item in new_items
+                if str((item or {}).get("Id") or "").strip()
+            ]
+            kept_seen_ids = [
+                str((item or {}).get("Id") or "").strip()
+                for item in recent_items
+                if str((item or {}).get("Id") or "").strip() in seen_set
+            ]
+            state_data["seen_item_ids"] = (processed_new_ids + kept_seen_ids + seen_ids)[:1000]
+            if recent_items and len(new_items) == len(all_new_items):
+                state_data["last_seen_date_created"] = str((recent_items[0] or {}).get("DateCreated") or "").strip()
+            app_mod._save_emby_role_localization_auto_state_data(state_data)
         if not new_items:
             message = "增量模式未发现新入库条目。"
             if fetch_err:
