@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.89",
+    "date": "2026-12-25",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.89",
+    "changes": [
+      "修复角色中文化状态锁死锁、追剧空名单全放行及影巢中转高分穿透"
+    ]
+  },
+  {
     "version": "0.13.88",
     "date": "2026-12-23",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.88",
