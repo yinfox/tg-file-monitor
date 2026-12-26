@@ -49,7 +49,7 @@ def _emby_filter_items_by_path_prefixes(items, prefixes: list) -> list:
 
 
 def _parse_emby_gap_ignore_list(raw) -> dict:
-    tokens = re.split(r"[\n,;]+", str(raw or ""))
+    tokens = re.split(r"[\n,;，；、]+", str(raw or ""))
     ignore_series_ids = set()
     ignore_series_titles = set()
     ignore_season_by_id = set()

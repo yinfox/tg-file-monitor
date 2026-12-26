@@ -203,6 +203,65 @@ def _handle_emby_gap_fill_action(app_mod, config: dict, action: str):
                 flash(f"{label} 本就不在冷却中。", "info")
         return redirect(url_for("emby_manage", tab="gap_fill"))
 
+    if action == "ignore_emby_gap_item":
+        series_id = (request.form.get("emby_series_id") or "").strip()
+        title = (request.form.get("emby_title") or "").strip()
+        scope = (request.form.get("emby_ignore_scope") or "series").strip().lower()
+        season_num = app_mod._coerce_season_int((request.form.get("emby_season") or "").strip()) or 0
+        if not season_num:
+            season_label_raw = (request.form.get("emby_season_label") or "").strip()
+            m = re.search(r"(\d{1,2})", season_label_raw)
+            season_num = app_mod._coerce_season_int(m.group(1)) if m else 0
+        base_token = title or series_id
+        if not base_token:
+            flash("缺少忽略参数（剧名或 series_id）。", "danger")
+            return redirect(url_for("emby_manage", tab="gap_fill"))
+        if scope == "season" and season_num > 0:
+            entry = f"{base_token}:S{season_num:02d}"
+            label = f"{base_token} S{season_num:02d}"
+        else:
+            entry = base_token
+            label = f"{base_token}（整部剧）"
+
+        drama_cfg = config.setdefault("drama_calendar", {})
+        emby_cfg = app_mod._normalize_emby_gap_fill_config(drama_cfg.get("emby_gap_fill"))
+        raw_ignore = str(emby_cfg.get("ignore_list") or "").strip()
+        existing_tokens = [tok.strip() for tok in re.split(r"[\n,;，；、]+", raw_ignore) if tok.strip()]
+        existing_lower = {tok.lower() for tok in existing_tokens}
+        already_exists = entry.lower() in existing_lower
+        if not already_exists:
+            existing_tokens.append(entry)
+            emby_cfg["ignore_list"] = "\n".join(existing_tokens)
+            drama_cfg["emby_gap_fill"] = emby_cfg
+            config["drama_calendar"] = drama_cfg
+            app_mod.save_config(config)
+
+        ignore_rules = app_mod._parse_emby_gap_ignore_list(emby_cfg.get("ignore_list"))
+        current_state = app_mod.get_emby_gap_fill_scheduler_state() or {}
+        last_missing = current_state.get("last_missing_items") if isinstance(current_state.get("last_missing_items"), list) else []
+        filtered_missing = [
+            it for it in last_missing
+            if isinstance(it, dict) and not app_mod._emby_gap_ignore_match(
+                ignore_rules,
+                str(it.get("series_id") or "").strip(),
+                str(it.get("title") or "").strip(),
+                app_mod._coerce_season_int(it.get("season")) or 0,
+            )
+        ]
+        removed_count = len(last_missing) - len(filtered_missing)
+        if removed_count > 0:
+            app_mod._set_emby_gap_fill_scheduler_state(last_missing_items=filtered_missing)
+
+        app_mod._append_emby_gap_fill_log([
+            f"[{app_mod._format_scheduler_ts(time.time())}] [INFO] 手动加入忽略名单 entry={entry} existed={already_exists} pruned={removed_count}"
+        ])
+        if already_exists:
+            flash(f"{label} 已在忽略名单中。", "info")
+        else:
+            extra = f"，已从当前缺失列表移除 {removed_count} 条" if removed_count else ""
+            flash(f"已将 {label} 加入忽略名单{extra}，后续查漏与补缺会自动跳过。", "success")
+        return redirect(url_for("emby_manage", tab="gap_fill"))
+
     return None
 
 

@@ -1277,7 +1277,7 @@
                                     <div class="col-12">
                                         <label class="form-label small" for="drama_emby_ignore_list">忽略名单</label>
                                         <textarea class="form-control form-control-sm" id="drama_emby_ignore_list" name="drama_emby_ignore_list" rows="3"
-                                            placeholder="每行一条，例如：series-1 或 Slow Horses:S03">{{ emby_cfg.get('ignore_list', '') }}</textarea>
+                                            placeholder="每行一条（也支持中英文逗号、分号、顿号分隔），例如：幸福一家人 或 Slow Horses:S03">{{ emby_cfg.get('ignore_list', '') }}</textarea>
                                     </div>
                                     <div class="col-md-6 col-xl-4">
                                         <label class="form-label small" for="drama_emby_notify_user_ids">运行通知用户</label>
@@ -1385,6 +1385,26 @@
                                     <button type="submit" class="btn btn-outline-warning btn-sm w-100">清除冷却</button>
                                 </form>
                                 {% endif %}
+                                <div class="d-flex gap-1 mt-1">
+                                    <form action="{{ url_for('emby_manage') }}" method="POST" class="flex-fill" data-confirm-text="确认将 {{ item.get('title', '') }} {{ item.get('season_label', '') }} 加入忽略名单吗？后续查漏和补缺都会跳过这一季。">
+                                        <input type="hidden" name="action" value="ignore_emby_gap_item">
+                                        <input type="hidden" name="emby_series_id" value="{{ item.get('series_id', '') }}">
+                                        <input type="hidden" name="emby_title" value="{{ item.get('title', '') }}">
+                                        <input type="hidden" name="emby_season" value="{{ item.get('season', '') }}">
+                                        <input type="hidden" name="emby_season_label" value="{{ item.get('season_label', '') }}">
+                                        <input type="hidden" name="emby_ignore_scope" value="season">
+                                        <button type="submit" class="btn btn-outline-secondary btn-sm w-100">忽略此季</button>
+                                    </form>
+                                    <form action="{{ url_for('emby_manage') }}" method="POST" class="flex-fill" data-confirm-text="确认将 {{ item.get('title', '') }} 整部剧加入忽略名单吗？后续查漏和补缺都会跳过这部剧。">
+                                        <input type="hidden" name="action" value="ignore_emby_gap_item">
+                                        <input type="hidden" name="emby_series_id" value="{{ item.get('series_id', '') }}">
+                                        <input type="hidden" name="emby_title" value="{{ item.get('title', '') }}">
+                                        <input type="hidden" name="emby_season" value="{{ item.get('season', '') }}">
+                                        <input type="hidden" name="emby_season_label" value="{{ item.get('season_label', '') }}">
+                                        <input type="hidden" name="emby_ignore_scope" value="series">
+                                        <button type="submit" class="btn btn-outline-danger btn-sm w-100">忽略整剧</button>
+                                    </form>
+                                </div>
                             </div>
                             {% endfor %}
                         </div>
