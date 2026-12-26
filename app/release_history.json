@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.90",
+    "date": "2026-12-26",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.90",
+    "changes": [
+      "修复 Emby 查漏折叠多版本误报缺集及补缺选种忽略单集体积问题"
+    ]
+  },
+  {
     "version": "0.13.89",
     "date": "2026-12-25",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.89",
