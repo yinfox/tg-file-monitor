@@ -1365,7 +1365,7 @@ def _emby_fetch_episode_items(
     params_base = {
         "Fields": "PremiereDate,ParentIndexNumber,IndexNumber,LocationType,IsMissing,Name,SeriesName,Path,MediaSources",
     }
-    if uid:
+    if uid and is_missing is not None:
         params_base["UserId"] = uid
     if is_missing is True:
         params_base["IsMissing"] = "true"
@@ -1490,6 +1490,7 @@ def _emby_fetch_episode_index_bulk(
         return {}, "Emby 用户为空"
     parent_ids = [str(v or "").strip() for v in (library_ids or []) if str(v or "").strip()] or [""]
     variants = [
+        ("/Items", False, "全库未折叠索引"),
         ("/Items", True, "全库索引"),
         (f"/Users/{quote(uid, safe='')}/Items", False, "用户库索引"),
     ]

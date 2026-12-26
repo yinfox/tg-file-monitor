@@ -231,9 +231,14 @@ def _mp_select_covering_torrents(
     def _target_coverage(row) -> set:
         return set(wanted) if row[2] else (set(row[1]) & wanted)
 
+    def _per_ep_size(row) -> int:
+        total_bytes = max(0, int(row[6] or 0))
+        cover_len = max(1, len(row[1]) if row[1] else (len(wanted) if row[2] else 1))
+        return total_bytes // cover_len
+
     def _single_quality(row) -> tuple:
         extra_count = len(set(row[1]) - wanted) if not row[2] else 1000000
-        return (1 if not row[2] else 0, -extra_count, -row[7], row[4], 1 if row[5] else 0)
+        return (1 if not row[2] else 0, -extra_count, -row[7], _per_ep_size(row), row[4], 1 if row[5] else 0)
 
     full_cover_rows = [row for row in ranked if _target_coverage(row) >= wanted]
     if full_cover_rows:
@@ -247,9 +252,10 @@ def _mp_select_covering_torrents(
     def _combo_quality(combo: list) -> tuple:
         extra = sum(len(set(row[1]) - wanted) for row in combo if not row[2])
         prefer_total = sum(row[7] for row in combo)
+        size_total = sum(_per_ep_size(row) for row in combo)
         seeders_total = sum(row[4] for row in combo)
         years = sum(1 for row in combo if row[5])
-        return (-extra, -prefer_total, seeders_total, years)
+        return (-extra, -prefer_total, size_total, seeders_total, years)
 
     def _combo_size(combo: list) -> int:
         return sum(max(0, int(row[6] or 0)) for row in combo)
