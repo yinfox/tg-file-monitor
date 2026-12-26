@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.13.91",
+    "date": "2026-12-26",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.91",
+    "changes": [
+      "查漏结果支持一键忽略此季/整剧，并兼容中英文逗号顿号分隔"
+    ]
+  },
+  {
     "version": "0.13.90",
     "date": "2026-12-26",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.13.90",
