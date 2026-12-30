@@ -1285,3 +1285,75 @@ def test_message_shows_upgrade_episodes_and_series_status():
     )
     assert "雪中悍刀行 (2021) · 已完结" in ended_msg
     assert "已收录：S01E01-S01E38" in ended_msg
+
+
+def test_series_rebuild_sends_new_then_deletes_old_message(tmp_path, monkeypatch):
+    assert svc.default_auto_share_115_config()["series_delete_old_message"] is False
+    store = svc.AutoShareStore(str(tmp_path / "delmsg.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电视剧:/电视剧",
+            "debounce_seconds": 0,
+            "series_debounce_seconds": 0,
+            "series_rebuild_cooldown_seconds": 0,
+            "series_rebuild_on_update": True,
+            "series_edit_recent_message": False,
+            "series_delete_old_message": True,
+            "tg_bot_token": "tok123",
+            "tg_share_chat_id": "-1001",
+            "include_poster": False,
+            "db_path": str(tmp_path / "delmsg.db"),
+        }
+    }
+    store.upsert_share({
+        "media_key": "series:tmdb:233970",
+        "media_type": "series",
+        "title": "广州风云",
+        "year": 2026,
+        "tmdb_id": "233970",
+        "p115_cid": "111",
+        "p115_path": "/电视剧/国产剧/广州风云 (2026) {tmdb-233970}",
+        "share_code": "code1",
+        "share_url": "https://115cdn.com/s/code1",
+        "receive_code": "0928",
+        "last_episode": "S01E35",
+    }, now_ts=1000)
+    store.update_share_tg_message(
+        "series:tmdb:233970", chat_id="-1001", message_id=501, is_photo=False, message_ts=1000
+    )
+
+    calls = []
+    def fake_post(url, **kwargs):
+        calls.append((url.rsplit("/", 1)[-1], kwargs.get("json")))
+        resp = MagicMock()
+        resp.status_code = 200
+        if url.endswith("/sendMessage"):
+            resp.json.return_value = {"ok": True, "result": {"message_id": 502}}
+        else:
+            resp.json.return_value = {"ok": True, "result": True}
+        return resp
+
+    monkeypatch.setattr(svc, "requests_post", fake_post)
+    monkeypatch.setattr(svc, "_enrich_event_metadata_from_emby", lambda cfg, ev: ev)
+    svc.enqueue_webhook_event(
+        config,
+        {"Event": "library.new", "Item": {"Type": "Episode", "SeriesName": "广州风云", "ParentIndexNumber": 1, "IndexNumber": 36, "Path": "/media/电视剧/国产剧/广州风云 (2026) {tmdb-233970}/Season 1/S01E36.strm"}},
+        store=store,
+        now_ts=1100,
+    )
+    client = MagicMock()
+    client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "code2",
+        "share_url": "https://115cdn.com/s/code2?password=0928",
+        "receive_code": "0928",
+    }
+    res = svc.process_due_events_once(config, store=store, client=client, now_ts=1200)
+    assert res["results"][0]["status"] == "series_rebuilt"
+    assert res["results"][0]["edited_in_place"] is False
+    assert res["results"][0]["old_msg_deleted"] is True
+    # Order MUST be sendMessage first (for downstream TG monitors), then deleteMessage old
+    assert [c[0] for c in calls] == ["sendMessage", "deleteMessage"]
+    assert calls[1][1] == {"chat_id": "-1001", "message_id": 501}
+    assert store.get_share("series:tmdb:233970")["tg_message_id"] == 502

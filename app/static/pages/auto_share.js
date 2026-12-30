@@ -53,6 +53,7 @@
         seriesRebuild: document.getElementById('asSeriesRebuild'),
         seriesCancelOld: document.getElementById('asSeriesCancelOld'),
         seriesEditRecent: document.getElementById('asSeriesEditRecent'),
+        seriesDeleteOldMsg: document.getElementById('asSeriesDeleteOldMsg'),
         includePoster: document.getElementById('asIncludePoster'),
         includeOverview: document.getElementById('asIncludeOverview'),
         filterInclude: document.getElementById('asFilterInclude'),
@@ -142,6 +143,7 @@
         els.seriesRebuild.checked = cfg.series_rebuild_on_update !== false;
         els.seriesCancelOld.checked = !!cfg.series_cancel_old_share;
         els.seriesEditRecent.checked = !!cfg.series_edit_recent_message;
+        els.seriesDeleteOldMsg.checked = !!cfg.series_delete_old_message;
         els.includePoster.checked = cfg.include_poster !== false;
         els.includeOverview.checked = cfg.include_overview !== false;
         els.filterInclude.value = cfg.filter_include_keywords || '';
@@ -320,6 +322,7 @@
             series_rebuild_on_update: els.seriesRebuild.checked,
             series_cancel_old_share: els.seriesCancelOld.checked,
             series_edit_recent_message: els.seriesEditRecent.checked,
+            series_delete_old_message: els.seriesDeleteOldMsg.checked,
             include_poster: els.includePoster.checked,
             include_overview: els.includeOverview.checked,
             filter_include_keywords: els.filterInclude.value.trim(),

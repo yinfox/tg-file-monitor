@@ -95,6 +95,7 @@ def default_auto_share_115_config() -> dict:
         "series_rebuild_cooldown_seconds": 1800,
         "series_edit_recent_message": False,
         "series_edit_window_seconds": 7200,
+        "series_delete_old_message": False,
         "min_interval_seconds": 60,
         "max_per_hour": 10,
         "max_per_day": 40,
@@ -150,6 +151,7 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "series_rebuild_cooldown_seconds": _parse_int(src.get("series_rebuild_cooldown_seconds"), 1800, min_value=0, max_value=86400),
         "series_edit_recent_message": _parse_bool(src.get("series_edit_recent_message"), default=False),
         "series_edit_window_seconds": _parse_int(src.get("series_edit_window_seconds"), 7200, min_value=60, max_value=172800),
+        "series_delete_old_message": _parse_bool(src.get("series_delete_old_message"), default=False),
         "min_interval_seconds": _parse_int(src.get("min_interval_seconds"), 60, min_value=10, max_value=3600),
         "max_per_hour": _parse_int(src.get("max_per_hour"), 10, min_value=1, max_value=200),
         "max_per_day": _parse_int(src.get("max_per_day"), 40, min_value=1, max_value=500),
@@ -1662,6 +1664,43 @@ def edit_telegram_card(
 
 
 
+def delete_telegram_message(
+    config: dict,
+    share_cfg: dict,
+    chat_id: str,
+    message_id: int,
+    *,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    """Best-effort delete an old channel message (Telegram bots can delete within 48h)."""
+    token = _resolve_effective_tg_bot_token(config, share_cfg)
+    target_chat = str(chat_id or "").strip()
+    if not token:
+        return False, "未配置 Telegram Bot Token"
+    if not target_chat or not message_id:
+        return False, "缺少可删除的 Telegram 消息标识"
+    url = f"https://api.telegram.org/bot{token}/deleteMessage"
+    sender = post_fn or requests_post
+    try:
+        resp = sender(
+            url,
+            json={"chat_id": target_chat, "message_id": int(message_id)},
+            timeout=15,
+            config=config,
+            proxy_scope="telegram",
+        )
+        status_code = getattr(resp, "status_code", 0)
+        data = resp.json() if hasattr(resp, "json") else {}
+        if status_code == 200 and isinstance(data, dict) and data.get("ok"):
+            return True, ""
+        desc = (data.get("description") if isinstance(data, dict) else "") or f"HTTP {status_code}"
+        if "message to delete not found" in desc.lower():
+            return True, ""
+        return False, f"Telegram 删除旧消息失败: {desc}"
+    except Exception as exc:
+        return False, f"Telegram 删除旧消息异常: {exc}"
+
+
 def _split_keywords(raw: str) -> List[str]:
     return [tok.strip().lower() for tok in re.split(r"[\r\n,;]+", str(raw or "")) if tok.strip()]
 
@@ -1992,6 +2031,7 @@ def _create_and_publish_share(
     is_update: bool = False,
     old_share_code: str = "",
     edit_target: Optional[dict] = None,
+    delete_target: Optional[dict] = None,
 ) -> dict:
     media_key = event["media_key"]
     cid = str(event.get("target_cid") or "").strip()
@@ -2130,6 +2170,28 @@ def _create_and_publish_share(
             share_cfg["tg_admin_chat_id"],
             f"⚠️ 115 分享已创建但频道推送失败\n标题：{html.escape(event['title'])}\n原因：{html.escape(notify_err)}",
         )
+    old_msg_deleted = False
+    delete_warning = ""
+    if (
+        send_fn is send_telegram_html
+        and notify_ok
+        and not edited_in_place
+        and isinstance(delete_target, dict)
+        and int(delete_target.get("message_id") or 0) > 0
+        and str(delete_target.get("chat_id") or "").strip() == str(share_cfg.get("tg_share_chat_id") or "").strip()
+    ):
+        old_mid = int(delete_target["message_id"])
+        latest_share = store.get_share(media_key) or {}
+        new_mid = int(latest_share.get("tg_message_id") or 0)
+        if new_mid <= 0 or old_mid != new_mid:
+            del_ok, del_err = delete_telegram_message(
+                config, share_cfg, str(delete_target["chat_id"]).strip(), old_mid
+            )
+            if del_ok:
+                old_msg_deleted = True
+            else:
+                delete_warning = del_err
+
     old_code = str(old_share_code or "").strip()
     cancel_warning = ""
     if is_update and share_cfg.get("series_cancel_old_share") and old_code and old_code != share_code:
@@ -2141,7 +2203,7 @@ def _create_and_publish_share(
                     cancel_warning = f"旧分享 {old_code} 取消失败: {(c_res or {}).get('message', '')}"
             except Exception as exc:
                 cancel_warning = f"旧分享 {old_code} 取消异常: {exc}"
-    combined_warning = "；".join(w for w in (share_res.get("warning") or "", cancel_warning) if w)
+    combined_warning = "；".join(w for w in (share_res.get("warning") or "", cancel_warning, delete_warning) if w)
     return {
         "status": "series_rebuilt" if is_update else "shared",
         "share_url": share_url,
@@ -2150,6 +2212,7 @@ def _create_and_publish_share(
         "notify_ok": notify_ok,
         "notify_error": notify_err,
         "edited_in_place": edited_in_place,
+        "old_msg_deleted": old_msg_deleted,
         "warning": combined_warning,
     }
 
@@ -2259,6 +2322,12 @@ def process_due_events_once(
                                 "message_id": msg_id,
                                 "is_photo": bool(existing.get("tg_message_is_photo")),
                             }
+                    delete_target = None
+                    if not edit_target and share_cfg.get("series_delete_old_message", False):
+                        d_mid = int(existing.get("tg_message_id") or 0)
+                        d_chat = str(existing.get("tg_chat_id") or "").strip()
+                        if d_mid > 0 and d_chat:
+                            delete_target = {"chat_id": d_chat, "message_id": d_mid}
                     res = _create_and_publish_share(
                         store=active_store,
                         config=config,
@@ -2270,6 +2339,7 @@ def process_due_events_once(
                         is_update=True,
                         old_share_code=str(existing.get("share_code") or ""),
                         edit_target=edit_target,
+                        delete_target=delete_target,
                     )
                     results.append({"media_key": media_key, **res})
                     if res["status"] in ("rate_limited", "risk_control"):
@@ -3090,6 +3160,7 @@ __all__ = [
     "approve_pending_share",
     "default_auto_share_115_config",
     "delete_share_record",
+    "delete_telegram_message",
     "enqueue_webhook_event",
     "get_auto_share_status",
     "manual_share_media",
