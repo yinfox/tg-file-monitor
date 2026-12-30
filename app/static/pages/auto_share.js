@@ -42,6 +42,7 @@
         minInterval: document.getElementById('asMinInterval'),
         embyPollInterval: document.getElementById('asEmbyPollInterval'),
         embyPollEnabled: document.getElementById('asEmbyPollEnabled'),
+        detectUpgrades: document.getElementById('asDetectUpgrades'),
         maxHour: document.getElementById('asMaxHour'),
         maxDay: document.getElementById('asMaxDay'),
         riskPause: document.getElementById('asRiskPause'),
@@ -130,6 +131,7 @@
         els.minInterval.value = cfg.min_interval_seconds ?? 60;
         els.embyPollInterval.value = cfg.emby_poll_interval_seconds ?? 60;
         els.embyPollEnabled.checked = cfg.emby_poll_enabled !== false;
+        els.detectUpgrades.checked = cfg.detect_share_upgrades !== false;
         els.maxHour.value = cfg.max_per_hour ?? 10;
         els.maxDay.value = cfg.max_per_day ?? 40;
         els.riskPause.value = cfg.risk_pause_minutes ?? 180;
@@ -307,6 +309,7 @@
             min_interval_seconds: Number(els.minInterval.value || 60),
             emby_poll_interval_seconds: Number(els.embyPollInterval.value || 60),
             emby_poll_enabled: els.embyPollEnabled.checked,
+            detect_share_upgrades: els.detectUpgrades.checked,
             max_per_hour: Number(els.maxHour.value || 10),
             max_per_day: Number(els.maxDay.value || 40),
             risk_pause_minutes: Number(els.riskPause.value || 180),

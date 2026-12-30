@@ -1186,3 +1186,62 @@ def test_edit_telegram_card_and_in_place_rebuild(tmp_path, monkeypatch):
     assert calls[0][0].endswith("/editMessageCaption")
     assert calls[0][1]["message_id"] == 777
     assert "code2" in calls[0][1]["caption"]
+
+
+def test_poll_share_upgrades_detects_local_strm_mtime_and_skips_cloudnas(tmp_path):
+    import os
+    media_root = tmp_path / "media"
+    show_dir = media_root / "电视剧" / "国产剧" / "广州风云 (2026) {tmdb-233970}" / "Season 1"
+    show_dir.mkdir(parents=True)
+    ep35 = show_dir / "广州风云.2026.S01E35.第35集.strm"
+    ep36 = show_dir / "广州风云.2026.S01E36.第36集.strm"
+    ep35.write_text("/CloudNAS/115open/dummy35.mkv", encoding="utf-8")
+    ep36.write_text("/CloudNAS/115open/dummy36.mkv", encoding="utf-8")
+    os.utime(ep35, (1000, 1000))
+    os.utime(ep36, (1000, 1000))
+
+    store = svc.AutoShareStore(str(tmp_path / "upg.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": f"{media_root}/电视剧:/电视剧\n/CloudNAS/115open/电视剧:/电视剧",
+            "series_debounce_seconds": 600,
+            "series_rebuild_on_update": True,
+            "detect_share_upgrades": True,
+            "emby_poll_interval_seconds": 60,
+            "db_path": str(tmp_path / "upg.db"),
+        }
+    }
+    store.upsert_share({
+        "media_key": "series:tmdb:233970",
+        "media_type": "series",
+        "title": "广州风云",
+        "year": 2026,
+        "tmdb_id": "233970",
+        "p115_cid": "111",
+        "p115_path": "/电视剧/国产剧/广州风云 (2026) {tmdb-233970}",
+        "share_code": "code1",
+        "share_url": "https://115cdn.com/s/code1",
+        "receive_code": "0928",
+        "last_episode": "S01E36",
+    }, now_ts=1200)
+
+    # First run sets baseline watermark only
+    r0 = svc.poll_share_upgrades_once(config, store=store, now_ts=1300, force=True)
+    assert r0["status"] == "baseline_initialized"
+    assert r0["enqueued"] == 0
+
+    # Simulate Symedia overwriting S01E35 and S01E36 .strm at 1500/1520
+    os.utime(ep35, (1500, 1500))
+    os.utime(ep36, (1520, 1520))
+    r1 = svc.poll_share_upgrades_once(config, store=store, now_ts=1600, force=True)
+    assert r1["status"] == "ok"
+    assert r1["enqueued"] == 1
+    pending = store.list_due_pending_events(now_ts=1600, force_all=True)
+    assert len(pending) == 1
+    assert pending[0]["episodes"] == ["S01E35", "S01E36"]
+    assert pending[0]["ready_at"] == 2200
+
+    # Next poll with unchanged mtime does NOT re-enqueue
+    r2 = svc.poll_share_upgrades_once(config, store=store, now_ts=1700, force=True)
+    assert r2["enqueued"] == 0

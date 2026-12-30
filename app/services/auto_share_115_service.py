@@ -118,6 +118,7 @@ def default_auto_share_115_config() -> dict:
         "risk_pause_minutes": 180,
         "poll_interval_seconds": 10,
         "emby_poll_enabled": True,
+        "detect_share_upgrades": True,
         "emby_poll_interval_seconds": 60,
         "db_path": "",
     }
@@ -172,6 +173,7 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "risk_pause_minutes": _parse_int(src.get("risk_pause_minutes"), 180, min_value=5, max_value=10080),
         "poll_interval_seconds": _parse_int(src.get("poll_interval_seconds"), 10, min_value=3, max_value=300),
         "emby_poll_enabled": _parse_bool(src.get("emby_poll_enabled"), default=True),
+        "detect_share_upgrades": _parse_bool(src.get("detect_share_upgrades"), default=True),
         "emby_poll_interval_seconds": _parse_int(src.get("emby_poll_interval_seconds"), 60, min_value=15, max_value=3600),
         "db_path": str(src.get("db_path") or "").strip(),
     }
@@ -2583,6 +2585,168 @@ def poll_emby_new_items_once(
     }
 
 
+
+def _map_115_path_to_local_strm_dirs(p115_path: str, raw_path_map: str) -> List[str]:
+    """Reverse-map a 115 path to local non-FUSE (non-/CloudNAS) directories."""
+    norm_remote = _normalize_posix_path(p115_path)
+    if not norm_remote:
+        return []
+    matches: List[str] = []
+    for local_prefix, remote_prefix in parse_path_map(raw_path_map):
+        if not local_prefix or not remote_prefix:
+            continue
+        # Never scan CloudDrive2 FUSE mounts during periodic upgrade polling.
+        if local_prefix.lower().startswith("/cloudnas"):
+            continue
+        if norm_remote == remote_prefix:
+            cand = local_prefix
+        elif norm_remote.startswith(remote_prefix.rstrip("/") + "/"):
+            rel = norm_remote[len(remote_prefix.rstrip("/")) + 1:]
+            cand = posixpath.join(local_prefix, rel)
+        else:
+            continue
+        if cand not in matches and os.path.isdir(cand):
+            matches.append(cand)
+    return matches
+
+
+def _scan_recent_strm_mtimes(base_dir: str, min_mtime: int) -> Tuple[int, List[str]]:
+    """Fast local os.scandir over depth 0-2 looking for .strm files newer than min_mtime."""
+    max_mtime = 0
+    episodes: List[str] = []
+
+    def _visit(directory: str, depth: int) -> None:
+        nonlocal max_mtime
+        try:
+            with os.scandir(directory) as it:
+                for entry in it:
+                    if entry.is_dir(follow_symlinks=False):
+                        if depth < 2:
+                            _visit(entry.path, depth + 1)
+                        continue
+                    if not entry.name.lower().endswith(".strm"):
+                        continue
+                    try:
+                        mt = int(entry.stat(follow_symlinks=False).st_mtime)
+                    except OSError:
+                        continue
+                    if mt > min_mtime:
+                        if mt > max_mtime:
+                            max_mtime = mt
+                        ep = _infer_episode_from_path(entry.name)
+                        if ep and ep not in episodes:
+                            episodes.append(ep)
+        except OSError:
+            return
+
+    _visit(base_dir, 0)
+    return max_mtime, _sort_episodes(episodes)
+
+
+def poll_share_upgrades_once(
+    config: dict,
+    *,
+    store: Optional[AutoShareStore] = None,
+    now_ts: Optional[int] = None,
+    force: bool = False,
+) -> dict:
+    """Detect upgraded (洗版) episodes for already-shared series via local .strm mtime.
+
+    Emby keeps the same Item Id and DateCreated when a .strm is overwritten in place,
+    so DateCreated polling alone misses upgrades. Scanning local .strm files avoids
+    any CloudDrive2/115/Emby API load and feeds hits straight into the existing
+    series debounce + rebuild cooldown pipeline.
+    """
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    if not share_cfg.get("detect_share_upgrades", True) and not force:
+        return {"success": True, "status": "disabled", "enqueued": 0}
+    if not share_cfg.get("series_rebuild_on_update", True):
+        return {"success": True, "status": "rebuild_disabled", "enqueued": 0}
+
+    active_store = store or get_store_from_config(config)
+    now = int(now_ts if now_ts is not None else time.time())
+    if not force:
+        try:
+            last_poll = int(float(active_store.get_state("upgrade_poll_last_at", "0") or 0))
+        except Exception:
+            last_poll = 0
+        if last_poll > 0 and (now - last_poll) < share_cfg["emby_poll_interval_seconds"]:
+            return {"success": True, "status": "interval_skip", "enqueued": 0}
+
+    active_store.set_state("upgrade_poll_last_at", str(now))
+    baseline_raw = active_store.get_state("upgrade_poll_baseline_ts", "")
+    if not baseline_raw:
+        active_store.set_state("upgrade_poll_baseline_ts", str(now))
+        return {"success": True, "status": "baseline_initialized", "enqueued": 0}
+    try:
+        baseline_ts = int(float(baseline_raw or 0))
+    except Exception:
+        baseline_ts = now
+
+    try:
+        seen_mtimes = json.loads(active_store.get_state("upgrade_poll_seen_mtimes", "{}") or "{}")
+        if not isinstance(seen_mtimes, dict):
+            seen_mtimes = {}
+    except Exception:
+        seen_mtimes = {}
+
+    cutoff_floor = now - 86400
+    enqueued = 0
+    seen_dirty = False
+    for share in active_store.list_shares(limit=500):
+        if share.get("media_type") != "series":
+            continue
+        media_key = str(share.get("media_key") or "").strip()
+        p115_path = str(share.get("p115_path") or "").strip()
+        if not media_key or not p115_path:
+            continue
+        local_dirs = _map_115_path_to_local_strm_dirs(p115_path, share_cfg.get("path_map") or "")
+        if not local_dirs:
+            continue
+        updated_at = int(share.get("updated_at") or 0)
+        prev_seen = int(seen_mtimes.get(media_key) or 0)
+        min_mtime = max(updated_at + 10, prev_seen, baseline_ts, cutoff_floor)
+
+        best_mtime = 0
+        hit_eps: List[str] = []
+        for ldir in local_dirs:
+            mt, eps = _scan_recent_strm_mtimes(ldir, min_mtime)
+            if mt > best_mtime:
+                best_mtime = mt
+            for ep in eps:
+                if ep not in hit_eps:
+                    hit_eps.append(ep)
+        if best_mtime <= min_mtime:
+            continue
+
+        seen_mtimes[media_key] = best_mtime
+        seen_dirty = True
+        active_store.upsert_pending_event(
+            media_key=media_key,
+            media_type="series",
+            title=str(share.get("title") or ""),
+            year=share.get("year"),
+            tmdb_id=str(share.get("tmdb_id") or ""),
+            target_path=p115_path,
+            target_cid=str(share.get("p115_cid") or ""),
+            episodes=_sort_episodes(hit_eps),
+            source="strm_upgrade",
+            premiere_date="",
+            debounce_seconds=share_cfg["series_debounce_seconds"],
+            now_ts=now,
+        )
+        enqueued += 1
+
+    if seen_dirty:
+        # Keep map bounded to recent 500 keys
+        if len(seen_mtimes) > 500:
+            items_sorted = sorted(seen_mtimes.items(), key=lambda kv: int(kv[1] or 0), reverse=True)[:500]
+            seen_mtimes = dict(items_sorted)
+        active_store.set_state("upgrade_poll_seen_mtimes", json.dumps(seen_mtimes, ensure_ascii=False))
+
+    return {"success": True, "status": "ok", "enqueued": enqueued}
+
+
 def _auto_share_115_scheduler_loop() -> None:
     while not _AUTO_SHARE_115_STOP_EVENT.is_set():
         poll_seconds = 10
@@ -2593,6 +2757,8 @@ def _auto_share_115_scheduler_loop() -> None:
             if share_cfg["enabled"]:
                 if share_cfg["emby_poll_enabled"]:
                     poll_emby_new_items_once(config)
+                if share_cfg.get("detect_share_upgrades", True):
+                    poll_share_upgrades_once(config)
                 process_due_events_once(config)
         except Exception as exc:
             try:
@@ -2916,6 +3082,7 @@ __all__ = [
     "parse_path_map",
     "pause_auto_share",
     "poll_emby_new_items_once",
+    "poll_share_upgrades_once",
     "process_due_events_once",
     "resend_share_record",
     "resume_auto_share",
