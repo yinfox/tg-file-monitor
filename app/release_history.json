@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.10",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.10",
+    "changes": [
+      "将剧集原地编辑原消息默认值改为关闭，避免下游 TG 监控跳过更新"
+    ]
+  },
+  {
     "version": "0.15.09",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.09",
