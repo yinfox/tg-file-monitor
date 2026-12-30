@@ -1215,6 +1215,7 @@ def _fetch_series_episode_summary(
     config: dict,
     series_item_id: str,
     *,
+    target_path: str = "",
     get_fn: Optional[Callable[..., Any]] = None,
 ) -> dict:
     clean_id = str(series_item_id or "").strip()
@@ -1231,7 +1232,7 @@ def _fetch_series_episode_summary(
                 "ParentId": clean_id,
                 "IncludeItemTypes": "Episode",
                 "Recursive": "true",
-                "Fields": "MediaSources,MediaStreams",
+                "Fields": "Path,MediaSources,MediaStreams",
                 "Limit": "500",
                 "api_key": api_key,
             },
@@ -1251,9 +1252,21 @@ def _fetch_series_episode_summary(
     file_count = 0
     latest_spec = ""
     latest_ep_key = (-1, -1)
+    share_cfg = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+    want_target = _normalize_posix_path(target_path) if target_path else ""
+    path_map_raw = share_cfg.get("path_map") or ""
     for ep in items:
         if not isinstance(ep, dict):
             continue
+        ep_path = str(ep.get("Path") or "").strip()
+        if ep_path and (want_target or path_map_raw):
+            mapped_ep_dir, ep_map_err = map_local_path_to_115(
+                ep_path, "series", path_map_raw, is_already_115_path=False
+            )
+            if ep_map_err:
+                continue
+            if want_target and _normalize_posix_path(mapped_ep_dir) != want_target:
+                continue
         file_count += 1
         sources = ep.get("MediaSources")
         if isinstance(sources, list) and sources and isinstance(sources[0], dict):
@@ -1363,14 +1376,27 @@ def _enrich_event_metadata_from_emby(
             if getattr(resp, "status_code", 0) == 200:
                 tmdb_want = str(enriched.get("tmdb_id") or "").strip()
                 candidates = (resp.json() or {}).get("Items") or []
+                share_cfg_enrich = normalize_auto_share_115_config((config or {}).get("auto_share_115"))
+                pm_enrich = share_cfg_enrich.get("path_map") or ""
+                norm_target_enrich = _normalize_posix_path(target_path) if target_path else ""
+                whitelisted_cands = []
                 for cand in candidates:
                     if not isinstance(cand, dict):
                         continue
+                    c_path = str(cand.get("Path") or "").strip()
+                    mapped_c, c_err = map_local_path_to_115(c_path, media_type, pm_enrich, is_already_115_path=False) if pm_enrich and c_path else ("", "")
+                    if not c_err:
+                        if norm_target_enrich and mapped_c and _normalize_posix_path(mapped_c) == norm_target_enrich:
+                            whitelisted_cands.insert(0, cand)
+                        else:
+                            whitelisted_cands.append(cand)
+                pool = whitelisted_cands or [c for c in candidates if isinstance(c, dict)]
+                for cand in pool:
                     if tmdb_want and _extract_tmdb_id({}, cand) == tmdb_want:
                         raw_item = cand
                         break
-                if raw_item is None and candidates and isinstance(candidates[0], dict):
-                    raw_item = candidates[0]
+                if raw_item is None and pool:
+                    raw_item = pool[0]
     except Exception:
         raw_item = None
 
@@ -1392,7 +1418,7 @@ def _enrich_event_metadata_from_emby(
     if media_type == "series":
         series_lookup = str(meta.get("poster_item_id") or enriched.get("series_id") or lookup_id or "").strip()
         if series_lookup and (not enriched.get("episodes") or not meta.get("specs") or not meta.get("size_text")):
-            ep_info = _fetch_series_episode_summary(config, series_lookup, get_fn=fetcher)
+            ep_info = _fetch_series_episode_summary(config, series_lookup, target_path=target_path, get_fn=fetcher)
             if ep_info:
                 if ep_info.get("episode_summary") and not meta.get("episode_summary"):
                     meta["episode_summary"] = ep_info["episode_summary"]

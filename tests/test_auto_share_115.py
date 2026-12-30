@@ -897,3 +897,43 @@ def test_air_date_filter_and_path_tmdb_extraction(tmp_path):
     )
     assert res["results"][0]["status"] == "filtered"
     assert sent == []
+
+
+def test_series_episode_summary_excludes_guangya_non_whitelist_copies():
+    config = {
+        "drama_calendar": {"emby_gap_fill": {"base_url": "http://127.0.0.1:8096", "api_key": "k"}},
+        "auto_share_115": {"path_map": "/media/电视剧:/电视剧\n/media/电影:/电影"},
+    }
+    ep_resp = MagicMock()
+    ep_resp.status_code = 200
+    ep_resp.json.return_value = {
+        "Items": [
+            {
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": "/media/电视剧/国产剧/美顺与长生 (2026) {tmdb-286160}/Season 1/S01E01.strm",
+                "MediaSources": [{"Size": 8 * 1024**3, "MediaStreams": [{"Type": "Video", "Width": 3840, "Codec": "hevc"}]}],
+            },
+            {
+                "ParentIndexNumber": 1,
+                "IndexNumber": 1,
+                "Path": "/media/光鸭/电视剧/国产剧/美顺与长生 (2026) {tmdb-286160}/Season 1/S01E01.strm",
+                "MediaSources": [{"Size": 12 * 1024**3, "MediaStreams": [{"Type": "Video", "Width": 3840, "Codec": "hevc"}]}],
+            },
+            {
+                "ParentIndexNumber": 1,
+                "IndexNumber": 7,
+                "Path": "/media/光鸭/电视剧/国产剧/美顺与长生 (2026) {tmdb-286160}/Season 1/S01E07.strm",
+                "MediaSources": [{"Size": 10 * 1024**3, "MediaStreams": [{"Type": "Video", "Width": 3840, "Codec": "hevc"}]}],
+            },
+        ]
+    }
+    summary = svc._fetch_series_episode_summary(
+        config,
+        "1298555",
+        target_path="/电视剧/国产剧/美顺与长生 (2026) {tmdb-286160}",
+        get_fn=lambda *a, **kw: ep_resp,
+    )
+    assert summary["file_count"] == 1
+    assert summary["size_text"] == "8.00 GiB"
+    assert summary["episode_summary"] == "S01E01"
