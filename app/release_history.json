@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.09",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.09",
+    "changes": [
+      "优化剧集连续入库自动分享：独立剧集防抖、同剧重建冷却与 TG 近期消息原地编辑"
+    ]
+  },
+  {
     "version": "0.15.08",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.08",
