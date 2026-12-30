@@ -1245,3 +1245,43 @@ def test_poll_share_upgrades_detects_local_strm_mtime_and_skips_cloudnas(tmp_pat
     # Next poll with unchanged mtime does NOT re-enqueue
     r2 = svc.poll_share_upgrades_once(config, store=store, now_ts=1700, force=True)
     assert r2["enqueued"] == 0
+
+
+def test_message_shows_upgrade_episodes_and_series_status():
+    ended_meta = svc._extract_rich_metadata({"Status": "Ended"}, "/电视剧/国产剧/雪中悍刀行 (2021)", "series")
+    assert ended_meta["series_status"] == "已完结"
+    cont_meta = svc._extract_rich_metadata({"Status": "Continuing"}, "/电视剧/国产剧/广州风云 (2026)", "series")
+    assert cont_meta["series_status"] == "更新中"
+    mv_meta = svc._extract_rich_metadata({"Status": "Ended"}, "/电影/测试 (2026)", "movie")
+    assert "series_status" not in mv_meta
+
+    upgrade_msg = svc._format_share_message(
+        {
+            "media_type": "series",
+            "title": "广州风云",
+            "year": 2026,
+            "source": "strm_upgrade",
+            "episodes": ["S01E35", "S01E36"],
+            "meta": {"series_status": "更新中", "episode_summary": "S01E01-S01E36"},
+        },
+        "https://115cdn.com/s/test1",
+        "0928",
+        is_update=True,
+    )
+    assert "广州风云 (2026) · 更新中" in upgrade_msg
+    assert "洗版：S01E35、S01E36" in upgrade_msg
+    assert "已收录：S01E01-S01E36" in upgrade_msg
+
+    ended_msg = svc._format_share_message(
+        {
+            "media_type": "series",
+            "title": "雪中悍刀行",
+            "year": 2021,
+            "meta": {"series_status": "已完结", "episode_summary": "S01E01-S01E38"},
+        },
+        "https://115cdn.com/s/test2",
+        "0928",
+        is_update=False,
+    )
+    assert "雪中悍刀行 (2021) · 已完结" in ended_msg
+    assert "已收录：S01E01-S01E38" in ended_msg

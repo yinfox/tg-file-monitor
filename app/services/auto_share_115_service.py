@@ -1198,6 +1198,12 @@ def _extract_rich_metadata(raw_item: dict, target_path: str, media_type: str) ->
     category = _infer_category_from_path(target_path)
     if category:
         meta["category"] = category
+    if media_type == "series":
+        raw_status = str(raw_item.get("Status") or "").strip().lower()
+        if raw_status == "ended":
+            meta["series_status"] = "已完结"
+        elif raw_status in ("continuing", "returning", "returning series", "airing"):
+            meta["series_status"] = "更新中"
     genres = [str(g).strip() for g in (raw_item.get("Genres") or []) if str(g).strip()]
     if genres:
         meta["genres"] = genres[:4]
@@ -1419,7 +1425,7 @@ def _enrich_event_metadata_from_emby(
                 f"{base_url}/emby/Items",
                 params={
                     "Ids": lookup_id,
-                    "Fields": "Path,ProviderIds,ProductionYear,Overview,Genres,People,MediaSources,MediaStreams",
+                    "Fields": "Path,ProviderIds,ProductionYear,Overview,Genres,People,MediaSources,MediaStreams,Status",
                     "api_key": api_key,
                 },
                 timeout=10,
@@ -1437,7 +1443,7 @@ def _enrich_event_metadata_from_emby(
                     "SearchTerm": str(enriched.get("title")),
                     "IncludeItemTypes": "Movie" if media_type == "movie" else "Series",
                     "Recursive": "true",
-                    "Fields": "Path,ProviderIds,ProductionYear,Overview,Genres,People,MediaSources,MediaStreams",
+                    "Fields": "Path,ProviderIds,ProductionYear,Overview,Genres,People,MediaSources,MediaStreams,Status",
                     "Limit": "5",
                     "api_key": api_key,
                 },
@@ -1727,11 +1733,15 @@ def _render_custom_template(
     meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
     year = event.get("year")
     episodes = event.get("episodes") or []
+    is_upgrade = str(event.get("source") or "").strip() == "strm_upgrade"
     if episodes:
         ep_text = "、".join(episodes[:12])
         if len(episodes) > 12:
             ep_text += f" 等 {len(episodes)} 集"
-        ep_display = ("更新至 " if is_update else "") + ep_text
+        if is_upgrade:
+            ep_display = f"洗版：{ep_text}"
+        else:
+            ep_display = ("更新至 " if is_update else "") + ep_text
     elif meta.get("episode_summary"):
         ep_display = ("更新至：" if is_update else "已收录：") + str(meta["episode_summary"])
     else:
@@ -1744,6 +1754,7 @@ def _render_custom_template(
 
     values = {
         "type_tag": "电影" if media_type == "movie" else "剧集",
+        "series_status": html.escape(str(meta.get("series_status") or "")) if media_type == "series" else "",
         "title": html.escape(str(event.get("title") or "未命名媒体")),
         "year": html.escape(str(year)) if year else "",
         "year_str": f" ({year})" if year else "",
@@ -1784,17 +1795,25 @@ def _format_share_message(event: dict, share_url: str, receive_code: str, *, is_
     type_tag = "电影" if media_type == "movie" else "剧集"
     meta = event.get("meta") if isinstance(event.get("meta"), dict) else {}
 
-    head_lines: List[str] = [f"<b>[{type_tag}]: {title}{year_str}</b>"]
+    series_status = str(meta.get("series_status") or "").strip() if media_type == "series" else ""
+    status_suffix = f" · {html.escape(series_status)}" if series_status else ""
+    head_lines: List[str] = [f"<b>[{type_tag}]: {title}{year_str}{status_suffix}</b>"]
     episodes = event.get("episodes") or []
+    is_upgrade = str(event.get("source") or "").strip() == "strm_upgrade"
     if episodes:
         ep_text = "、".join(episodes[:12])
         if len(episodes) > 12:
             ep_text += f" 等 {len(episodes)} 集"
-        prefix = "更新至 " if is_update else ""
-        head_lines.append(f"{prefix}{html.escape(ep_text)}")
+        if is_upgrade:
+            head_lines.append(f"洗版：{html.escape(ep_text)}")
+            if meta.get("episode_summary"):
+                head_lines.append(f"已收录：{html.escape(str(meta['episode_summary']))}")
+        else:
+            prefix = "更新至 " if is_update else ""
+            head_lines.append(f"{prefix}{html.escape(ep_text)}")
     elif meta.get("episode_summary"):
         prefix = "已收录：" if not is_update else "更新至："
-        head_lines.append(f"{prefix}{html.escape(str(meta["episode_summary"]))}")
+        head_lines.append(f"{prefix}{html.escape(str(meta['episode_summary']))}")
 
     quote_lines: List[str] = []
     if meta.get("specs"):
