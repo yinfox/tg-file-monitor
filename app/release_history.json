@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.02",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.02",
+    "changes": [
+      "fix(bot): 识别 115 分享链接后单独标注的提取码（感谢 PR #4 @ALight777）"
+    ]
+  },
+  {
     "version": "0.15.01",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.01",
