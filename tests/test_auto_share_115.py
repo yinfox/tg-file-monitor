@@ -152,6 +152,7 @@ def test_debounce_dedup_series_reuse_and_rate_limit(tmp_path):
             "min_interval_seconds": 60,
             "max_per_hour": 10,
             "max_per_day": 40,
+            "series_rebuild_on_update": False,
             "tg_share_chat_id": "-1001",
             "tg_admin_chat_id": "999",
             "db_path": str(tmp_path / "auto_share.db"),
@@ -937,3 +938,79 @@ def test_series_episode_summary_excludes_guangya_non_whitelist_copies():
     assert summary["file_count"] == 1
     assert summary["size_text"] == "8.00 GiB"
     assert summary["episode_summary"] == "S01E01"
+
+
+def test_series_update_rebuilds_snapshot_share_and_cancels_old(tmp_path, monkeypatch):
+    # Verify Client115.cancel_share_link calls share_update with action="cancel"
+    monkeypatch.setattr("app.api_115.P115CLIENT_AVAILABLE", True)
+    fake_p115 = _FakeP115Client()
+    c115 = _make_client115(fake_p115)
+    cancel_res = c115.cancel_share_link("oldcode1")
+    assert cancel_res["success"] is True
+    assert fake_p115.calls[-1] == ("share_update", {"share_code": "oldcode1", "action": "cancel"})
+
+    store = svc.AutoShareStore(str(tmp_path / "rebuild.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电视剧:/电视剧",
+            "debounce_seconds": 0,
+            "min_interval_seconds": 10,
+            "series_rebuild_on_update": True,
+            "series_cancel_old_share": True,
+            "tg_share_chat_id": "-1001",
+            "db_path": str(tmp_path / "rebuild.db"),
+        }
+    }
+    store.upsert_share({
+        "media_key": "series:tmdb:286160",
+        "media_type": "series",
+        "title": "美顺与长生",
+        "year": 2026,
+        "tmdb_id": "286160",
+        "p115_cid": "999",
+        "p115_path": "/电视剧/国产剧/美顺与长生 (2026) {tmdb-286160}",
+        "share_code": "oldcode1",
+        "share_url": "https://115cdn.com/s/oldcode1",
+        "receive_code": "0928",
+        "last_episode": "S01E08",
+    }, now_ts=1000)
+
+    svc.enqueue_webhook_event(
+        config,
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Episode",
+                "SeriesName": "美顺与长生",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 7,
+                "Path": "/media/电视剧/国产剧/美顺与长生 (2026) {tmdb-286160}/Season 1/S01E07.strm",
+            },
+        },
+        store=store,
+        now_ts=1050,
+    )
+    client = MagicMock()
+    client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "newcode2",
+        "share_url": "https://115cdn.com/s/newcode2?password=1234",
+        "receive_code": "1234",
+    }
+    client.cancel_share_link.return_value = {"success": True, "share_code": "oldcode1"}
+    sent = []
+    res = svc.process_due_events_once(
+        config,
+        store=store,
+        client=client,
+        send_fn=lambda *a: (sent.append(a[3]) or (True, "")),
+        now_ts=1060,
+    )
+    assert res["results"][0]["status"] == "series_rebuilt"
+    client.create_share_link.assert_called_once()
+    client.cancel_share_link.assert_called_once_with("oldcode1")
+    updated = store.get_share("series:tmdb:286160")
+    assert updated["share_code"] == "newcode2"
+    assert "newcode2" in sent[0]
+    assert "更新至 S01E07" in sent[0]

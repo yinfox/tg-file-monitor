@@ -97,6 +97,8 @@ def default_auto_share_115_config() -> dict:
         "share_duration_days": -1,
         "custom_receive_code": "",
         "notify_on_movie_upgrade": False,
+        "series_rebuild_on_update": True,
+        "series_cancel_old_share": False,
         "require_approval": False,
         "include_poster": True,
         "include_overview": True,
@@ -145,6 +147,8 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "share_duration_days": duration_days,
         "custom_receive_code": recv_code,
         "notify_on_movie_upgrade": _parse_bool(src.get("notify_on_movie_upgrade"), default=False),
+        "series_rebuild_on_update": _parse_bool(src.get("series_rebuild_on_update"), default=True),
+        "series_cancel_old_share": _parse_bool(src.get("series_cancel_old_share"), default=False),
         "require_approval": _parse_bool(src.get("require_approval"), default=False),
         "include_poster": _parse_bool(src.get("include_poster"), default=True),
         "include_overview": _parse_bool(src.get("include_overview"), default=True),
@@ -1833,6 +1837,8 @@ def _create_and_publish_share(
     client: Any,
     now_ts: int,
     send_fn: Callable[..., Tuple[bool, str]],
+    is_update: bool = False,
+    old_share_code: str = "",
 ) -> dict:
     media_key = event["media_key"]
     cid = str(event.get("target_cid") or "").strip()
@@ -1907,7 +1913,7 @@ def _create_and_publish_share(
         rich_event,
         share_url,
         receive_code,
-        is_update=False,
+        is_update=is_update,
         include_overview=bool(share_cfg.get("include_overview", True)),
         custom_template=str(share_cfg.get("custom_template") or ""),
         footer_text=str(share_cfg.get("footer_text") or ""),
@@ -1925,14 +1931,26 @@ def _create_and_publish_share(
             share_cfg["tg_admin_chat_id"],
             f"⚠️ 115 分享已创建但频道推送失败\n标题：{html.escape(event['title'])}\n原因：{html.escape(notify_err)}",
         )
+    old_code = str(old_share_code or "").strip()
+    cancel_warning = ""
+    if is_update and share_cfg.get("series_cancel_old_share") and old_code and old_code != share_code:
+        canceler = getattr(client, "cancel_share_link", None)
+        if callable(canceler):
+            try:
+                c_res = canceler(old_code)
+                if not (isinstance(c_res, dict) and c_res.get("success")):
+                    cancel_warning = f"旧分享 {old_code} 取消失败: {(c_res or {}).get('message', '')}"
+            except Exception as exc:
+                cancel_warning = f"旧分享 {old_code} 取消异常: {exc}"
+    combined_warning = "；".join(w for w in (share_res.get("warning") or "", cancel_warning) if w)
     return {
-        "status": "shared",
+        "status": "series_rebuilt" if is_update else "shared",
         "share_url": share_url,
         "receive_code": receive_code,
         "p115_cid": cid,
         "notify_ok": notify_ok,
         "notify_error": notify_err,
-        "warning": share_res.get("warning") or "",
+        "warning": combined_warning,
     }
 
 
@@ -1999,7 +2017,39 @@ def process_due_events_once(
                     active_store.delete_pending_event(media_key)
                     continue
 
-                # Series already shared: reuse existing share link and push update reminder.
+                # Series already shared: 115 folder shares are creation-time snapshots,
+                # so rebuild by default when new episodes arrive (optional legacy reuse).
+                if share_cfg.get("series_rebuild_on_update", True):
+                    if active_client is None:
+                        active_client, client_err = _get_115_client_for_config(config)
+                        if active_client is None:
+                            active_store.set_state("last_error", client_err)
+                            results.append({"media_key": media_key, "status": "failed", "message": client_err})
+                            break
+                    # Reuse cached cid when target_path matches to save an extra fs_dir_getid call
+                    rebuild_event = dict(event)
+                    if not rebuild_event.get("target_cid") and existing.get("p115_cid"):
+                        old_path_norm = _normalize_posix_path(existing.get("p115_path") or "")
+                        new_path_norm = _normalize_posix_path(rebuild_event.get("target_path") or "")
+                        if not new_path_norm or old_path_norm == new_path_norm:
+                            rebuild_event["target_cid"] = str(existing["p115_cid"])
+                    res = _create_and_publish_share(
+                        store=active_store,
+                        config=config,
+                        share_cfg=share_cfg,
+                        event=rebuild_event,
+                        client=active_client,
+                        now_ts=now,
+                        send_fn=sender,
+                        is_update=True,
+                        old_share_code=str(existing.get("share_code") or ""),
+                    )
+                    results.append({"media_key": media_key, **res})
+                    if res["status"] in ("rate_limited", "risk_control"):
+                        break
+                    active_store.delete_pending_event(media_key)
+                    continue
+
                 episodes = event.get("episodes") or []
                 last_ep = episodes[-1] if episodes else existing.get("last_episode") or ""
                 active_store.update_share_last_episode(media_key, last_ep, now_ts=now)

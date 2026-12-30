@@ -47,6 +47,8 @@
         recvCode: document.getElementById('asRecvCode'),
         requireApproval: document.getElementById('asRequireApproval'),
         notifyUpgrade: document.getElementById('asNotifyUpgrade'),
+        seriesRebuild: document.getElementById('asSeriesRebuild'),
+        seriesCancelOld: document.getElementById('asSeriesCancelOld'),
         includePoster: document.getElementById('asIncludePoster'),
         includeOverview: document.getElementById('asIncludeOverview'),
         filterInclude: document.getElementById('asFilterInclude'),
@@ -130,6 +132,8 @@
         els.recvCode.value = cfg.custom_receive_code || '';
         els.requireApproval.checked = !!cfg.require_approval;
         els.notifyUpgrade.checked = !!cfg.notify_on_movie_upgrade;
+        els.seriesRebuild.checked = cfg.series_rebuild_on_update !== false;
+        els.seriesCancelOld.checked = !!cfg.series_cancel_old_share;
         els.includePoster.checked = cfg.include_poster !== false;
         els.includeOverview.checked = cfg.include_overview !== false;
         els.filterInclude.value = cfg.filter_include_keywords || '';
@@ -302,6 +306,8 @@
             custom_receive_code: els.recvCode.value.trim(),
             require_approval: els.requireApproval.checked,
             notify_on_movie_upgrade: els.notifyUpgrade.checked,
+            series_rebuild_on_update: els.seriesRebuild.checked,
+            series_cancel_old_share: els.seriesCancelOld.checked,
             include_poster: els.includePoster.checked,
             include_overview: els.includeOverview.checked,
             filter_include_keywords: els.filterInclude.value.trim(),

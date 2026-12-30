@@ -2064,6 +2064,32 @@ class Client115:
             "risk_control": False,
         }
 
+
+    def cancel_share_link(self, share_code: str, timeout_seconds: int = None) -> Dict[str, Any]:
+        """取消已创建的 115 分享链接（best-effort）。"""
+        code = str(share_code or "").strip()
+        if not code:
+            return {"success": False, "error": "EMPTY_SHARE_CODE", "message": "缺少 share_code"}
+        if not self.cookie:
+            return {"success": False, "error": "MISSING_COOKIE", "message": "未配置 115 Cookie"}
+        if not P115CLIENT_AVAILABLE or self.p115_client is None:
+            detail = self.p115_client_init_error or P115CLIENT_IMPORT_ERROR or "p115client 不可用"
+            return {"success": False, "error": "P115_UNAVAILABLE", "message": f"p115client 不可用: {detail}"}
+        api_timeout = self._coerce_share_api_timeout(timeout_seconds)
+        try:
+            resp = self._call_share_api(
+                "share_update",
+                self.p115_client.share_update,
+                {"share_code": code, "action": "cancel"},
+                api_timeout,
+            )
+        except Exception as e:
+            return {"success": False, "error": "SHARE_CANCEL_EXCEPTION", "message": str(e)}
+        failed, errno, err_msg = _p115_response_failure(resp)
+        if failed:
+            return {"success": False, "error": "SHARE_CANCEL_FAILED", "errno": errno, "message": err_msg}
+        return {"success": True, "share_code": code}
+
     def receive_share_link(
         self,
         link: str,
