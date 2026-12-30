@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.05",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.05",
+    "changes": [
+      "修复自动发布资源统计剧集文件数/大小时混入光鸭等非 115 白名单副本的问题"
+    ]
+  },
+  {
     "version": "0.15.03",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.03",
