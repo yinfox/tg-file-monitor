@@ -1120,6 +1120,9 @@ def test_series_rebuild_cooldown_defers_and_batches(tmp_path):
 
 
 def test_edit_telegram_card_and_in_place_rebuild(tmp_path, monkeypatch):
+
+    assert svc.default_auto_share_115_config()["series_edit_recent_message"] is False
+    assert svc.normalize_auto_share_115_config({})["series_edit_recent_message"] is False
     store = svc.AutoShareStore(str(tmp_path / "edit.db"))
     config = {
         "auto_share_115": {

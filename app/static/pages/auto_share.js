@@ -139,7 +139,7 @@
         els.notifyUpgrade.checked = !!cfg.notify_on_movie_upgrade;
         els.seriesRebuild.checked = cfg.series_rebuild_on_update !== false;
         els.seriesCancelOld.checked = !!cfg.series_cancel_old_share;
-        els.seriesEditRecent.checked = cfg.series_edit_recent_message !== false;
+        els.seriesEditRecent.checked = !!cfg.series_edit_recent_message;
         els.includePoster.checked = cfg.include_poster !== false;
         els.includeOverview.checked = cfg.include_overview !== false;
         els.filterInclude.value = cfg.filter_include_keywords || '';

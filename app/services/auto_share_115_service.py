@@ -93,7 +93,7 @@ def default_auto_share_115_config() -> dict:
         "debounce_seconds": 60,
         "series_debounce_seconds": 600,
         "series_rebuild_cooldown_seconds": 1800,
-        "series_edit_recent_message": True,
+        "series_edit_recent_message": False,
         "series_edit_window_seconds": 7200,
         "min_interval_seconds": 60,
         "max_per_hour": 10,
@@ -147,7 +147,7 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "debounce_seconds": _parse_int(src.get("debounce_seconds"), 60, min_value=0, max_value=3600),
         "series_debounce_seconds": _parse_int(src.get("series_debounce_seconds"), 600, min_value=0, max_value=86400),
         "series_rebuild_cooldown_seconds": _parse_int(src.get("series_rebuild_cooldown_seconds"), 1800, min_value=0, max_value=86400),
-        "series_edit_recent_message": _parse_bool(src.get("series_edit_recent_message"), default=True),
+        "series_edit_recent_message": _parse_bool(src.get("series_edit_recent_message"), default=False),
         "series_edit_window_seconds": _parse_int(src.get("series_edit_window_seconds"), 7200, min_value=60, max_value=172800),
         "min_interval_seconds": _parse_int(src.get("min_interval_seconds"), 60, min_value=10, max_value=3600),
         "max_per_hour": _parse_int(src.get("max_per_hour"), 10, min_value=1, max_value=200),
@@ -2227,7 +2227,7 @@ def process_due_events_once(
                         if not new_path_norm or old_path_norm == new_path_norm:
                             rebuild_event["target_cid"] = str(existing["p115_cid"])
                     edit_target = None
-                    if share_cfg.get("series_edit_recent_message", True):
+                    if share_cfg.get("series_edit_recent_message", False):
                         edit_window = int(share_cfg.get("series_edit_window_seconds") or 7200)
                         msg_id = int(existing.get("tg_message_id") or 0)
                         msg_ts = int(existing.get("tg_message_ts") or 0)
