@@ -5,7 +5,7 @@ import os
 import tempfile
 import requests
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 from app import bot_monitor
 from app.api_guangya import ClientGuangya, GuangyaAuthError
@@ -27,6 +27,60 @@ class BotMonitorShareLinkTestCase(unittest.TestCase):
     def test_non_115_url_with_hyphenated_query_is_not_detected_as_115_share_code(self):
         text = "https://youtu.be/dQw4w9WgXcQ?si=abcdefgh-ijkl"
         self.assertEqual(bot_monitor._extract_115_share_link(text), "")
+
+    def test_115_channel_card_passes_separate_code_to_list_and_receive(self):
+        text = (
+            "[剧集]: 示例剧 (2026)\nS01E09\n4K HDR 10 HEVC AAC 2.0\n"
+            "文件：15 个 | 大小：49.16 GiB\n🍿 TMDB ID：123456\n\n"
+            "🔗 链接：https://115cdn.com/s/swexample01\n🔑 提取码：0123\ncid=456"
+        )
+        event = SimpleNamespace(message=SimpleNamespace(message=text), reply=AsyncMock())
+        client = bot_monitor.Client115.__new__(bot_monitor.Client115)
+        client.p115_client = Mock()
+        client.p115_client.share_snap.return_value = {"data": {"list": [{"fid": "123"}]}}
+        client.p115_client.share_receive.return_value = {"state": True}
+        with patch.object(bot_monitor, "get_115_client", return_value=(client, "")), \
+             patch.object(bot_monitor, "_log_bot_share_transfer_result"):
+            handled = asyncio.run(bot_monitor._bot_message_service.handle_115_share_flow(
+                bot_monitor, event, text, {}, 42,
+            ))
+
+        self.assertTrue(handled)
+        for method in (client.p115_client.share_snap, client.p115_client.share_receive):
+            method.assert_called_once()
+            payload = method.call_args.args[0]
+            self.assertEqual(payload["share_code"], "swexample01")
+            self.assertEqual(payload["receive_code"], "0123")
+        self.assertEqual(client.p115_client.share_receive.call_args.args[0]["cid"], "456")
+
+    def test_115_separate_code_is_bound_to_the_selected_link(self):
+        url = "https://115.com/s/swexample01"
+        other = "https://share.115.com/swexample02"
+        self.assertEqual(bot_monitor._extract_115_share_link(
+            f"{url} 提取码: aB09\n{other}\n🔑 提取码：9999"
+        ), f"{url}?password=aB09")
+        self.assertEqual(bot_monitor._extract_115_share_link(
+            f"{other}\r\n🔑 提取码：\u00a00123"
+        ), f"{other}?password=0123")
+        for suffix in (
+            "\n🍿 TMDB ID：123456\ncid=456",
+            f"\n{other}\n🔑 提取码：9999",
+            "\n光鸭：https://www.guangyapan.com/s/example\n提取码：9999",
+            "\n🔑 提取码：\ncid=456",
+            "\n🔑 提取码：123456789012345",
+        ):
+            with self.subTest(suffix=suffix):
+                self.assertEqual(bot_monitor._extract_115_share_link(url + suffix), url)
+
+    def test_115_separate_code_does_not_replace_embedded_codes(self):
+        for link in (
+            "https://115cdn.com/s/swexample01?password=ab12#",
+            "https://www.115.com/s/swexample01?pwd=ab12",
+            "https://share.115.com/swexample01-ab12",
+            "swexample01-ab12",
+        ):
+            with self.subTest(link=link):
+                self.assertEqual(bot_monitor._extract_115_share_link(f"{link}\n🔑 提取码：9999"), link)
 
     def test_monitor_hdhive_relay_is_ignored_by_bot_message_flow(self):
         self.assertTrue(bot_monitor._is_monitor_relay_message("标题\n【HDHive解析】\ned2k://|file|a.mkv|1|HASH|/"))

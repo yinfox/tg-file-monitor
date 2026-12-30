@@ -19,7 +19,7 @@ from typing import Dict, List, Optional, Set, Tuple
 from telethon import TelegramClient, events, functions, types
 import sys
 from dotenv import load_dotenv
-from urllib.parse import urlparse, urlunparse, unquote
+from urllib.parse import urlencode, urlparse, urlunparse, unquote
 
 # Add current directory to sys.path to find downloader_module when running from app directory
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
@@ -476,8 +476,12 @@ def _log_bot_share_transfer_result(
 
 
 _115_SHARE_URL_RE = re.compile(
-    r'https?://(?:share\.115\.com/\S+|(?:www\.)?115\.com/s/\S+|115cdn\.com/s/\S+)',
+    r'https?://(?:share\.115\.com/|(?:www\.)?115\.com/s/|115cdn\.com/s/)(?P<tail>\S+)',
     re.IGNORECASE,
+)
+_115_FOLLOWING_CODE_RE = re.compile(
+    r'\s+(?:🔑\ufe0f?\s*)?提取码[^\S\r\n]*[:：=][^\S\r\n]*'
+    r'([0-9A-Za-z#_-]{2,12})(?=\s|$|[，。；,;])'
 )
 _115_SHARE_CODE_RE = re.compile(r'\b[0-9A-Za-z]{8,}-[0-9A-Za-z]{4,}\b')
 _115_CID_RE = re.compile(r'(?:cid|目录|目标)\s*[:=]\s*(U_1_)?(\d+)', re.IGNORECASE)
@@ -1302,7 +1306,14 @@ def _extract_115_share_link(text: str) -> str:
         return ''
     m = _115_SHARE_URL_RE.search(text)
     if m:
-        return m.group(0).rstrip(')>,.;!\"\'')
+        link = m.group(0).rstrip(')>,.;!\"\'')
+        # Only pair a plain share URL with its immediately following field.
+        # Leave inline codes, query strings and fragments exactly as received.
+        if re.fullmatch(r'[0-9A-Za-z]+/?', m['tail']):
+            code = _115_FOLLOWING_CODE_RE.match(text, m.end())
+            if code:
+                return link + '?' + urlencode({'password': code[1]})
+        return link
 
     # Avoid treating non-115 URLs (for example YouTube share params like si=xxxx-xxxx)
     # as bare 115 share codes. We only scan the non-URL remainder for raw share codes.
