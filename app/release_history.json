@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.13",
+    "date": "2026-12-31",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.13",
+    "changes": [
+      "新增剧集重建发新消息后自动删除旧频道消息开关"
+    ]
+  },
+  {
     "version": "0.15.12",
     "date": "2026-12-31",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.12",
