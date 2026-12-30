@@ -2494,6 +2494,22 @@ def _tmdb_fetch_finish_state(
     return is_finished, last_air_date, f"tmdb_status={status_raw or 'unknown'},score={score},reason={score_reason}", has_next_episode
 
 
+def _extract_ref_year(item: Optional[Dict[str, Any]]) -> Optional[int]:
+    """Extract 4-digit release/first-air year from a drama/subscription item."""
+    if not isinstance(item, dict):
+        return None
+    for key in ("year", "first_air_date", "release_date"):
+        raw = str(item.get(key) or "").strip()
+        if not raw:
+            continue
+        match = re.match(r"^(\d{4})", raw)
+        if match:
+            val = int(match.group(1))
+            if 1900 <= val <= 2100:
+                return val
+    return None
+
+
 def _resolve_tmdb_finish_state(
     title: str,
     *,
@@ -4498,11 +4514,23 @@ def _prune_library_stock_by_tmdb(
                    and (it.get("media_type") or ("movie" if it.get("category") == "movie" else "tv")) == "movie"]
 
     expired_tv_norms: Set[str] = set()
+    expired_tv_by_year: Set[Tuple[str, int]] = set()
     expired_movie_norms: Set[str] = set()
+    finished_by_year: Dict[Tuple[str, int], str] = {}
 
-    # 剧集完结复检（hybrid/tmdb 模式才查 TMDB）
+    # 剧集完结复检（hybrid/tmdb 模式才查 TMDB）：带上条目自身年份，防止同名新老剧撞车误判完结
     if tv_items and remove_finished_days >= 0 and finish_detect_mode in ("tmdb", "hybrid"):
-        specs = [(str(it.get("title") or "").strip(), None) for it in tv_items if str(it.get("title") or "").strip()]
+        specs = []
+        seen_specs: Set[Tuple[str, int]] = set()
+        for it in tv_items:
+            t = str(it.get("title") or "").strip()
+            if not t:
+                continue
+            ref_year = _extract_ref_year(it)
+            key = (t, int(ref_year or 0))
+            if key not in seen_specs:
+                seen_specs.add(key)
+                specs.append((t, ref_year))
         if specs:
             results, errors, dirty = _resolve_tmdb_finish_state_batch(
                 specs,
@@ -4518,19 +4546,26 @@ def _prune_library_stock_by_tmdb(
                 stale_finished_days=stale_finished_days,
             )
             cache_dirty = cache_dirty or dirty
-            for title, _ref_year in specs:
-                if (title, 0) in errors:
+            for title, ref_year in specs:
+                spec_key = (title, int(ref_year or 0))
+                if spec_key in errors:
                     continue
-                tmdb_finished, finish_date, _note = results.get((title, 0), (None, None, ""))
+                tmdb_finished, finish_date, _note = results.get(spec_key, (None, None, ""))
                 if tmdb_finished is not True or not isinstance(finish_date, datetime.date):
                     continue
+                norm = _normalize_title_for_match(title)
                 age_days = (today - finish_date).days
                 if age_days >= remove_finished_days:
                     removed.append((title, age_days))
-                    expired_tv_norms.add(_normalize_title_for_match(title))
-                    print(f"[INFO] 存量完结剧超期移除: {title} (完结已 {age_days} 天)")
+                    if spec_key[1]:
+                        expired_tv_by_year.add((norm, spec_key[1]))
+                    else:
+                        expired_tv_norms.add(norm)
+                    print(f"[INFO] 存量完结剧超期移除: {title} (year={spec_key[1] or 0}, 完结已 {age_days} 天)")
                 else:
                     finished_map[title] = finish_date.isoformat()
+                    if spec_key[1]:
+                        finished_by_year[(norm, spec_key[1])] = finish_date.isoformat()
 
     # 电影首映超期复检
     if movie_items and movie_older_than_days >= 0:
@@ -4584,30 +4619,45 @@ def _prune_library_stock_by_tmdb(
         return [n for n in norms if n]
 
     def _finished_date_for(item: Dict[str, Any]) -> str:
-        # 完结映射只来自剧集检测：电影条目永不标 finished（片名撞剧集也不能沾）
-        if _is_movie_item(item):
+        # 完结映射只来自非 manual 剧集检测：电影条目及主人手动添加条目永不被同名剧波及
+        if _is_movie_item(item) or _is_manual_item(item):
             return ""
+        item_year = int(_extract_ref_year(item) or 0)
         for norm in _item_norms(item):
-            if norm in finished_norms:
+            if item_year and (norm, item_year) in finished_by_year:
+                return finished_by_year[(norm, item_year)]
+            if not item_year and norm in finished_norms:
                 return finished_norms[norm]
         return ""
 
     changed = False
-    if expired_norms:
+    if expired_norms or expired_tv_by_year:
         def _expired(item: Dict[str, Any]) -> bool:
-            # 分类型匹配：剧集完结超期名单不波及同名电影，电影首映超期名单同理不波及剧集
-            pool = expired_movie_norms if _is_movie_item(item) else expired_tv_norms
-            return any(norm in pool for norm in _item_norms(item))
+            # 分类型 + 按年份隔离：剧集完结超期不波及同名电影、manual 条目或不同年份同名新剧
+            if _is_manual_item(item):
+                return False
+            if _is_movie_item(item):
+                return any(norm in expired_movie_norms for norm in _item_norms(item))
+            item_year = int(_extract_ref_year(item) or 0)
+            for norm in _item_norms(item):
+                if item_year and (norm, item_year) in expired_tv_by_year:
+                    return True
+                if not item_year and norm in expired_tv_norms:
+                    return True
+            return False
 
+        before_len = len(data.get("items") or [])
         data["items"] = [it for it in (data.get("items") or [])
                          if isinstance(it, dict) and not _expired(it)]
-        changed = True
-        print(f"[INFO] 存量清理: 移除 {len(expired_norms)} 个过期条目（完结超期/首映超期）")
+        removed_count = before_len - len(data["items"])
+        if removed_count:
+            changed = True
+            print(f"[INFO] 存量清理: 移除 {removed_count} 个过期条目（完结超期/首映超期）")
 
     # 完结未到期条目直接在此落 finished 标记：即使本次抓取为空（早退分支不跑 sink）
     # 海报墙也能展示「完结保留 N 天」角标。
     marked = 0
-    if finished_norms:
+    if finished_norms or finished_by_year:
         for item in data.get("items") or []:
             if not isinstance(item, dict):
                 continue
@@ -6129,8 +6179,9 @@ def _process_mp_ranking_source(args: argparse.Namespace, ctx: Dict[str, Any]) ->
             undecided = _mp_ranking_undecided_titles(mp_ranking_titles, mp_ranking_meta)
             if undecided and gate_thresholds and ctx["tmdb_enabled"]:
                 gate_days = min(gate_thresholds)
+                gate_specs = [(t, _extract_ref_year(mp_ranking_meta.get(t))) for t in undecided]
                 gate_results, gate_errors, gate_dirty = _resolve_tmdb_finish_state_batch(
-                    [(t, 0) for t in undecided],
+                    gate_specs,
                     api_key=ctx["tmdb_api_key"],
                     language=ctx["tmdb_language"],
                     region=ctx["tmdb_region"],
@@ -6146,10 +6197,11 @@ def _process_mp_ranking_source(args: argparse.Namespace, ctx: Dict[str, Any]) ->
                     ctx["tmdb_cache_dirty"] = True
                 today = datetime.date.today()
                 gate_cut: Set[str] = set()
-                for t in undecided:
-                    if (t, 0) in gate_errors:
+                for t, ref_year in gate_specs:
+                    gkey = (t, int(ref_year or 0))
+                    if gkey in gate_errors:
                         continue
-                    fin, fdate, _note = gate_results.get((t, 0), (None, None, ""))
+                    fin, fdate, _note = gate_results.get(gkey, (None, None, ""))
                     if fin is True and isinstance(fdate, datetime.date) and (today - fdate).days > gate_days:
                         gate_cut.add(t)
                         print(f"[INFO] MP 推荐榜: 完结复核剔除 {t}（TMDB 完结 {(today - fdate).days} 天 > {gate_days}）")
@@ -6233,7 +6285,7 @@ def _sync_moviepilot_after_write(
                     timeout=ctx["tmdb_timeout"],
                     cache=ctx["tmdb_cache"],
                     cache_ttl_hours=ctx["tmdb_cache_ttl_hours"],
-                    reference_year=None,
+                    reference_year=_extract_ref_year(_item),
                     year_tolerance=ctx["tmdb_year_tolerance"],
                     min_confidence_score=ctx["tmdb_min_score"],
                     stale_finished_days=ctx["stale_finished_days"],

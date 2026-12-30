@@ -1485,7 +1485,7 @@ def _sync_added_titles_to_moviepilot(added_titles: list, drama_cfg: dict, trigge
                         timeout=15,
                         cache=guard_tmdb_cache,
                         cache_ttl_hours=24,
-                        reference_year=None,
+                        reference_year=(drama_env._extract_ref_year(_item) if hasattr(drama_env, '_extract_ref_year') else None),
                         year_tolerance=_drama_cfg_int(drama_cfg, 'tmdb_year_tolerance', 2, min_value=0),
                         min_confidence_score=_drama_cfg_int(drama_cfg, 'tmdb_min_score', 70, min_value=1),
                         stale_finished_days=guard_stale_days,

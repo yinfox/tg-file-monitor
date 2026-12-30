@@ -161,6 +161,99 @@ class MovieFinishIsolationTestCase(unittest.TestCase):
         self.assertEqual(manual['status'], 'ongoing')
         self.assertTrue(all(t != '我和妈妈的长征' for t, _ in removed))
 
+    def test_extract_ref_year_reads_year_or_air_date(self):
+        self.assertEqual(drama_env._extract_ref_year({'year': '2026'}), 2026)
+        self.assertEqual(drama_env._extract_ref_year({'year': 2021}), 2021)
+        self.assertEqual(drama_env._extract_ref_year({'year': '', 'first_air_date': '2026-12-17'}), 2026)
+        self.assertIsNone(drama_env._extract_ref_year({'year': ''}))
+        self.assertIsNone(drama_env._extract_ref_year(None))
+
+    def test_same_title_different_year_tv_isolated(self):
+        # 同名剧：2021 版已完结超期，2026 版仍在播，不能因标题相同误标或误删 2026 版
+        _write_library(self.library_path, [
+            {'title': '雪中悍刀行', 'tmdbid': 89614, 'media_type': 'tv', 'category': 'tv',
+             'year': '2021', 'status': 'ongoing', 'sources': ['calendar']},
+            {'title': '雪中悍刀行', 'tmdbid': 297921, 'media_type': 'tv', 'category': 'animation',
+             'year': '2026', 'first_air_date': '2026-12-17', 'status': 'ongoing', 'sources': ['calendar']},
+        ])
+        ended_2021 = datetime.date(2022, 1, 11)
+        seen_specs = []
+
+        def fake_tv_batch(specs, **kwargs):
+            seen_specs.extend(specs)
+            out = {}
+            for t, y in specs:
+                if y == 2021:
+                    out[(t, 2021)] = (True, ended_2021, 'tmdb_status=ended')
+                elif y == 2026:
+                    out[(t, 2026)] = (False, None, 'tmdb_status=returning series')
+            return out, {}, False
+
+        with patch.object(drama_env, '_resolve_tmdb_finish_state_batch', side_effect=fake_tv_batch):
+            drama_env._prune_library_stock_by_tmdb(
+                self.library_path,
+                remove_finished_days=7,
+                movie_older_than_days=365,
+                finish_detect_mode='hybrid',
+                tmdb_enabled=True,
+                tmdb_api_key='k',
+                tmdb_language='zh-CN',
+                tmdb_region='CN',
+                tmdb_timeout=5,
+                tmdb_cache={},
+                tmdb_cache_ttl_hours=24,
+                tmdb_year_tolerance=2,
+                tmdb_min_score=70,
+                tmdb_max_workers=2,
+                stale_finished_days=14,
+                dry_run=False,
+            )
+
+        self.assertIn(('雪中悍刀行', 2021), seen_specs)
+        self.assertIn(('雪中悍刀行', 2026), seen_specs)
+        items = _read_library(self.library_path)['items']
+        self.assertEqual(len(items), 1)
+        self.assertEqual(items[0]['tmdbid'], 297921)
+        self.assertEqual(items[0]['status'], 'ongoing')
+
+    def test_manual_same_title_tv_not_marked_finished_by_auto_show(self):
+        # 2026 manual 条目与 2021 calendar 条目同名，自动完结标记绝不能波及 manual 条目
+        _write_library(self.library_path, [
+            {'title': '雪中悍刀行', 'tmdbid': 89614, 'media_type': 'tv', 'category': 'tv',
+             'year': '2021', 'status': 'ongoing', 'sources': ['calendar']},
+            {'title': '雪中悍刀行', 'tmdbid': 297921, 'media_type': 'tv', 'category': 'animation',
+             'year': '2026', 'status': 'ongoing', 'sources': ['manual']},
+        ])
+        recent_end = datetime.date.today() - datetime.timedelta(days=2)
+
+        def fake_tv_batch(specs, **kwargs):
+            return {(t, int(y or 0)): (True, recent_end, 'tmdb_status=ended') for t, y in specs}, {}, False
+
+        with patch.object(drama_env, '_resolve_tmdb_finish_state_batch', side_effect=fake_tv_batch):
+            drama_env._prune_library_stock_by_tmdb(
+                self.library_path,
+                remove_finished_days=30,
+                movie_older_than_days=365,
+                finish_detect_mode='hybrid',
+                tmdb_enabled=True,
+                tmdb_api_key='k',
+                tmdb_language='zh-CN',
+                tmdb_region='CN',
+                tmdb_timeout=5,
+                tmdb_cache={},
+                tmdb_cache_ttl_hours=24,
+                tmdb_year_tolerance=2,
+                tmdb_min_score=70,
+                tmdb_max_workers=2,
+                stale_finished_days=14,
+                dry_run=False,
+            )
+
+        items = {it['tmdbid']: it for it in _read_library(self.library_path)['items']}
+        self.assertEqual(items[89614]['status'], 'finished')
+        self.assertEqual(items[297921]['status'], 'ongoing')
+        self.assertIsNone(items[297921].get('finished_at'))
+
 
 if __name__ == '__main__':
     unittest.main()
