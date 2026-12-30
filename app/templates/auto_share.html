@@ -242,15 +242,15 @@
         </div>
         <div class="as-card-body">
             <div class="row g-2 mb-3">
-                <div class="col-md-5">
-                    <label class="form-label form-label-sm" for="asFilterInclude">包含关键词（逗号/换行分隔，仅自动入库生效）</label>
+                <div class="col-md-4">
+                    <label class="form-label form-label-sm" for="asFilterInclude">包含关键词（逗号/换行分隔）</label>
                     <input type="text" class="form-control form-control-sm" id="asFilterInclude" placeholder="留空不限；如：4K,国产剧">
                 </div>
-                <div class="col-md-5">
+                <div class="col-md-3">
                     <label class="form-label form-label-sm" for="asFilterExclude">排除关键词（逗号/换行分隔）</label>
                     <input type="text" class="form-control form-control-sm" id="asFilterExclude" placeholder="如：预告,花絮,CAM">
                 </div>
-                <div class="col-md-2">
+                <div class="col-6 col-md-2">
                     <label class="form-label form-label-sm" for="asFilterMinHeight">最低分辨率</label>
                     <select class="form-select form-select-sm" id="asFilterMinHeight">
                         <option value="0">不限</option>
@@ -258,6 +258,10 @@
                         <option value="1080">1080p</option>
                         <option value="2160">4K (2160p)</option>
                     </select>
+                </div>
+                <div class="col-6 col-md-3">
+                    <label class="form-label form-label-sm" for="asFilterMaxAge">仅发近 N 天首播/上映（0 不限）</label>
+                    <input type="number" class="form-control form-control-sm" id="asFilterMaxAge" min="0" max="3650" placeholder="建议填 14 或 30">
                 </div>
             </div>
             <div class="row g-2">

@@ -794,3 +794,106 @@ def test_emby_incremental_polling_baseline_and_new_items(tmp_path):
     r_dup = svc.poll_emby_new_items_once(config, store=store, get_fn=lambda *a, **kw: batch2, now_ts=1140)
     assert r_dup["status"] == "ok"
     assert r_dup["enqueued"] == 0
+
+
+def test_air_date_filter_and_path_tmdb_extraction(tmp_path):
+    # Path TMDB extraction fallback when Episode lacks ProviderIds.Tmdb
+    ev, err = svc.parse_media_event(
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Episode",
+                "SeriesName": "沧元图",
+                "ParentIndexNumber": 3,
+                "IndexNumber": 66,
+                "Path": "/media/动漫/国漫/沧元图 (2023) {tmdb-229192}/Season 3/沧元图.S03E66.strm",
+            },
+        },
+        "emby",
+    )
+    assert err == ""
+    assert ev["tmdb_id"] == "229192"
+
+    # Air-date filter: now = 2026-12-30T10:00:00Z (~1798624800)
+    now_ts = int(svc._parse_emby_iso_ts("2026-12-30T10:00:00Z"))
+    cfg = {"filter_max_air_age_days": 30}
+
+    # Old backfilled episode (大主宰 S01E22, 2023-11-10) -> blocked
+    ok1, reason1 = svc._check_auto_share_filters(
+        cfg,
+        {"title": "大主宰", "target_path": "/动漫/国漫/大主宰 (2023)", "premiere_date": "2023-11-10T00:00:00Z"},
+        now_ts=now_ts,
+    )
+    assert ok1 is False and "30 天" in reason1
+
+    # Recent episode (大主宰 S01E105, 2026-12-25) -> allowed
+    ok2, _ = svc._check_auto_share_filters(
+        cfg,
+        {"title": "大主宰", "target_path": "/动漫/国漫/大主宰 (2023)", "premiere_date": "2026-12-25T00:00:00Z"},
+        now_ts=now_ts,
+    )
+    assert ok2 is True
+
+    # Missing PremiereDate with old folder year (沧元图 S03E66, 2023) -> blocked
+    ok3, reason3 = svc._check_auto_share_filters(
+        cfg,
+        {"title": "沧元图", "target_path": "/动漫/国漫/沧元图 (2023) {tmdb-229192}", "premiere_date": ""},
+        now_ts=now_ts,
+    )
+    assert ok3 is False and "2023" in reason3
+
+    # Old movie (骨妹, 2017) with no PremiereDate -> blocked
+    ok4, reason4 = svc._check_auto_share_filters(
+        cfg,
+        {"title": "骨妹", "year": 2017, "target_path": "/电影/港台电影/骨妹 (2017)", "premiere_date": ""},
+        now_ts=now_ts,
+    )
+    assert ok4 is False and "2017" in reason4
+
+    # Already-shared series receiving an old episode MUST be filtered before sending update notice
+    store = svc.AutoShareStore(str(tmp_path / "age.db"))
+    full_cfg = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/动漫:/动漫",
+            "debounce_seconds": 0,
+            "filter_max_air_age_days": 30,
+            "tg_share_chat_id": "-1001",
+            "db_path": str(tmp_path / "age.db"),
+        }
+    }
+    store.upsert_share({
+        "media_key": "series:tmdb:226045",
+        "media_type": "series",
+        "title": "大主宰",
+        "year": 2023,
+        "tmdb_id": "226045",
+        "p115_cid": "111",
+        "p115_path": "/动漫/国漫/大主宰 (2023) {tmdb-226045}",
+        "share_code": "sc",
+        "share_url": "https://115cdn.com/s/sc",
+        "receive_code": "",
+        "last_episode": "S01E105",
+    })
+    svc.enqueue_webhook_event(
+        full_cfg,
+        {
+            "Event": "library.new",
+            "Item": {
+                "Type": "Episode",
+                "SeriesName": "大主宰",
+                "ParentIndexNumber": 1,
+                "IndexNumber": 22,
+                "PremiereDate": "2023-11-10T00:00:00Z",
+                "Path": "/media/动漫/国漫/大主宰 (2023) {tmdb-226045}/Season 1/S01E22.strm",
+            },
+        },
+        store=store,
+        now_ts=now_ts,
+    )
+    sent = []
+    res = svc.process_due_events_once(
+        full_cfg, store=store, send_fn=lambda *a: (sent.append(a[3]) or (True, "")), now_ts=now_ts
+    )
+    assert res["results"][0]["status"] == "filtered"
+    assert sent == []

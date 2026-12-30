@@ -52,6 +52,7 @@
         filterInclude: document.getElementById('asFilterInclude'),
         filterExclude: document.getElementById('asFilterExclude'),
         filterMinHeight: document.getElementById('asFilterMinHeight'),
+        filterMaxAge: document.getElementById('asFilterMaxAge'),
         footerText: document.getElementById('asFooterText'),
         customTemplate: document.getElementById('asCustomTemplate'),
         shareChatId: document.getElementById('asShareChatId'),
@@ -134,6 +135,7 @@
         els.filterInclude.value = cfg.filter_include_keywords || '';
         els.filterExclude.value = cfg.filter_exclude_keywords || '';
         els.filterMinHeight.value = String(cfg.filter_min_height ?? 0);
+        els.filterMaxAge.value = String(cfg.filter_max_air_age_days ?? 0);
         els.footerText.value = cfg.footer_text || '';
         els.customTemplate.value = cfg.custom_template || '';
         els.shareChatId.value = cfg.tg_share_chat_id || '';
@@ -305,6 +307,7 @@
             filter_include_keywords: els.filterInclude.value.trim(),
             filter_exclude_keywords: els.filterExclude.value.trim(),
             filter_min_height: Number(els.filterMinHeight.value || 0),
+            filter_max_air_age_days: Number(els.filterMaxAge.value || 0),
             footer_text: els.footerText.value.trim(),
             custom_template: els.customTemplate.value.trim(),
             tg_share_chat_id: els.shareChatId.value.trim(),

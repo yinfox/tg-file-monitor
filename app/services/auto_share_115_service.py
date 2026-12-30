@@ -105,6 +105,7 @@ def default_auto_share_115_config() -> dict:
         "filter_include_keywords": "",
         "filter_exclude_keywords": "",
         "filter_min_height": 0,
+        "filter_max_air_age_days": 0,
         "tg_bot_token": "",
         "tg_share_chat_id": "",
         "tg_admin_chat_id": "",
@@ -152,6 +153,7 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "filter_include_keywords": str(src.get("filter_include_keywords") or "").strip(),
         "filter_exclude_keywords": str(src.get("filter_exclude_keywords") or "").strip(),
         "filter_min_height": _parse_int(src.get("filter_min_height"), 0, min_value=0, max_value=4320),
+        "filter_max_air_age_days": _parse_int(src.get("filter_max_air_age_days"), 0, min_value=0, max_value=3650),
         "tg_bot_token": str(src.get("tg_bot_token") or "").strip(),
         "tg_share_chat_id": str(src.get("tg_share_chat_id") or "").strip(),
         "tg_admin_chat_id": str(src.get("tg_admin_chat_id") or "").strip(),
@@ -365,6 +367,14 @@ def parse_auto_share_webhook_request(req) -> Tuple[Optional[dict], str]:
     return parsed, ""
 
 
+_PATH_TMDB_RE = re.compile(r"\{tmdb[-_](\d+)\}", re.IGNORECASE)
+
+
+def _extract_tmdb_id_from_path(path: str) -> str:
+    m = _PATH_TMDB_RE.search(str(path or ""))
+    return m.group(1) if m else ""
+
+
 def _extract_tmdb_id(payload: dict, item: dict) -> str:
     for source in (
         item.get("ProviderIds") if isinstance(item, dict) else None,
@@ -480,7 +490,7 @@ def parse_media_event(payload: dict, source_hint: str = "auto") -> Tuple[Optiona
     except Exception:
         year = None
 
-    tmdb_id = _extract_tmdb_id(payload, item)
+    tmdb_id = _extract_tmdb_id(payload, item) or _extract_tmdb_id_from_path(p115_path or raw_path)
 
     episodes: List[str] = []
     if media_type == "series":
@@ -505,6 +515,7 @@ def parse_media_event(payload: dict, source_hint: str = "auto") -> Tuple[Optiona
 
     item_id = str(item.get("Id") or payload.get("item_id") or payload.get("ItemId") or "").strip()
     series_id = str(item.get("SeriesId") or payload.get("series_id") or payload.get("SeriesId") or "").strip()
+    premiere_date = str(item.get("PremiereDate") or payload.get("PremiereDate") or payload.get("premiere_date") or "").strip()
 
     return {
         "source": source,
@@ -515,6 +526,7 @@ def parse_media_event(payload: dict, source_hint: str = "auto") -> Tuple[Optiona
         "tmdb_id": tmdb_id,
         "item_id": item_id,
         "series_id": series_id,
+        "premiere_date": premiere_date,
         "local_path": raw_path,
         "p115_path": p115_path,
         "p115_cid": p115_cid,
@@ -625,6 +637,10 @@ class AutoShareStore:
                     );
                     """
                 )
+                try:
+                    conn.execute("ALTER TABLE pending_events ADD COLUMN premiere_date TEXT DEFAULT ''")
+                except Exception:
+                    pass
 
     def get_state(self, key: str, default: str = "") -> str:
         with self._lock:
@@ -653,6 +669,7 @@ class AutoShareStore:
         target_cid: str,
         episodes: List[str],
         source: str,
+        premiere_date: str = "",
         debounce_seconds: int,
         now_ts: Optional[int] = None,
     ) -> dict:
@@ -674,7 +691,7 @@ class AutoShareStore:
                     use_path = target_path or str(existing["target_path"] or "")
                     conn.execute(
                         "UPDATE pending_events SET title=?, year=?, tmdb_id=?, target_path=?, "
-                        "target_cid=?, episodes_json=?, source=?, ready_at=? WHERE media_key=?",
+                        "target_cid=?, episodes_json=?, source=?, premiere_date=?, ready_at=? WHERE media_key=?",
                         (
                             title or existing["title"],
                             year if year is not None else existing["year"],
@@ -683,6 +700,7 @@ class AutoShareStore:
                             use_cid,
                             json.dumps(merged_eps, ensure_ascii=False),
                             source or existing["source"],
+                            max(str(premiere_date or ""), str(existing["premiere_date"] or "")) if "premiere_date" in existing.keys() else str(premiere_date or ""),
                             ready_at,
                             media_key,
                         ),
@@ -693,8 +711,8 @@ class AutoShareStore:
                     conn.execute(
                         "INSERT INTO pending_events("
                         "media_key, media_type, title, year, tmdb_id, target_path, target_cid, "
-                        "episodes_json, source, first_seen_at, ready_at"
-                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?)",
+                        "episodes_json, source, premiere_date, first_seen_at, ready_at"
+                        ") VALUES(?,?,?,?,?,?,?,?,?,?,?,?)",
                         (
                             media_key,
                             media_type,
@@ -705,6 +723,7 @@ class AutoShareStore:
                             target_cid,
                             json.dumps(merged_eps, ensure_ascii=False),
                             source,
+                            str(premiere_date or ""),
                             first_seen,
                             ready_at,
                         ),
@@ -1482,7 +1501,7 @@ def _split_keywords(raw: str) -> List[str]:
     return [tok.strip().lower() for tok in re.split(r"[\r\n,;]+", str(raw or "")) if tok.strip()]
 
 
-def _check_auto_share_filters(share_cfg: dict, event: dict) -> Tuple[bool, str]:
+def _check_auto_share_filters(share_cfg: dict, event: dict, *, now_ts: Optional[int] = None) -> Tuple[bool, str]:
     haystack = f"{event.get('title') or ''} {event.get('target_path') or ''}".lower()
     exclude_kws = _split_keywords(share_cfg.get("filter_exclude_keywords") or "")
     for kw in exclude_kws:
@@ -1505,6 +1524,33 @@ def _check_auto_share_filters(share_cfg: dict, event: dict) -> Tuple[bool, str]:
                 actual_h = 720
         if 0 < actual_h < min_h:
             return False, f"分辨率 {actual_h}p 低于最小要求 {min_h}p"
+    max_age_days = int(share_cfg.get("filter_max_air_age_days") or 0)
+    if max_age_days > 0:
+        import datetime as _dt
+        now = float(now_ts if now_ts is not None else time.time())
+        premiere_raw = str(event.get("premiere_date") or "").strip()
+        if not premiere_raw and isinstance(event.get("meta"), dict):
+            premiere_raw = str(event["meta"].get("premiere_date") or "").strip()
+        if premiere_raw:
+            prem_ts = _parse_emby_iso_ts(premiere_raw)
+            if prem_ts > 0:
+                age_days = (now - prem_ts) / 86400.0
+                if age_days > max_age_days:
+                    return False, f"首播/上映日期 {premiere_raw[:10]} 已超过 {max_age_days} 天（老集/老片跳过）"
+        else:
+            # Missing PremiereDate: fall back to ProductionYear or folder year (e.g., (2023))
+            yr = event.get("year")
+            if not yr:
+                m_yr = re.search(r"\((\d{4})\)", str(event.get("target_path") or ""))
+                if m_yr:
+                    yr = int(m_yr.group(1))
+            try:
+                yr_int = int(yr) if yr else 0
+            except Exception:
+                yr_int = 0
+            now_year = _dt.datetime.fromtimestamp(now, tz=_dt.timezone.utc).year
+            if yr_int > 0 and yr_int < now_year and max_age_days < (now_year - yr_int) * 365:
+                return False, f"无首播日期且年份 {yr_int} 早于当前 {now_year}（老集/老片跳过）"
     return True, ""
 
 
@@ -1717,6 +1763,7 @@ def enqueue_webhook_event(
         target_cid=event.get("p115_cid") or "",
         episodes=event.get("episodes") or [],
         source=event.get("source") or "",
+        premiere_date=event.get("premiere_date") or "",
         debounce_seconds=share_cfg["debounce_seconds"],
         now_ts=now_ts,
     )
@@ -1900,6 +1947,14 @@ def process_due_events_once(
         results: List[dict] = []
         for event in due_events:
             media_key = event["media_key"]
+            filter_event = _enrich_event_metadata_from_emby(config, event) if int(share_cfg.get("filter_min_height") or 0) > 0 else event
+            passed, filter_reason = _check_auto_share_filters(share_cfg, filter_event, now_ts=now)
+            if not passed:
+                active_store.record_op(media_key, "filtered", filter_reason, now_ts=now)
+                active_store.delete_pending_event(media_key)
+                results.append({"media_key": media_key, "status": "filtered", "message": filter_reason})
+                continue
+
             existing = active_store.get_share(media_key)
             if existing:
                 if event["media_type"] == "movie":
@@ -1947,14 +2002,6 @@ def process_due_events_once(
                     "notify_ok": notify_ok,
                     "notify_error": notify_err,
                 })
-                continue
-
-            filter_event = _enrich_event_metadata_from_emby(config, event) if int(share_cfg.get("filter_min_height") or 0) > 0 else event
-            passed, filter_reason = _check_auto_share_filters(share_cfg, filter_event)
-            if not passed:
-                active_store.record_op(media_key, "filtered", filter_reason, now_ts=now)
-                active_store.delete_pending_event(media_key)
-                results.append({"media_key": media_key, "status": "filtered", "message": filter_reason})
                 continue
 
             if share_cfg["require_approval"]:
@@ -2163,7 +2210,7 @@ def poll_emby_new_items_once(
                 "IncludeItemTypes": "Movie,Episode",
                 "SortBy": "DateCreated",
                 "SortOrder": "Descending",
-                "Fields": "Path,ProviderIds,ProductionYear,DateCreated,SeriesId,SeriesName",
+                "Fields": "Path,ProviderIds,ProductionYear,DateCreated,PremiereDate,SeriesId,SeriesName",
                 "Limit": "50",
                 "api_key": api_key,
             },
