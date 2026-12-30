@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.11",
+    "date": "2026-12-31",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.11",
+    "changes": [
+      "新增剧集洗版自动检测：轮询本地 STRM 更新时间并复用防抖冷却重发"
+    ]
+  },
+  {
     "version": "0.15.10",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.10",
