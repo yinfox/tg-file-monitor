@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.08",
+    "date": "2026-12-30",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.08",
+    "changes": [
+      "修复追剧完结检测未传年份导致同名新剧被误判完结：按年份与来源隔离"
+    ]
+  },
+  {
     "version": "0.15.06",
     "date": "2026-12-30",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.06",
