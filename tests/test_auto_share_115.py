@@ -149,6 +149,7 @@ def test_debounce_dedup_series_reuse_and_rate_limit(tmp_path):
             "webhook_token": "tok",
             "path_map": "/media/movies:/媒体库/电影\n/media/tv:/媒体库/剧集",
             "debounce_seconds": 60,
+            "series_debounce_seconds": 60,
             "min_interval_seconds": 60,
             "max_per_hour": 10,
             "max_per_day": 40,
@@ -858,6 +859,7 @@ def test_air_date_filter_and_path_tmdb_extraction(tmp_path):
             "enabled": True,
             "path_map": "/media/动漫:/动漫",
             "debounce_seconds": 0,
+            "series_debounce_seconds": 0,
             "filter_max_air_age_days": 30,
             "tg_share_chat_id": "-1001",
             "db_path": str(tmp_path / "age.db"),
@@ -955,6 +957,8 @@ def test_series_update_rebuilds_snapshot_share_and_cancels_old(tmp_path, monkeyp
             "enabled": True,
             "path_map": "/media/电视剧:/电视剧",
             "debounce_seconds": 0,
+            "series_debounce_seconds": 0,
+            "series_rebuild_cooldown_seconds": 0,
             "min_interval_seconds": 10,
             "series_rebuild_on_update": True,
             "series_cancel_old_share": True,
@@ -1014,3 +1018,168 @@ def test_series_update_rebuilds_snapshot_share_and_cancels_old(tmp_path, monkeyp
     assert updated["share_code"] == "newcode2"
     assert "newcode2" in sent[0]
     assert "更新至 S01E07" in sent[0]
+
+
+def test_series_debounce_and_rolling_merge(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "deb.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电视剧:/电视剧\n/media/电影:/电影",
+            "debounce_seconds": 60,
+            "series_debounce_seconds": 600,
+            "db_path": str(tmp_path / "deb.db"),
+        }
+    }
+    # Movie uses debounce_seconds=60
+    r_mv = svc.enqueue_webhook_event(
+        config,
+        {"Event": "library.new", "Item": {"Type": "Movie", "Name": "电影A", "Path": "/media/电影/电影A (2026)/a.strm"}},
+        store=store,
+        now_ts=1000,
+    )
+    assert r_mv["event"]["ready_at"] == 1060
+
+    # Series uses series_debounce_seconds=600 and rolls forward when E02 arrives
+    r1 = svc.enqueue_webhook_event(
+        config,
+        {"Event": "library.new", "Item": {"Type": "Episode", "SeriesName": "剧B", "ParentIndexNumber": 1, "IndexNumber": 1, "Path": "/media/电视剧/剧B (2026)/Season 1/S01E01.strm"}},
+        store=store,
+        now_ts=1000,
+    )
+    assert r1["event"]["ready_at"] == 1600
+    r2 = svc.enqueue_webhook_event(
+        config,
+        {"Event": "library.new", "Item": {"Type": "Episode", "SeriesName": "剧B", "ParentIndexNumber": 1, "IndexNumber": 2, "Path": "/media/电视剧/剧B (2026)/Season 1/S01E02.strm"}},
+        store=store,
+        now_ts=1200,
+    )
+    assert r2["event"]["ready_at"] == 1800
+    assert r2["event"]["episodes"] == ["S01E01", "S01E02"]
+
+
+def test_series_rebuild_cooldown_defers_and_batches(tmp_path):
+    store = svc.AutoShareStore(str(tmp_path / "cool.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电视剧:/电视剧",
+            "debounce_seconds": 0,
+            "series_debounce_seconds": 0,
+            "series_rebuild_cooldown_seconds": 1800,
+            "min_interval_seconds": 10,
+            "series_rebuild_on_update": True,
+            "tg_share_chat_id": "-1001",
+            "db_path": str(tmp_path / "cool.db"),
+        }
+    }
+    store.upsert_share({
+        "media_key": "series:tmdb:233970",
+        "media_type": "series",
+        "title": "广州风云",
+        "year": 2026,
+        "tmdb_id": "233970",
+        "p115_cid": "111",
+        "p115_path": "/电视剧/国产剧/广州风云 (2026) {tmdb-233970}",
+        "share_code": "code1",
+        "share_url": "https://115cdn.com/s/code1",
+        "receive_code": "0928",
+        "last_episode": "S01E33",
+    }, now_ts=1000)
+    for ep in (34, 35, 36):
+        svc.enqueue_webhook_event(
+            config,
+            {"Event": "library.new", "Item": {"Type": "Episode", "SeriesName": "广州风云", "ParentIndexNumber": 1, "IndexNumber": ep, "Path": f"/media/电视剧/国产剧/广州风云 (2026) {{tmdb-233970}}/Season 1/S01E{ep:02d}.strm"}},
+            store=store,
+            now_ts=1100 + ep,
+        )
+    client = MagicMock()
+    client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "code2",
+        "share_url": "https://115cdn.com/s/code2?password=0928",
+        "receive_code": "0928",
+    }
+    sent = []
+    res_early = svc.process_due_events_once(
+        config, store=store, client=client, send_fn=lambda *a: (sent.append(a[3]) or (True, "")), now_ts=1500
+    )
+    assert res_early["results"][0]["status"] == "deferred_cooldown"
+    client.create_share_link.assert_not_called()
+    pending = store.list_due_pending_events(now_ts=1500, force_all=True)
+    assert len(pending) == 1
+    assert pending[0]["episodes"] == ["S01E34", "S01E35", "S01E36"]
+
+    res_ready = svc.process_due_events_once(
+        config, store=store, client=client, send_fn=lambda *a: (sent.append(a[3]) or (True, "")), now_ts=2805
+    )
+    assert res_ready["results"][0]["status"] == "series_rebuilt"
+    client.create_share_link.assert_called_once()
+    assert store.get_share("series:tmdb:233970")["last_episode"] == "S01E36"
+    assert len(sent) == 1
+
+
+def test_edit_telegram_card_and_in_place_rebuild(tmp_path, monkeypatch):
+    store = svc.AutoShareStore(str(tmp_path / "edit.db"))
+    config = {
+        "auto_share_115": {
+            "enabled": True,
+            "path_map": "/media/电视剧:/电视剧",
+            "debounce_seconds": 0,
+            "series_debounce_seconds": 0,
+            "series_rebuild_cooldown_seconds": 0,
+            "series_rebuild_on_update": True,
+            "series_edit_recent_message": True,
+            "series_edit_window_seconds": 7200,
+            "tg_bot_token": "tok123",
+            "tg_share_chat_id": "-1001",
+            "include_poster": False,
+            "db_path": str(tmp_path / "edit.db"),
+        }
+    }
+    store.upsert_share({
+        "media_key": "series:tmdb:233970",
+        "media_type": "series",
+        "title": "广州风云",
+        "year": 2026,
+        "tmdb_id": "233970",
+        "p115_cid": "111",
+        "p115_path": "/电视剧/国产剧/广州风云 (2026) {tmdb-233970}",
+        "share_code": "code1",
+        "share_url": "https://115cdn.com/s/code1",
+        "receive_code": "0928",
+        "last_episode": "S01E35",
+    }, now_ts=1000)
+    store.update_share_tg_message(
+        "series:tmdb:233970", chat_id="-1001", message_id=777, is_photo=True, message_ts=1000
+    )
+    calls = []
+    def fake_post(url, **kwargs):
+        calls.append((url, kwargs.get("json")))
+        resp = MagicMock()
+        resp.status_code = 200
+        resp.json.return_value = {"ok": True, "result": {"message_id": 777}}
+        return resp
+    monkeypatch.setattr(svc, "requests_post", fake_post)
+    monkeypatch.setattr(svc, "_enrich_event_metadata_from_emby", lambda cfg, ev: ev)
+
+    svc.enqueue_webhook_event(
+        config,
+        {"Event": "library.new", "Item": {"Type": "Episode", "SeriesName": "广州风云", "ParentIndexNumber": 1, "IndexNumber": 36, "Path": "/media/电视剧/国产剧/广州风云 (2026) {tmdb-233970}/Season 1/S01E36.strm"}},
+        store=store,
+        now_ts=1200,
+    )
+    client = MagicMock()
+    client.create_share_link.return_value = {
+        "success": True,
+        "share_code": "code2",
+        "share_url": "https://115cdn.com/s/code2?password=0928",
+        "receive_code": "0928",
+    }
+    res = svc.process_due_events_once(config, store=store, client=client, now_ts=1300)
+    assert res["results"][0]["status"] == "series_rebuilt"
+    assert res["results"][0]["edited_in_place"] is True
+    assert len(calls) == 1
+    assert calls[0][0].endswith("/editMessageCaption")
+    assert calls[0][1]["message_id"] == 777
+    assert "code2" in calls[0][1]["caption"]

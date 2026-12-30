@@ -147,8 +147,16 @@
                 <div class="as-card-body">
                     <div class="row g-2 mb-3">
                         <div class="col-6 col-sm-4">
-                            <label class="form-label form-label-sm" for="asDebounce">防抖秒数</label>
+                            <label class="form-label form-label-sm" for="asDebounce">电影防抖(秒)</label>
                             <input type="number" class="form-control form-control-sm" id="asDebounce" min="0" max="3600">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asSeriesDebounce">剧集防抖(秒)</label>
+                            <input type="number" class="form-control form-control-sm" id="asSeriesDebounce" min="0" max="86400">
+                        </div>
+                        <div class="col-6 col-sm-4">
+                            <label class="form-label form-label-sm" for="asSeriesRebuildCooldown">同剧重建冷却(秒)</label>
+                            <input type="number" class="form-control form-control-sm" id="asSeriesRebuildCooldown" min="0" max="86400">
                         </div>
                         <div class="col-6 col-sm-4">
                             <label class="form-label form-label-sm" for="asMinInterval">最小间隔秒数</label>
@@ -196,6 +204,10 @@
                         <div class="form-check form-switch">
                             <input class="form-check-input" type="checkbox" id="asSeriesCancelOld">
                             <label class="form-check-label small" for="asSeriesCancelOld">重建后自动取消旧分享</label>
+                        </div>
+                        <div class="form-check form-switch">
+                            <input class="form-check-input" type="checkbox" id="asSeriesEditRecent">
+                            <label class="form-check-label small" for="asSeriesEditRecent">2小时内重建时原地编辑原消息</label>
                         </div>
                         <div class="form-check form-switch">
                             <input class="form-check-input" type="checkbox" id="asIncludePoster">

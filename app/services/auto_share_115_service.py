@@ -91,6 +91,10 @@ def default_auto_share_115_config() -> dict:
         "webhook_token": "",
         "path_map": "",
         "debounce_seconds": 60,
+        "series_debounce_seconds": 600,
+        "series_rebuild_cooldown_seconds": 1800,
+        "series_edit_recent_message": True,
+        "series_edit_window_seconds": 7200,
         "min_interval_seconds": 60,
         "max_per_hour": 10,
         "max_per_day": 40,
@@ -141,6 +145,10 @@ def normalize_auto_share_115_config(raw: Any) -> dict:
         "webhook_token": str(src.get("webhook_token") or "").strip(),
         "path_map": str(src.get("path_map") or "").strip(),
         "debounce_seconds": _parse_int(src.get("debounce_seconds"), 60, min_value=0, max_value=3600),
+        "series_debounce_seconds": _parse_int(src.get("series_debounce_seconds"), 600, min_value=0, max_value=86400),
+        "series_rebuild_cooldown_seconds": _parse_int(src.get("series_rebuild_cooldown_seconds"), 1800, min_value=0, max_value=86400),
+        "series_edit_recent_message": _parse_bool(src.get("series_edit_recent_message"), default=True),
+        "series_edit_window_seconds": _parse_int(src.get("series_edit_window_seconds"), 7200, min_value=60, max_value=172800),
         "min_interval_seconds": _parse_int(src.get("min_interval_seconds"), 60, min_value=10, max_value=3600),
         "max_per_hour": _parse_int(src.get("max_per_hour"), 10, min_value=1, max_value=200),
         "max_per_day": _parse_int(src.get("max_per_day"), 40, min_value=1, max_value=500),
@@ -641,10 +649,17 @@ class AutoShareStore:
                     );
                     """
                 )
-                try:
-                    conn.execute("ALTER TABLE pending_events ADD COLUMN premiere_date TEXT DEFAULT ''")
-                except Exception:
-                    pass
+                for alter_sql in (
+                    "ALTER TABLE pending_events ADD COLUMN premiere_date TEXT DEFAULT ''",
+                    "ALTER TABLE shares ADD COLUMN tg_chat_id TEXT DEFAULT ''",
+                    "ALTER TABLE shares ADD COLUMN tg_message_id INTEGER DEFAULT 0",
+                    "ALTER TABLE shares ADD COLUMN tg_message_is_photo INTEGER DEFAULT 0",
+                    "ALTER TABLE shares ADD COLUMN tg_message_ts INTEGER DEFAULT 0",
+                ):
+                    try:
+                        conn.execute(alter_sql)
+                    except Exception:
+                        pass
 
     def get_state(self, key: str, default: str = "") -> str:
         with self._lock:
@@ -825,6 +840,34 @@ class AutoShareStore:
                 conn.execute(
                     "UPDATE shares SET last_episode=?, updated_at=? WHERE media_key=?",
                     (last_episode, now, media_key),
+                )
+
+    def defer_pending_event(self, media_key: str, ready_at: int) -> None:
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE pending_events SET ready_at=? WHERE media_key=?",
+                    (int(ready_at), media_key),
+                )
+
+    def update_share_tg_message(
+        self,
+        media_key: str,
+        *,
+        chat_id: str,
+        message_id: int,
+        is_photo: bool,
+        message_ts: Optional[int] = None,
+    ) -> None:
+        if not message_id:
+            return
+        ts = int(message_ts if message_ts is not None else time.time())
+        with self._lock:
+            with self._connect() as conn:
+                conn.execute(
+                    "UPDATE shares SET tg_chat_id=?, tg_message_id=?, tg_message_is_photo=?, tg_message_ts=? "
+                    "WHERE media_key=?",
+                    (str(chat_id or ""), int(message_id), 1 if is_photo else 0, ts, media_key),
                 )
 
     def upsert_pending_approval(self, event: dict, now_ts: Optional[int] = None) -> None:
@@ -1020,20 +1063,31 @@ def _get_115_client_for_config(config: dict):
         return client, ""
 
 
-def send_telegram_html(
+def _extract_tg_message_id(data: Any) -> int:
+    if isinstance(data, dict):
+        result = data.get("result")
+        if isinstance(result, dict):
+            try:
+                return int(result.get("message_id") or 0)
+            except Exception:
+                return 0
+    return 0
+
+
+def send_telegram_html_with_meta(
     config: dict,
     share_cfg: dict,
     chat_id: str,
     text_html: str,
     *,
     post_fn: Optional[Callable[..., Any]] = None,
-) -> Tuple[bool, str]:
+) -> Tuple[bool, str, dict]:
     token = _resolve_effective_tg_bot_token(config, share_cfg)
     target_chat = str(chat_id or "").strip()
     if not token:
-        return False, "未配置 Telegram Bot Token"
+        return False, "未配置 Telegram Bot Token", {}
     if not target_chat:
-        return False, "未配置目标 Telegram Chat ID"
+        return False, "未配置目标 Telegram Chat ID", {}
     url = f"https://api.telegram.org/bot{token}/sendMessage"
     payload = {
         "chat_id": target_chat,
@@ -1053,11 +1107,23 @@ def send_telegram_html(
         status_code = getattr(resp, "status_code", 0)
         data = resp.json() if hasattr(resp, "json") else {}
         if status_code == 200 and isinstance(data, dict) and data.get("ok"):
-            return True, ""
+            return True, "", {"chat_id": target_chat, "message_id": _extract_tg_message_id(data), "is_photo": False}
         desc = (data.get("description") if isinstance(data, dict) else "") or f"HTTP {status_code}"
-        return False, f"Telegram 推送失败: {desc}"
+        return False, f"Telegram 推送失败: {desc}", {}
     except Exception as exc:
-        return False, f"Telegram 推送异常: {exc}"
+        return False, f"Telegram 推送异常: {exc}", {}
+
+
+def send_telegram_html(
+    config: dict,
+    share_cfg: dict,
+    chat_id: str,
+    text_html: str,
+    *,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    ok, err, _meta = send_telegram_html_with_meta(config, share_cfg, chat_id, text_html, post_fn=post_fn)
+    return ok, err
 
 
 
@@ -1476,7 +1542,7 @@ def _strip_html_len(text_html: str) -> int:
     return len(re.sub(r"<[^>]+>", "", str(text_html or "")))
 
 
-def send_telegram_card(
+def send_telegram_card_with_meta(
     config: dict,
     share_cfg: dict,
     chat_id: str,
@@ -1485,13 +1551,13 @@ def send_telegram_card(
     poster_item_id: str = "",
     get_fn: Optional[Callable[..., Any]] = None,
     post_fn: Optional[Callable[..., Any]] = None,
-) -> Tuple[bool, str]:
+) -> Tuple[bool, str, dict]:
     token = _resolve_effective_tg_bot_token(config, share_cfg)
     target_chat = str(chat_id or "").strip()
     if not token:
-        return False, "未配置 Telegram Bot Token"
+        return False, "未配置 Telegram Bot Token", {}
     if not target_chat:
-        return False, "未配置目标 Telegram Chat ID"
+        return False, "未配置目标 Telegram Chat ID", {}
 
     use_poster = bool((share_cfg or {}).get("include_poster", True)) and bool(poster_item_id)
     if use_poster:
@@ -1517,12 +1583,73 @@ def send_telegram_card(
                 status_code = getattr(resp, "status_code", 0)
                 data = resp.json() if hasattr(resp, "json") else {}
                 if status_code == 200 and isinstance(data, dict) and data.get("ok"):
-                    return True, ""
+                    return True, "", {"chat_id": target_chat, "message_id": _extract_tg_message_id(data), "is_photo": True}
             except Exception:
                 # Fallback to text sendMessage below so share link is never lost.
                 pass
 
-    return send_telegram_html(config, share_cfg, target_chat, text_html, post_fn=post_fn)
+    return send_telegram_html_with_meta(config, share_cfg, target_chat, text_html, post_fn=post_fn)
+
+
+def send_telegram_card(
+    config: dict,
+    share_cfg: dict,
+    chat_id: str,
+    text_html: str,
+    *,
+    poster_item_id: str = "",
+    get_fn: Optional[Callable[..., Any]] = None,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    ok, err, _meta = send_telegram_card_with_meta(
+        config, share_cfg, chat_id, text_html, poster_item_id=poster_item_id, get_fn=get_fn, post_fn=post_fn
+    )
+    return ok, err
+
+
+def edit_telegram_card(
+    config: dict,
+    share_cfg: dict,
+    chat_id: str,
+    message_id: int,
+    text_html: str,
+    *,
+    is_photo: bool = False,
+    post_fn: Optional[Callable[..., Any]] = None,
+) -> Tuple[bool, str]:
+    token = _resolve_effective_tg_bot_token(config, share_cfg)
+    target_chat = str(chat_id or "").strip()
+    if not token:
+        return False, "未配置 Telegram Bot Token"
+    if not target_chat or not message_id:
+        return False, "缺少可编辑的 Telegram 消息标识"
+    if is_photo and _strip_html_len(text_html) > 1020:
+        return False, "图片说明超长，无法原地编辑"
+    method = "editMessageCaption" if is_photo else "editMessageText"
+    url = f"https://api.telegram.org/bot{token}/{method}"
+    payload: Dict[str, Any] = {
+        "chat_id": target_chat,
+        "message_id": int(message_id),
+        "parse_mode": "HTML",
+    }
+    if is_photo:
+        payload["caption"] = text_html
+    else:
+        payload["text"] = text_html
+        payload["disable_web_page_preview"] = False
+    sender = post_fn or requests_post
+    try:
+        resp = sender(url, json=payload, timeout=15, config=config, proxy_scope="telegram")
+        status_code = getattr(resp, "status_code", 0)
+        data = resp.json() if hasattr(resp, "json") else {}
+        if status_code == 200 and isinstance(data, dict) and data.get("ok"):
+            return True, ""
+        desc = (data.get("description") if isinstance(data, dict) else "") or f"HTTP {status_code}"
+        if "message is not modified" in desc.lower():
+            return True, ""
+        return False, f"Telegram 编辑失败: {desc}"
+    except Exception as exc:
+        return False, f"Telegram 编辑异常: {exc}"
 
 
 
@@ -1794,7 +1921,11 @@ def enqueue_webhook_event(
         episodes=event.get("episodes") or [],
         source=event.get("source") or "",
         premiere_date=event.get("premiere_date") or "",
-        debounce_seconds=share_cfg["debounce_seconds"],
+        debounce_seconds=(
+            share_cfg["series_debounce_seconds"]
+            if event["media_type"] == "series"
+            else share_cfg["debounce_seconds"]
+        ),
         now_ts=now_ts,
     )
     return {
@@ -1839,6 +1970,7 @@ def _create_and_publish_share(
     send_fn: Callable[..., Tuple[bool, str]],
     is_update: bool = False,
     old_share_code: str = "",
+    edit_target: Optional[dict] = None,
 ) -> dict:
     media_key = event["media_key"]
     cid = str(event.get("target_cid") or "").strip()
@@ -1918,10 +2050,56 @@ def _create_and_publish_share(
         custom_template=str(share_cfg.get("custom_template") or ""),
         footer_text=str(share_cfg.get("footer_text") or ""),
     )
+    edited_in_place = False
     if send_fn is send_telegram_html:
-        notify_ok, notify_err = send_telegram_card(
-            config, share_cfg, share_cfg["tg_share_chat_id"], msg_html, poster_item_id=poster_id
-        )
+        target_chat = str(share_cfg.get("tg_share_chat_id") or "").strip()
+        if (
+            isinstance(edit_target, dict)
+            and int(edit_target.get("message_id") or 0) > 0
+            and str(edit_target.get("chat_id") or "").strip() == target_chat
+        ):
+            notify_ok, notify_err = edit_telegram_card(
+                config,
+                share_cfg,
+                target_chat,
+                int(edit_target["message_id"]),
+                msg_html,
+                is_photo=bool(edit_target.get("is_photo")),
+            )
+            if notify_ok:
+                edited_in_place = True
+                store.update_share_tg_message(
+                    media_key,
+                    chat_id=target_chat,
+                    message_id=int(edit_target["message_id"]),
+                    is_photo=bool(edit_target.get("is_photo")),
+                    message_ts=now_ts,
+                )
+            else:
+                # Fallback to posting a fresh card if Telegram rejected the edit
+                notify_ok, notify_err, tg_meta = send_telegram_card_with_meta(
+                    config, share_cfg, target_chat, msg_html, poster_item_id=poster_id
+                )
+                if notify_ok and tg_meta.get("message_id"):
+                    store.update_share_tg_message(
+                        media_key,
+                        chat_id=str(tg_meta.get("chat_id") or target_chat),
+                        message_id=int(tg_meta["message_id"]),
+                        is_photo=bool(tg_meta.get("is_photo")),
+                        message_ts=now_ts,
+                    )
+        else:
+            notify_ok, notify_err, tg_meta = send_telegram_card_with_meta(
+                config, share_cfg, target_chat, msg_html, poster_item_id=poster_id
+            )
+            if notify_ok and tg_meta.get("message_id"):
+                store.update_share_tg_message(
+                    media_key,
+                    chat_id=str(tg_meta.get("chat_id") or target_chat),
+                    message_id=int(tg_meta["message_id"]),
+                    is_photo=bool(tg_meta.get("is_photo")),
+                    message_ts=now_ts,
+                )
     else:
         notify_ok, notify_err = send_fn(config, share_cfg, share_cfg["tg_share_chat_id"], msg_html)
     if not notify_ok and share_cfg["tg_admin_chat_id"]:
@@ -1950,6 +2128,7 @@ def _create_and_publish_share(
         "p115_cid": cid,
         "notify_ok": notify_ok,
         "notify_error": notify_err,
+        "edited_in_place": edited_in_place,
         "warning": combined_warning,
     }
 
@@ -2020,6 +2199,20 @@ def process_due_events_once(
                 # Series already shared: 115 folder shares are creation-time snapshots,
                 # so rebuild by default when new episodes arrive (optional legacy reuse).
                 if share_cfg.get("series_rebuild_on_update", True):
+                    rebuild_cooldown = int(share_cfg.get("series_rebuild_cooldown_seconds") or 0)
+                    last_updated_ts = int(existing.get("updated_at") or 0)
+                    if not force_all and rebuild_cooldown > 0 and last_updated_ts > 0:
+                        elapsed = now - last_updated_ts
+                        if elapsed < rebuild_cooldown:
+                            next_ready = last_updated_ts + rebuild_cooldown
+                            active_store.defer_pending_event(media_key, next_ready)
+                            wait_sec = rebuild_cooldown - elapsed
+                            results.append({
+                                "media_key": media_key,
+                                "status": "deferred_cooldown",
+                                "message": f"同剧重建冷却中，合并等待 {wait_sec}s 后统一重建",
+                            })
+                            continue
                     if active_client is None:
                         active_client, client_err = _get_115_client_for_config(config)
                         if active_client is None:
@@ -2033,6 +2226,18 @@ def process_due_events_once(
                         new_path_norm = _normalize_posix_path(rebuild_event.get("target_path") or "")
                         if not new_path_norm or old_path_norm == new_path_norm:
                             rebuild_event["target_cid"] = str(existing["p115_cid"])
+                    edit_target = None
+                    if share_cfg.get("series_edit_recent_message", True):
+                        edit_window = int(share_cfg.get("series_edit_window_seconds") or 7200)
+                        msg_id = int(existing.get("tg_message_id") or 0)
+                        msg_ts = int(existing.get("tg_message_ts") or 0)
+                        msg_chat = str(existing.get("tg_chat_id") or "").strip()
+                        if msg_id > 0 and msg_chat and (msg_ts <= 0 or (now - msg_ts) <= edit_window):
+                            edit_target = {
+                                "chat_id": msg_chat,
+                                "message_id": msg_id,
+                                "is_photo": bool(existing.get("tg_message_is_photo")),
+                            }
                     res = _create_and_publish_share(
                         store=active_store,
                         config=config,
@@ -2043,6 +2248,7 @@ def process_due_events_once(
                         send_fn=sender,
                         is_update=True,
                         old_share_code=str(existing.get("share_code") or ""),
+                        edit_target=edit_target,
                     )
                     results.append({"media_key": media_key, **res})
                     if res["status"] in ("rate_limited", "risk_control"):

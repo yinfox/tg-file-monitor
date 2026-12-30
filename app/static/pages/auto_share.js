@@ -37,6 +37,8 @@
         symediaUrl: document.getElementById('asSymediaWebhookUrl'),
         pathMap: document.getElementById('asPathMap'),
         debounce: document.getElementById('asDebounce'),
+        seriesDebounce: document.getElementById('asSeriesDebounce'),
+        seriesRebuildCooldown: document.getElementById('asSeriesRebuildCooldown'),
         minInterval: document.getElementById('asMinInterval'),
         embyPollInterval: document.getElementById('asEmbyPollInterval'),
         embyPollEnabled: document.getElementById('asEmbyPollEnabled'),
@@ -49,6 +51,7 @@
         notifyUpgrade: document.getElementById('asNotifyUpgrade'),
         seriesRebuild: document.getElementById('asSeriesRebuild'),
         seriesCancelOld: document.getElementById('asSeriesCancelOld'),
+        seriesEditRecent: document.getElementById('asSeriesEditRecent'),
         includePoster: document.getElementById('asIncludePoster'),
         includeOverview: document.getElementById('asIncludeOverview'),
         filterInclude: document.getElementById('asFilterInclude'),
@@ -122,6 +125,8 @@
         els.enabled.checked = !!cfg.enabled;
         els.pathMap.value = cfg.path_map || '';
         els.debounce.value = cfg.debounce_seconds ?? 60;
+        els.seriesDebounce.value = cfg.series_debounce_seconds ?? 600;
+        els.seriesRebuildCooldown.value = cfg.series_rebuild_cooldown_seconds ?? 1800;
         els.minInterval.value = cfg.min_interval_seconds ?? 60;
         els.embyPollInterval.value = cfg.emby_poll_interval_seconds ?? 60;
         els.embyPollEnabled.checked = cfg.emby_poll_enabled !== false;
@@ -134,6 +139,7 @@
         els.notifyUpgrade.checked = !!cfg.notify_on_movie_upgrade;
         els.seriesRebuild.checked = cfg.series_rebuild_on_update !== false;
         els.seriesCancelOld.checked = !!cfg.series_cancel_old_share;
+        els.seriesEditRecent.checked = cfg.series_edit_recent_message !== false;
         els.includePoster.checked = cfg.include_poster !== false;
         els.includeOverview.checked = cfg.include_overview !== false;
         els.filterInclude.value = cfg.filter_include_keywords || '';
@@ -296,6 +302,8 @@
             enabled: els.enabled.checked,
             path_map: els.pathMap.value.trim(),
             debounce_seconds: Number(els.debounce.value || 60),
+            series_debounce_seconds: Number(els.seriesDebounce.value ?? 600),
+            series_rebuild_cooldown_seconds: Number(els.seriesRebuildCooldown.value ?? 1800),
             min_interval_seconds: Number(els.minInterval.value || 60),
             emby_poll_interval_seconds: Number(els.embyPollInterval.value || 60),
             emby_poll_enabled: els.embyPollEnabled.checked,
@@ -308,6 +316,7 @@
             notify_on_movie_upgrade: els.notifyUpgrade.checked,
             series_rebuild_on_update: els.seriesRebuild.checked,
             series_cancel_old_share: els.seriesCancelOld.checked,
+            series_edit_recent_message: els.seriesEditRecent.checked,
             include_poster: els.includePoster.checked,
             include_overview: els.includeOverview.checked,
             filter_include_keywords: els.filterInclude.value.trim(),
