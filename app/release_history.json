@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.12",
+    "date": "2026-12-31",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.12",
+    "changes": [
+      "自动分享卡片支持标注剧集更新中/已完结及洗版具体集数"
+    ]
+  },
+  {
     "version": "0.15.11",
     "date": "2026-12-31",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.11",
