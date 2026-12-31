@@ -1,5 +1,13 @@
 [
   {
+    "version": "0.15.15",
+    "date": "2026-12-31",
+    "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.15",
+    "changes": [
+      "播放代理新增禁止客户端黑名单配置与全路径拦截"
+    ]
+  },
+  {
     "version": "0.15.13",
     "date": "2026-12-31",
     "url": "https://github.com/yinfox/tg-file-monitor/releases/tag/v0.15.13",
