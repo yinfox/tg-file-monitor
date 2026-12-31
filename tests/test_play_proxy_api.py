@@ -138,3 +138,24 @@ def test_prewarm_switches_config_roundtrip(client, monkeypatch):
     cfg2 = client.get("/api/playback_proxy/config").get_json()["config"]
     assert cfg2["prewarm_playback_info"] is True
     assert cfg2["prewarm_next_episode"] is False
+
+
+def test_blocked_clients_config_roundtrip_and_preserve(client):
+    cfg0 = client.get("/api/playback_proxy/config").get_json()["config"]
+    assert cfg0["blocked_clients"] == ""
+
+    payload = json.loads(json.dumps(_PAYLOAD))
+    payload["config"]["blocked_clients"] = "Hills, Infuse"
+    r1 = client.post("/api/playback_proxy/config", json=payload)
+    assert r1.status_code == 200 and r1.get_json()["success"] is True
+
+    cfg1 = client.get("/api/playback_proxy/config").get_json()["config"]
+    assert cfg1["blocked_clients"] == "Hills, Infuse"
+
+    # 旧版前端未传 blocked_clients 时保留原值，避免误清空
+    payload2 = json.loads(json.dumps(_PAYLOAD))
+    assert "blocked_clients" not in payload2["config"]
+    r2 = client.post("/api/playback_proxy/config", json=payload2)
+    assert r2.status_code == 200 and r2.get_json()["success"] is True
+    cfg2 = client.get("/api/playback_proxy/config").get_json()["config"]
+    assert cfg2["blocked_clients"] == "Hills, Infuse"

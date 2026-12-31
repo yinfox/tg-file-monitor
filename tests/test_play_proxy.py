@@ -2203,3 +2203,121 @@ def test_proxy_forwards_options_and_patch_without_play_intercept():
         proxy.server_close()
         upstream.shutdown()
         upstream.server_close()
+
+
+def test_match_blocked_client_rules():
+    from app import play_proxy as pp
+
+    assert pp._match_blocked_client("", "/emby/System/Info", {"User-Agent": "Hills Windows/1.8.0"}) == ""
+    assert (
+        pp._match_blocked_client(
+            "Hills",
+            "/emby/videos/123/stream.mkv",
+            {"User-Agent": "Hills Windows/1.8.0 (windows; 26100.ge_release.240331-1435)"},
+        )
+        == "hills"
+    )
+    assert pp._match_blocked_client("Hills，Infuse", "/System/Info", {"User-Agent": "Infuse/8.0"}) == "infuse"
+    assert pp._match_blocked_client("Hills", "/System/Info", {"X-Emby-Client": "Hills Android"}) == "hills"
+    assert (
+        pp._match_blocked_client(
+            "Hills",
+            "/System/Info",
+            {"X-Emby-Authorization": 'MediaBrowser Client="Hills Windows", Device="PC"'},
+        )
+        == "hills"
+    )
+    assert pp._match_blocked_client("Hills", "/System/Info?X-Emby-Client=Hills", {}) == "hills"
+    # 不误伤其他客户端、子串词或 Device 名
+    assert pp._match_blocked_client("Hills", "/System/Info", {"User-Agent": "SenPlayer/6.4.3"}) == ""
+    assert pp._match_blocked_client("Hills", "/System/Info", {"User-Agent": "VidHub/3.1.5"}) == ""
+    assert pp._match_blocked_client("Hills", "/System/Info", {"User-Agent": "libmpv"}) == ""
+    assert pp._match_blocked_client("Hills", "/System/Info", {"User-Agent": "chills/1.0"}) == ""
+    assert (
+        pp._match_blocked_client(
+            "Hills",
+            "/System/Info",
+            {"X-Emby-Authorization": 'MediaBrowser Client="SenPlayer", Device="Hills PC"'},
+        )
+        == ""
+    )
+
+
+def test_handle_emby_request_blocks_client_for_all_paths():
+    from app import play_proxy as pp
+
+    calls = []
+
+    class FakeMgr:
+        config = {"blocked_clients": "Hills"}
+
+        def resolve_play_url(self, *args, **kwargs):
+            calls.append(("resolve", args))
+            return "https://cdn.example.com/file.mkv"
+
+        def _run_async(self, fn, *args, **kwargs):
+            calls.append(("async", args))
+
+        def register_active_play(self, *args, **kwargs):
+            calls.append(("active", args))
+
+        def _check_client_burst(self, *args, **kwargs):
+            pass
+
+    server_conf = {"name": "emby1", "host": "http://127.0.0.1:8096", "switch": True}
+    # 1) 非播放连接请求：直接 403，不反代上游
+    res_info = pp.handle_emby_request(
+        FakeMgr(),
+        server_conf,
+        "GET",
+        "/emby/Users/u1/Items",
+        {"User-Agent": "Hills Windows/1.8.0 (windows; 26100.ge_release.240331-1435)"},
+        client_ip="203.0.113.8",
+    )
+    assert res_info["type"] == "error"
+    assert res_info["status"] == 403
+    assert "hills" in res_info["message"]
+    assert calls == []
+
+    # 2) 播放请求：直接 403，不解析直链，并异步记客户端拦截
+    res_play = pp.handle_emby_request(
+        FakeMgr(),
+        server_conf,
+        "GET",
+        "/emby/videos/999/stream.mkv",
+        {"X-Emby-Authorization": 'MediaBrowser Client="Hills", Device="Win"'},
+        client_ip="203.0.113.8",
+    )
+    assert res_play["type"] == "error"
+    assert res_play["status"] == 403
+    assert [c for c in calls if c[0] == "resolve"] == []
+    assert any(c[0] == "async" and c[1][0] == "客户端拦截" for c in calls)
+
+    # 3) 正常客户端放行进入播放解析
+    res_ok = pp.handle_emby_request(
+        FakeMgr(),
+        server_conf,
+        "GET",
+        "/emby/videos/999/stream.mkv",
+        {"User-Agent": "SenPlayer/6.4.3"},
+        client_ip="203.0.113.8",
+    )
+    assert res_ok["type"] == "redirect"
+
+
+def test_dashboard_summary_counts_client_blocked(tmp_path, monkeypatch):
+    import time
+    from app import play_proxy as pp
+
+    monkeypatch.setattr(pp, "PLAY_ACCESS_FILE", str(tmp_path / "access.json"))
+    monkeypatch.setattr(pp, "ACTIVE_PLAYS_FILE", str(tmp_path / "active.json"))
+    monkeypatch.setattr(pp, "PLAY_COPIES_FILE", str(tmp_path / "copies.json"))
+    mgr = pp.PlayProxyManager()
+    mgr.config = {"enabled": True, "emby_servers": [], "accounts_115": [], "accounts_123": [], "accounts_guangya": []}
+    now = time.time()
+    mgr.access_log._records = [
+        {"ts": now, "entry": "e1", "user": "u", "ua": "Hills Windows/1.8.0", "ip": "1.2.3.4", "item_id": "1", "item_name": "A", "action": "客户端拦截", "account": "禁用:hills", "count": 3},
+        {"ts": now, "entry": "e1", "user": "u", "ua": "Infuse", "ip": "1.2.3.4", "item_id": "2", "item_name": "B", "action": "异地拦截", "account": "", "count": 2},
+    ]
+    summary = mgr.dashboard_summary()
+    assert summary["blocked_24h"] == 5

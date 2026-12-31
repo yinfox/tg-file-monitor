@@ -866,6 +866,7 @@
                 remote_block_primary_fallback: $('#ppRemoteBlockPrimary').checked,
                 remote_max_ips_per_account: Math.max(0, parseInt($('#ppRemoteMaxIps').value, 10) || 0),
                 remote_local_cidrs: $('#ppRemoteLocalCidrs').value.trim(),
+                blocked_clients: ($('#ppBlockedClients')?.value || '').trim(),
                 remote_city_affinity: $('#ppRemoteCityAffinity').checked,
                 prewarm_playback_info: $('#ppPrewarmPlaybackInfo').checked,
                 prewarm_next_episode: $('#ppPrewarmNextEpisode').checked,
@@ -937,6 +938,7 @@
             $('#ppRemoteBlockPrimary').checked = cfg.remote_block_primary_fallback !== false;
             $('#ppRemoteMaxIps').value = Number.isFinite(Number(cfg.remote_max_ips_per_account)) ? Number(cfg.remote_max_ips_per_account) : 0;
             $('#ppRemoteLocalCidrs').value = cfg.remote_local_cidrs || '';
+            if ($('#ppBlockedClients')) $('#ppBlockedClients').value = cfg.blocked_clients || '';
             $('#ppRemoteCityAffinity').checked = !!cfg.remote_city_affinity;
             $('#ppPrewarmPlaybackInfo').checked = cfg.prewarm_playback_info !== false;
             $('#ppPrewarmNextEpisode').checked = cfg.prewarm_next_episode !== false;
@@ -1262,7 +1264,7 @@
                 const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
                 const geoStr = geoParts.length ? `<span class="pp-cell-sub">${esc(geoParts.join(' · '))}</span>` : '';
                 const acctStr = r.account ? `<span class="pp-cell-sub text-body"><i class="bi bi-hdd-network me-1"></i>${esc(r.account)}</span>` : '';
-                const actionCls = r.action === '302直链' ? 'text-success fw-semibold' : (r.action === '异地拦截' ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
+                const actionCls = r.action === '302直链' ? 'text-success fw-semibold' : ((r.action === '异地拦截' || r.action === '客户端拦截') ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
                 return `<tr${r.playing ? ' class="row-playing"' : ''}>
                     <td class="text-nowrap text-muted">${timeStr}</td>
                     <td class="text-nowrap fw-semibold">${live}${user}</td>
@@ -1282,7 +1284,7 @@
                 const user = r.user ? esc(r.user) : '<span class="text-muted">未识别</span>';
                 const geoParts = [r.geo && r.geo.region, r.geo && r.geo.isp].filter(Boolean);
                 const geoText = geoParts.length ? geoParts.join(' · ') : '';
-                const actionCls = r.action === '302直链' ? 'text-success fw-semibold' : (r.action === '异地拦截' ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
+                const actionCls = r.action === '302直链' ? 'text-success fw-semibold' : ((r.action === '异地拦截' || r.action === '客户端拦截') ? 'text-danger fw-semibold' : (r.action === '透传反代' ? 'text-secondary' : 'text-primary'));
                 const cntBadge = r.count > 1 ? `<span class="pp-ac-count">×${esc(r.count)}</span>` : '';
                 return `<div class="pp-access-card${r.playing ? ' is-playing' : ''}">
                     <div class="pp-ac-top">

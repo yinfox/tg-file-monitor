@@ -704,6 +704,8 @@ DEFAULT_PLAYBACK_PROXY_CONFIG = {
     "remote_max_ips_per_account": 0,
     "remote_local_cidrs": "",
     "remote_city_affinity": False,
+    # 禁止连接的播放器客户端关键词（逗号分隔，不区分大小写，如 "Hills, Infuse"）；空字符串 = 不限制
+    "blocked_clients": "",
     # 302 起播预热开关（WebUI 可切换；未保存过时按环境变量默认值）
     "prewarm_playback_info": _PREWARM_PLAYBACK_INFO_DEFAULT,
     "prewarm_next_episode": _PREWARM_NEXT_EPISODE_DEFAULT,
@@ -913,6 +915,87 @@ def _extract_emby_token(full_path: str, headers) -> str:
                 return m.group(1)
     except Exception:
         pass
+    return ""
+
+
+def _parse_blocked_clients(raw: str) -> tuple:
+    """解析禁止客户端列表（支持中英文逗号、分号、换行分隔，去重保序并转小写）。"""
+    items = []
+    seen = set()
+    for part in re.split(r"[,，;；\r\n]+", str(raw or "")):
+        tok = part.strip().lower()
+        if tok and tok not in seen:
+            seen.add(tok)
+            items.append(tok)
+    return tuple(items)
+
+
+@lru_cache(maxsize=64)
+def _compile_blocked_clients(raw: str) -> tuple:
+    compiled = []
+    for tok in _parse_blocked_clients(raw):
+        prefix = r"(?<![a-z0-9])" if re.match(r"^[a-z0-9]", tok) else ""
+        suffix = r"(?![a-z0-9])" if re.search(r"[a-z0-9]$", tok) else ""
+        compiled.append((tok, re.compile(prefix + re.escape(tok) + suffix, re.IGNORECASE)))
+    return tuple(compiled)
+
+
+def _extract_emby_client_hints(full_path: str, headers) -> list:
+    """提取用于识别播放器客户端的字段（User-Agent / X-Emby-Client / Authorization Client=）。"""
+    hints = []
+    try:
+        if headers:
+            if hasattr(headers, "get"):
+                ua = headers.get("User-Agent") or headers.get("user-agent") or ""
+                client_hdr = headers.get("X-Emby-Client") or headers.get("x-emby-client") or ""
+                auth = (
+                    headers.get("X-Emby-Authorization")
+                    or headers.get("x-emby-authorization")
+                    or headers.get("Authorization")
+                    or headers.get("authorization")
+                    or ""
+                )
+            else:
+                hmap = {str(k).lower(): str(v) for k, v in dict(headers).items()}
+                ua = hmap.get("user-agent", "")
+                client_hdr = hmap.get("x-emby-client", "")
+                auth = hmap.get("x-emby-authorization") or hmap.get("authorization") or ""
+            if ua:
+                hints.append(str(ua))
+            if client_hdr:
+                hints.append(str(client_hdr))
+            if auth:
+                m = re.search(r'Client\s*=\s*(?:"([^"]*)"|([^,\s]+))', str(auth), re.IGNORECASE)
+                if m:
+                    val = (m.group(1) or m.group(2) or "").strip()
+                    if val:
+                        hints.append(val)
+    except Exception:
+        pass
+    try:
+        query = parse_qs(urlsplit(full_path).query)
+        for k, vals in query.items():
+            if k.lower() == "x-emby-client" and vals:
+                hints.extend(str(v) for v in vals if v)
+    except Exception:
+        pass
+    return hints
+
+
+def _match_blocked_client(raw_blocked: str, full_path: str, headers) -> str:
+    """若请求客户端命中 blocked_clients 黑名单，返回命中的规则词；否则返回空字符串。"""
+    if not raw_blocked:
+        return ""
+    patterns = _compile_blocked_clients(str(raw_blocked))
+    if not patterns:
+        return ""
+    hints = _extract_emby_client_hints(full_path, headers)
+    if not hints:
+        return ""
+    for tok, pat in patterns:
+        for h in hints:
+            if pat.search(h):
+                return tok
     return ""
 
 
@@ -1279,7 +1362,7 @@ class PlayProxyManager:
             action = str(r.get("action") or "")
             if action == "302直链":
                 redirect_24h += n
-            elif action == "异地拦截":
+            elif action in ("异地拦截", "客户端拦截"):
                 blocked_24h += n
             else:
                 other_24h += n

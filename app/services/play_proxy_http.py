@@ -16,6 +16,28 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, quote, urlsplit
 
 _MAX_PROXY_REQUEST_BODY_BYTES = 64 * 1024 * 1024
+_BLOCKED_CLIENT_LOG_INTERVAL = 60.0
+_blocked_client_log_lock = threading.Lock()
+_blocked_client_log_last: dict[tuple[str, str], float] = {}
+
+
+def _should_log_blocked_client(rule: str, client_ip: str) -> bool:
+    import time as _time
+    now = _time.monotonic()
+    key = (rule, client_ip or "")
+    with _blocked_client_log_lock:
+        last = _blocked_client_log_last.get(key)
+        if last is not None and (now - last) < _BLOCKED_CLIENT_LOG_INTERVAL:
+            return False
+        if len(_blocked_client_log_last) >= 512:
+            cutoff = now - _BLOCKED_CLIENT_LOG_INTERVAL
+            stale = [k for k, v in _blocked_client_log_last.items() if v < cutoff]
+            for k in stale:
+                _blocked_client_log_last.pop(k, None)
+            if len(_blocked_client_log_last) >= 512:
+                _blocked_client_log_last.clear()
+        _blocked_client_log_last[key] = now
+        return True
 
 
 class _RequestBodyError(Exception):
@@ -155,6 +177,28 @@ def handle_emby_request(manager: "PlayProxyManager", server_conf: dict, method: 
                 client_ip, item_id, item_name, action, account)
         except Exception as exc:
             _pp().logger.debug("[PlayProxy] 访问记录失败: %s", exc)
+
+    _mgr_cfg = getattr(manager, "config", None) or {}
+    _blocked_clients_cfg = _mgr_cfg.get("blocked_clients") if isinstance(_mgr_cfg, dict) else ""
+    if _blocked_clients_cfg:
+        _matched_client = _pp()._match_blocked_client(_blocked_clients_cfg, full_path, headers)
+        if _matched_client:
+            if match:
+                _pp().logger.warning(
+                    "[PlayProxy] 客户端拦截(播放): rule=%s ua=%s ip=%s path=%s",
+                    _matched_client, _get_ua() or "-", client_ip or "-", path,
+                )
+                manager._run_async(_record_access, "客户端拦截", f"禁用:{_matched_client}")
+            elif _should_log_blocked_client(_matched_client, client_ip):
+                _pp().logger.warning(
+                    "[PlayProxy] 客户端拦截: rule=%s ua=%s ip=%s method=%s path=%s",
+                    _matched_client, _get_ua() or "-", client_ip or "-", method, path,
+                )
+            return {
+                "type": "error",
+                "status": 403,
+                "message": f"client blocked by playback proxy: {_matched_client}",
+            }
 
     if match and server_conf.get("switch", True):
         try:

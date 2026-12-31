@@ -101,6 +101,7 @@
                 <button type="button" class="btn btn-outline-secondary pp-access-filter" data-filter="playing">播放中</button>
                 <button type="button" class="btn btn-outline-secondary pp-access-filter" data-filter="302直链">302直链</button>
                 <button type="button" class="btn btn-outline-secondary pp-access-filter" data-filter="异地拦截">异地拦截</button>
+                <button type="button" class="btn btn-outline-secondary pp-access-filter" data-filter="客户端拦截">客户端拦截</button>
                 <button type="button" class="btn btn-outline-secondary pp-access-filter" data-filter="透传反代">透传反代</button>
             </div>
         </div>
@@ -221,6 +222,13 @@
                         <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="本地白名单" data-bs-content="局域网与回环地址默认放行；可额外填入 Tailscale/WireGuard 网段或自家固定公网 IP（逗号分隔）。" aria-label="查看本地白名单说明"><i class="bi bi-question-circle"></i></button>
                     </span>
                     <input type="text" class="form-control form-control-sm pp-input-w-195" id="ppRemoteLocalCidrs" placeholder="100.64.0.0/10, 1.2.3.4">
+                </div>
+                <div class="pp-field-row">
+                    <span class="pp-label-group">
+                        <label class="pp-field-label" for="ppBlockedClients">禁止客户端</label>
+                        <button type="button" class="pp-help-btn" data-bs-toggle="popover" data-bs-placement="top" data-bs-title="禁止客户端" data-bs-content="填入禁止连接播放代理的客户端名称（逗号分隔，不区分大小写，如 Hills, Infuse）。会匹配 User-Agent、X-Emby-Client 与 Authorization 中的 Client 字段，命中后所有连接与播放请求直接返回 403。" aria-label="查看禁止客户端说明"><i class="bi bi-question-circle"></i></button>
+                    </span>
+                    <input type="text" class="form-control form-control-sm pp-input-w-195" id="ppBlockedClients" placeholder="如：Hills, Infuse">
                 </div>
                 <div class="pp-field-row">
                     <span class="pp-label-group">

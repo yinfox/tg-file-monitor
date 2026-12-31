@@ -261,6 +261,10 @@ def register_playback_proxy_routes(flask_app, app_mod) -> None:
         except (TypeError, ValueError):
             new_block["remote_max_ips_per_account"] = 0
         new_block["remote_local_cidrs"] = str(block.get("remote_local_cidrs") or "").strip()
+        if "blocked_clients" in block:
+            new_block["blocked_clients"] = str(block.get("blocked_clients") or "").strip()
+        elif "blocked_clients" in existing:
+            new_block["blocked_clients"] = str(existing.get("blocked_clients") or "").strip()
         if "remote_city_affinity" in block:
             new_block["remote_city_affinity"] = bool(block.get("remote_city_affinity"))
         for _flag in ("prewarm_playback_info", "prewarm_next_episode", "cross_source_failover"):
